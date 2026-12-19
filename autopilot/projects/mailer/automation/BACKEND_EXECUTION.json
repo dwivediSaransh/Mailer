@@ -127,7 +127,7 @@
   "allowed_files": [],
   "authorization": "Owner approval: Saransh Dwivedi local-only Mailer autopilot authorization, 2026-12-19; branch: feature/mailer-core; baseline: 2af5199b804b492a51582c30f41bedbd14fdc6b8; local fake/mock-only; no external authorization.",
   "noHumanGateWaiver": true,
-  "allow_same_job_continuation": false,
+  "allow_same_job_continuation": true,
   "allow_same_job_candidate_rework": false,
   "reuse_contract": "autopilot/projects/mailer/docs/CORE_CONTRACT.md",
   "upstream_paths": [

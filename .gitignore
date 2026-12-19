@@ -2,6 +2,8 @@
 
 # Mailer native state (local only)
 autopilot/.state/
+/artifacts/bootstrap/
+/.hermes/tmp/
 *.workflow.lock
 __pycache__/
 .env
