@@ -1,0 +1,212 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mailer.invalid/contracts/delivery-event.v1.json",
+  "title": "Normalized delivery event v1",
+  "description": "Append-only, server-normalized transport and feedback fact. Fields are internal correlation data; source provenance distinguishes a server observation from a transport-reported event. remote_accepted means the mail server/transport accepted the message for delivery and is never evidence of inbox delivery. Events that cannot be correlated or verified are quarantined and are not treated as accepted facts.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "eventId",
+    "schemaVersion",
+    "tenantId",
+    "messageId",
+    "recipientId",
+    "attemptId",
+    "routeVersionId",
+    "type",
+    "occurredAt",
+    "observedAt",
+    "provenanceClass",
+    "sourceNamespace",
+    "sourceEventId",
+    "quarantined",
+    "quarantineReason",
+    "rawEventRef"
+  ],
+  "properties": {
+    "eventId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Internal stable event identifier; opaque and server-issued."
+    },
+    "schemaVersion": {
+      "const": "1"
+    },
+    "tenantId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Server-derived tenant; never taken from an untrusted event payload."
+    },
+    "messageId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Internal logical message identifier."
+    },
+    "recipientId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Internal recipient identifier; never a raw email address."
+    },
+    "attemptId": {
+      "type": ["string", "null"],
+      "maxLength": 128,
+      "description": "Attempt identifier for attempt-bound facts; null for message-level queued/leased facts."
+    },
+    "routeVersionId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Immutable route version used for the attempt."
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "queued",
+        "leased",
+        "accepted_by_transport",
+        "not_accepted_transient",
+        "not_accepted_permanent",
+        "policy_blocked",
+        "unknown",
+        "remote_accepted",
+        "delay",
+        "bounce",
+        "complaint"
+      ],
+      "description": "Normalized fact kind. accepted_by_transport means the transport accepted submission; remote_accepted means the mail server accepted the message for delivery. Neither is inbox delivery."
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the fact occurred at its source."
+    },
+    "observedAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the server recorded or observed the fact; observedAt is never earlier than occurredAt."
+    },
+    "provenanceClass": {
+      "type": "string",
+      "enum": [
+        "server_observed",
+        "transport_remote"
+      ],
+      "description": "server_observed for facts the server derives or observes locally; transport_remote for facts reported by a transport or feedback source."
+    },
+    "sourceNamespace": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Stable dedupe namespace of the source, for example a provider instance or server:local-worker."
+    },
+    "sourceEventId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Source event identifier within sourceNamespace; the dedupe key is the namespace plus this id."
+    },
+    "quarantined": {
+      "type": "boolean",
+      "description": "True when the event is unmatched, unverifiable or malformed and must not be applied as an accepted fact."
+    },
+    "quarantineReason": {
+      "type": ["string", "null"],
+      "enum": [
+        null,
+        "unmatched_correlation",
+        "unknown_source_namespace",
+        "malformed_event",
+        "duplicate_rejection"
+      ],
+      "description": "Required when quarantined is true and must be null otherwise."
+    },
+    "rawEventRef": {
+      "type": ["string", "null"],
+      "maxLength": 512,
+      "description": "Bounded reference to stored raw event evidence; the raw payload is never inlined in the event."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "enum": [
+              "accepted_by_transport",
+              "not_accepted_transient",
+              "not_accepted_permanent",
+              "policy_blocked",
+              "unknown"
+            ]
+          }
+        },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": {
+          "attemptId": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "enum": ["remote_accepted", "delay", "bounce", "complaint"]
+          }
+        },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": {
+          "provenanceClass": {
+            "const": "transport_remote"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "quarantined": {
+            "const": true
+          }
+        },
+        "required": ["quarantined"]
+      },
+      "then": {
+        "required": ["quarantineReason"],
+        "properties": {
+          "quarantineReason": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "quarantined": {
+            "const": false
+          }
+        },
+        "required": ["quarantined"]
+      },
+      "then": {
+        "properties": {
+          "quarantineReason": {
+            "type": "null"
+          }
+        }
+      }
+    }
+  ]
+}
