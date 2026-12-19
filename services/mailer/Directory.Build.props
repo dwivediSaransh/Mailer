@@ -1,0 +1,15 @@
+<Project>
+
+  <PropertyGroup>
+    <!-- Target framework for every Mailer project. -->
+    <TargetFramework>net10.0</TargetFramework>
+
+    <!-- Nullable reference types and warnings-as-errors are mandatory for the Mailer backend lane. -->
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+
+    <!-- Deterministic builds for reproducible local artifacts. -->
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+
+</Project>

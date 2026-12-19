@@ -1,0 +1,8 @@
+<Project>
+
+  <PropertyGroup>
+    <!-- Central package management: each package version is declared once, in this file. -->
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+
+</Project>
