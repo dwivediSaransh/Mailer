@@ -1,0 +1,722 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Mailer HTTP API",
+    "version": "1.0.0",
+    "summary": "Provider-neutral message intake and status API for the Mailer core.",
+    "description": "Frozen HTTP v1 contract. 202 Accepted means the intake transaction committed and the message is durably queued; it is never returned before commit. Errors are RFC 9457 Problem Details (application/problem+json) with a typed urn:mailer:problem:* identity. The same Idempotency-Key with an unchanged canonical payload returns the original accepted result; a changed payload returns 409 without a new intake. Public schemas carry no provider, transport, receipt or attempt identifiers.\n\nScope note: the current API host implements GET /health only. POST /v1/messages and GET /v1/messages/{messageId} are the frozen targets for later implementation stories and are pinned by ApiContractTests.",
+    "contact": {
+      "name": "Mailer Core API"
+    }
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8080",
+      "description": "Local development host"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Messaging",
+      "description": "Message intake and status"
+    },
+    {
+      "name": "Operations",
+      "description": "Host health"
+    }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "operationId": "GetHealth",
+        "summary": "Liveness probe",
+        "tags": ["Operations"],
+        "responses": {
+          "200": {
+            "description": "The host is up.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthStatus"
+                },
+                "examples": {
+                  "ok": {
+                    "summary": "Healthy host",
+                    "value": {
+                      "status": "ok"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/messages": {
+      "post": {
+        "operationId": "AcceptMessage",
+        "summary": "Accept a message for durable intake",
+        "tags": ["Messaging"],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Server-scoped client key. The same key with an unchanged canonical payload returns the prior accepted result; a changed payload returns 409. Bounded to 128 characters.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9._~:-]+$"
+            },
+            "example": "idem_01J8Z3K4Q5R6S7T8V9W0X1Y2"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageIntakeDto"
+              },
+              "examples": {
+                "canonical_intake": {
+                  "summary": "Single-recipient intake fixture",
+                  "value": {
+                    "senderIdentityId": "synthetic-sender",
+                    "recipients": [
+                      {
+                        "address": "dev-recipient@example.invalid"
+                      }
+                    ],
+                    "templateId": "account-notice",
+                    "templateVersion": 3,
+                    "variables": {
+                      "displayName": "Test"
+                    },
+                    "expiresAt": "2027-01-15T09:30:00Z",
+                    "correlationId": "event-test-001"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Durable intake: the intake transaction committed and the message is queued. Never returned before commit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageAcceptedDto"
+                },
+                "examples": {
+                  "durable_intake": {
+                    "summary": "Committed and queued",
+                    "value": {
+                      "messageId": "msg_01J8Z3K4Q5R6S7T8V9W0X1Y2",
+                      "status": "queued",
+                      "recipientIds": [
+                        "rcp_01J8Z3K4Q5R6S7T8V9W0X1Y2"
+                      ],
+                      "acceptedAt": "2026-12-19T16:05:00Z"
+                    }
+                  }
+                }
+              }
+            },
+            "x-example-idempotency-key": "idem_01J8Z3K4Q5R6S7T8V9W0X1Y2"
+          },
+          "400": {
+            "description": "Malformed or semantically invalid body: missing required field, invalid address or date, or over-bounded variables.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "examples": {
+                  "validation": {
+                    "summary": "Missing recipients",
+                    "value": {
+                      "type": "urn:mailer:problem:validation",
+                      "title": "Validation failed",
+                      "status": 400,
+                      "detail": "recipients must contain at least one address.",
+                      "instance": "/v1/messages",
+                      "errors": [
+                        "recipients[0].address: value is not a valid address"
+                      ],
+                      "timestamp": "2026-12-19T16:05:00Z"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed or expired Bearer credential.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "examples": {
+                  "unauthenticated": {
+                    "summary": "No credential",
+                    "value": {
+                      "type": "urn:mailer:problem:unauthenticated",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "A valid Bearer credential is required.",
+                      "instance": "/v1/messages",
+                      "timestamp": "2026-12-19T16:05:00Z"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Valid credential without the sender or scope grant for this tenant or template.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "examples": {
+                  "forbidden": {
+                    "summary": "Sender not authorized for the template",
+                    "value": {
+                      "type": "urn:mailer:problem:forbidden",
+                      "title": "Forbidden",
+                      "status": 403,
+                      "detail": "The credential is not authorized for this sender or template scope.",
+                      "instance": "/v1/messages",
+                      "timestamp": "2026-12-19T16:05:00Z"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown template or sender scope. Returned rather than leaking whether a foreign resource exists.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "examples": {
+                  "not-found": {
+                    "summary": "Unknown template",
+                    "value": {
+                      "type": "urn:mailer:problem:not-found",
+                      "title": "Not found",
+                      "status": 404,
+                      "detail": "The requested template or sender scope does not exist or is not visible to this credential.",
+                      "instance": "/v1/messages",
+                      "timestamp": "2026-12-19T16:05:00Z"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Idempotency-Key reused with a different canonical payload. No new intake was created; resend the same key and payload instead.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "examples": {
+                  "idempotency_conflict": {
+                    "summary": "Same key, different payload",
+                    "value": {
+                      "type": "urn:mailer:problem:idempotency-conflict",
+                      "title": "Idempotency conflict",
+                      "status": 409,
+                      "detail": "Idempotency-Key idem_01J8Z3K4Q5R6S7T8V9W0X1Y2 was reused with a different canonical payload; no new message was created.",
+                      "instance": "/v1/messages",
+                      "timestamp": "2026-12-19T16:05:00Z"
+                    }
+                  }
+                }
+              }
+            },
+            "x-example-idempotency-key": "idem_01J8Z3K4Q5R6S7T8V9W0X1Y2"
+          },
+          "413": {
+            "description": "Request body exceeds the configured 64 KiB limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "examples": {
+                  "payload_too_large": {
+                    "summary": "Body too large",
+                    "value": {
+                      "type": "urn:mailer:problem:payload-too-large",
+                      "title": "Payload too large",
+                      "status": 413,
+                      "detail": "The request body exceeds the 64 KiB intake limit.",
+                      "instance": "/v1/messages",
+                      "timestamp": "2026-12-19T16:05:00Z"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Quota or rate limit exceeded. Retry-After is mandatory.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying with the same Idempotency-Key.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "example": 30
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "examples": {
+                  "rate_limited": {
+                    "summary": "Quota exceeded",
+                    "value": {
+                      "type": "urn:mailer:problem:rate-limited",
+                      "title": "Too many requests",
+                      "status": 429,
+                      "detail": "The tenant has exceeded its intake quota. Retry after the delay with the same Idempotency-Key.",
+                      "instance": "/v1/messages",
+                      "timestamp": "2026-12-19T16:05:00Z"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Transient dependency unavailable before durable intake. Retry with the same Idempotency-Key; no 202 is returned.",
+            "headers": {
+              "Retry-After": {
+                "description": "Suggested retry delay in seconds.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "example": 5
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "examples": {
+                  "service_unavailable": {
+                    "summary": "Pre-commit unavailable",
+                    "value": {
+                      "type": "urn:mailer:problem:service-unavailable",
+                      "title": "Service unavailable",
+                      "status": 503,
+                      "detail": "A required dependency is unavailable before durable intake. Retry with the same Idempotency-Key.",
+                      "instance": "/v1/messages",
+                      "timestamp": "2026-12-19T16:05:00Z"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/messages/{messageId}": {
+      "get": {
+        "operationId": "GetMessageStatus",
+        "summary": "Read a scoped message aggregate",
+        "tags": ["Messaging"],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "required": true,
+            "description": "Opaque server-issued message identifier.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "example": "msg_01J8Z3K4Q5R6S7T8V9W0X1Y2"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The scoped message aggregate with per-recipient facts and status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageStatusDto"
+                },
+                "examples": {
+                  "queued_aggregate": {
+                    "summary": "Queued message aggregate",
+                    "value": {
+                      "messageId": "msg_01J8Z3K4Q5R6S7T8V9W0X1Y2",
+                      "status": "queued",
+                      "templateId": "account-notice",
+                      "templateVersion": 3,
+                      "expiresAt": "2027-01-15T09:30:00Z",
+                      "recipients": [
+                        {
+                          "recipientId": "rcp_01J8Z3K4Q5R6S7T8V9W0X1Y2",
+                          "status": "queued",
+                          "updatedAt": "2026-12-19T16:04:00Z"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed or expired Bearer credential.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "examples": {
+                  "unauthenticated": {
+                    "summary": "No credential",
+                    "value": {
+                      "type": "urn:mailer:problem:unauthenticated",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "A valid Bearer credential is required.",
+                      "instance": "/v1/messages/msg_01J8Z3K4Q5R6S7T8V9W0X1Y2",
+                      "timestamp": "2026-12-19T16:05:00Z"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Valid credential without scope for this message.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "examples": {
+                  "forbidden": {
+                    "summary": "Out of scope",
+                    "value": {
+                      "type": "urn:mailer:problem:forbidden",
+                      "title": "Forbidden",
+                      "status": 403,
+                      "detail": "The credential is not scoped to this message.",
+                      "instance": "/v1/messages/msg_01J8Z3K4Q5R6S7T8V9W0X1Y2",
+                      "timestamp": "2026-12-19T16:05:00Z"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Foreign or unknown message. Returned rather than leaking whether the message exists.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "examples": {
+                  "not-found": {
+                    "summary": "Foreign or unknown message",
+                    "value": {
+                      "type": "urn:mailer:problem:not-found",
+                      "title": "Not found",
+                      "status": 404,
+                      "detail": "The message does not exist or is not visible to this credential.",
+                      "instance": "/v1/messages/msg_01J8Z3K4Q5R6S7T8V9W0X1Y2",
+                      "timestamp": "2026-12-19T16:05:00Z"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Transient dependency unavailable. Retry with the same credential; no cached result is returned.",
+            "headers": {
+              "Retry-After": {
+                "description": "Suggested retry delay in seconds.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "example": 5
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "examples": {
+                  "service_unavailable": {
+                    "summary": "Status store unavailable",
+                    "value": {
+                      "type": "urn:mailer:problem:service-unavailable",
+                      "title": "Service unavailable",
+                      "status": 503,
+                      "detail": "The status store is temporarily unavailable. Retry shortly.",
+                      "instance": "/v1/messages/msg_01J8Z3K4Q5R6S7T8V9W0X1Y2",
+                      "timestamp": "2026-12-19T16:05:00Z"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Scoped server credential. The client never supplies tenant or app identity; the server derives scope from the credential."
+      }
+    },
+    "schemas": {
+      "HealthStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status"],
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ok"
+          }
+        }
+      },
+      "MessageIntakeDto": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["senderIdentityId", "recipients", "templateId", "templateVersion"],
+        "properties": {
+          "senderIdentityId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Server-verified sender identity; the caller never supplies tenant or app scope."
+          },
+          "replyTo": {
+            "type": ["string", "null"],
+            "format": "email",
+            "maxLength": 254,
+            "description": "Optional approved reply-to address; not part of the initial local slice."
+          },
+          "recipients": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 10,
+            "items": {
+              "$ref": "#/components/schemas/MessageRecipientDto"
+            }
+          },
+          "templateId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "templateVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "variables": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Bounded template variables; values are strings only."
+          },
+          "expiresAt": {
+            "type": ["string", "null"],
+            "format": "date-time",
+            "description": "Optional UTC expiry; when omitted the server applies its configured default."
+          },
+          "correlationId": {
+            "type": ["string", "null"],
+            "maxLength": 128,
+            "description": "Optional bounded opaque client reference; never a provider identifier."
+          }
+        }
+      },
+      "MessageRecipientDto": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["address"],
+        "properties": {
+          "address": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 254,
+            "description": "Recipient address; local fixtures use .invalid domains."
+          }
+        }
+      },
+      "MessageAcceptedDto": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["messageId", "status", "recipientIds", "acceptedAt"],
+        "properties": {
+          "messageId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Opaque server-issued message identifier."
+          },
+          "status": {
+            "type": "string",
+            "enum": ["queued"],
+            "description": "Durable intake state; queued is the only 202 state."
+          },
+          "recipientIds": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "acceptedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "MessageStatusDto": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["messageId", "status", "templateId", "templateVersion", "expiresAt", "recipients"],
+        "properties": {
+          "messageId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "$ref": "#/components/schemas/MessageStatus"
+          },
+          "templateId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "templateVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "recipients": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/components/schemas/RecipientStatusDto"
+            }
+          }
+        }
+      },
+      "MessageStatus": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "leased",
+          "accepted_by_transport",
+          "not_accepted_transient",
+          "not_accepted_permanent",
+          "policy_blocked",
+          "unknown"
+        ],
+        "description": "Normalized lifecycle state. Unknown means no automatic resend or alternate transport."
+      },
+      "RecipientStatusDto": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["recipientId", "status"],
+        "properties": {
+          "recipientId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "$ref": "#/components/schemas/MessageStatus"
+          },
+          "updatedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          }
+        }
+      },
+      "ProblemDetails": {
+        "type": "object",
+        "required": ["type", "title", "status", "detail", "timestamp"],
+        "properties": {
+          "type": {
+            "type": "string",
+            "format": "uri",
+            "description": "Typed problem identity, for example urn:mailer:problem:idempotency-conflict."
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Field-level validation messages when applicable."
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      }
+    }
+  }
+}
