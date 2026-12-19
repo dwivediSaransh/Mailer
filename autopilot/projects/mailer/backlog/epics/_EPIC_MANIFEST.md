@@ -5,8 +5,8 @@ Story membership SHA-256: `aae12ccc05188f782f25471296ba21b807966eda17b6bb95ae1e8
 
 | Epic | Source | Total | Done | Done Candidate | Remaining |
 | --- | --- | ---: | ---: | ---: | ---: |
-| 00 Discovery & gate | Master CSV (`00-discovery-gate`) | 9 | 0 | 0 | 9 |
-| 01 Foundation | Master CSV (`01-foundation`) | 13 | 0 | 0 | 13 |
+| 00 Discovery & gate | Master CSV (`00-discovery-gate`) | 9 | 1 | 0 | 8 |
+| 01 Foundation | Master CSV (`01-foundation`) | 13 | 0 | 1 | 12 |
 | 02 Tenancy & core | Master CSV (`02-tenancy-core`) | 26 | 0 | 0 | 26 |
 | 03 Dispatch | Master CSV (`03-dispatch`) | 22 | 0 | 0 | 22 |
 | 04 Deliverability & DNS | Master CSV (`04-deliverability-dns`) | 2 | 0 | 0 | 2 |
