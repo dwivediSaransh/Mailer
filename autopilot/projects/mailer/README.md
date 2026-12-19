@@ -1,0 +1,4 @@
+# Mailer Core V4
+Native Coefficiant package: 119 V3 parents -> 247 independently claimable small stories. 116 local-only candidates, 147 through pilots. All 247 have exact Markdown briefs. Do not load the entire backlog: use registered Coefficiant autopilot/mailer_external.py admit/show and the actual brief for one row. Only MASTER_ISSUES.csv holds status. Epic manifest and indexes contain no competing task state. V3 standalone helper is deliberately not shipped.
+
+Initial code under services/mailer within the independent Mailer repository; future Angular portal apps/mailer; actual app integration and cloud operations held. See AGENTS.md, docs/CORE_CONTRACT.md, docs/API_CONTRACT.md and docs/Transport_Contract.md. Runtime gate/queue initially disabled, all external gates Pending. Use owner-approved local activation and existing Hermes launch authority. No scheduler, production permissions or source modification implied by registration.

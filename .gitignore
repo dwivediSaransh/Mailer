@@ -1,0 +1,11 @@
+
+
+# Mailer native state (local only)
+autopilot/.state/
+*.workflow.lock
+__pycache__/
+.env
+.env.*
+!.env.example
+**/bin/
+**/obj/

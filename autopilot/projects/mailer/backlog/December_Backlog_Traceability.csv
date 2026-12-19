@@ -1,0 +1,86 @@
+PreviousStoryId,UpdatedStoryId,Disposition,ExecutionWave
+00.01,00.01,Retained,W0 Discovery
+00.02,00.02,Retained,W0 Discovery
+00.03,00.03,Retained,W0 Discovery
+00.04,00.04,Retained,W0 Discovery
+01.01,01.01,Refined,W1a Walking skeleton
+01.02,01.02,Retained,W1a Walking skeleton
+01.03,01.03,Retained,W1a Walking skeleton
+01.04,01.04,Refined,W1a Walking skeleton
+02.01,02.01,Retained,W1b Fast sandbox
+02.02,02.02,Retained,W1b Fast sandbox
+02.03,02.03,Retained,W1b Fast sandbox
+02.04,02.04,Refined,W1b Fast sandbox
+02.05,02.05,Refined,W1b Fast sandbox
+02.06,02.06,Retained,W1b Fast sandbox
+02.07,02.07,Retained,W1b Fast sandbox
+03.01,03.01,Refined,W1b Fast sandbox
+03.02,03.02,Retained,W1b Fast sandbox
+03.03,03.03,Refined,W1b Fast sandbox
+03.04,03.04,Refined,W1b Fast sandbox
+03.05,03.05,Refined,W4b Deferred/conditional internal
+03.06,03.06,Refined,W1b Fast sandbox
+03.07,03.07,Refined,W1b Fast sandbox
+03.08,03.08,Retained,W2 First-live readiness
+04.01,04.01,Refined,W2 First-live readiness
+04.02,04.02,Refined,W2 First-live readiness
+04.03,04.03,Retained,W2 First-live readiness
+04.04,04.04,Retained,W2 First-live readiness
+04.05,04.05,Retained,W2 First-live readiness
+04.06,04.06,Retained,W2 First-live readiness
+05.01,05.01,Refined,W2 First-live readiness
+05.02,05.02,Retained,W4b Deferred/conditional internal
+05.03,05.03,Refined,W1b Fast sandbox
+05.04,05.04,Refined,W1b Fast sandbox
+05.05,05.05,Retained,W4a Full core + four brand rollout
+05.06,05.06,Retained,W4a Full core + four brand rollout
+05.07,05.07,Retained,W2 First-live readiness
+06.01,06.01,Retained,W1b Fast sandbox
+06.02,06.02,Retained,W1b Fast sandbox
+06.03,06.03,Refined,W4b Deferred/conditional internal
+06.04,06.04,Retained,W4b Deferred/conditional internal
+06.05,06.05,Retained,W1b Fast sandbox
+06.06,06.06,Retained,W1b Fast sandbox
+06.07,06.07,Refined,W4a Full core + four brand rollout
+07.01,07.01,Retained,W2 First-live readiness
+07.02,07.02,Retained,W2 First-live readiness
+07.03,07.03,Retained,W2 First-live readiness
+07.04,07.04,Retained,W2 First-live readiness
+07.05,07.05,Retained,W2 First-live readiness
+07.06,07.06,Retained,W4a Full core + four brand rollout
+08.01,08.01,Refined,W4a Full core + four brand rollout
+08.02,08.02,Retained,W4a Full core + four brand rollout
+08.03,08.03,Retained,W4a Full core + four brand rollout
+08.04,08.04,Retained,W4a Full core + four brand rollout
+09.01,09.01,Refined,W2 First-live readiness
+09.02,09.02,Refined,W3a VisionScan canary
+09.03,09.03,Refined,W3b Other brand pilots
+09.04,09.04,Retained,W3b Other brand pilots
+09.05,09.05,Retained,W3b Other brand pilots
+09.06,09.06,Retained,W4b Deferred/conditional internal
+09.07,09.07,Refined,W4a Full core + four brand rollout
+09.08,09.08,Refined,W4a Full core + four brand rollout
+10.01,10.01,Retained,"W5 External beta, gated"
+10.02,10.02,Refined,"W5 External beta, gated"
+10.03,10.03,Retained,"W5 External beta, gated"
+10.04,10.04,Retained,"W5 External beta, gated"
+10.05,10.05,Retained,"W5 External beta, gated"
+10.06,10.06,Retained,"W5 External beta, gated"
+10.07,10.07,Retained,"W5 External beta, gated"
+10.08,10.08,Retained,"W5 External beta, gated"
+11.01,11.01,Refined,"W6 Self-host, gated"
+11.02,11.02,Retained,W8 Later optional
+11.03,11.03,Retained,W8 Later optional
+02.08,02.08,Retained,W4a Full core + four brand rollout
+02.09,02.09,Retained,W4a Full core + four brand rollout
+04.07,04.07,Retained,W4a Full core + four brand rollout
+05.08,05.08,Retained,W4a Full core + four brand rollout
+05.09,05.09,Retained,W4a Full core + four brand rollout
+07.07,07.07,Retained,W4a Full core + four brand rollout
+07.08,07.08,Retained,W2 First-live readiness
+03.09,03.09,Retained,W4b Deferred/conditional internal
+10.09,10.09,Retained,"W5 External beta, gated"
+10.10,10.10,Retained,"W5 External beta, gated"
+10.11,10.11,Retained,"W5 External beta, gated"
+11.04,11.04,Refined,"W6 Self-host, gated"
+11.05,11.05,Retained,W8 Later optional

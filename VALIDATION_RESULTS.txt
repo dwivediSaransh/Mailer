@@ -1,0 +1,38 @@
+Mailer V4 planning package validation — 2026-12-18
+Source inspected: Coefficiant main observed ref 818b33ebc7ace17db837353cbb0f020b3a62f8ea
+Scope: isolated fixture using native autopilot modules from connected repository; no production or app code acceptance.
+
+PASS — offline package shape: 247 rows, 119 parents, 247 briefs, 90 DAG waves, 116 local-policy rows, 114 reachable without held predecessors.
+PASS — installer dry run: no overlay written.
+PASS — installer apply disabled: native check 8/8, admit shouldRun=false (Execution policy is disabled).
+PASS — installer apply local-only synthetic consent: native check 8/8; reserved MLR-0001 implementation.
+PASS — declared exact allowed path, created synthetic fixture file, committed exact source and submitted: Done Candidate.
+PASS — native admit with separate actual fixture reviewer identity: independent_review, exact commit.
+PASS — independent native review of synthetic committed bytes: Done.
+PASS — next native admit: MLR-0010, implementation.
+PASS — native prompt for MLR-0010 resolves expected story-specific brief.
+No .NET project, migration, SES transport or application delivery was implemented or tested by this workflow test. Synthetic approval and evidence never appear in the delivered package.
+
+Native checker output:
+
+================================================================================
+  HERMES AUTOPILOT CONTRACT AUDIT: [MAILER] - Mailer Core
+================================================================================
+  Overall Score: 8/8 Pillars Passed | Autopilot Ready: YES
+
+  Pillar Breakdown:
+  --------------------------------------------------------------------------------
+    1 Identity             [PASSED]   Mailer Core
+    2 Readme               [PASSED]   /workspace/scratch/e47c75599724/native_fixture/apps/mailer/README.md
+    3 Instructions         [PASSED]   /workspace/scratch/e47c75599724/native_fixture/apps/mailer/HERMES_INSTRUCTIONS.md
+    4 Docs                 [PASSED]   3 docs found
+    5 Master Csv           [PASSED]   247 stories, 17 columns
+    6 Epic Sheets          [PASSED]   Single-master manifest (247 stories)
+    7 Agent Ops            [PASSED]   100.0% coverage
+    8 Dependency Dag       [PASSED]   0 cycles, 90 waves
+  --------------------------------------------------------------------------------
+
+  Dependency DAG Details:
+    Total Stories: 247 | Cycles: 0 | Waves: 90
+    Self Dependencies: 0
+    Broken Dependencies: 0
