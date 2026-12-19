@@ -4,12 +4,13 @@ import json
 from pathlib import Path
 import re
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parent.parent
 HUB = ROOT.parent / "Coefficiant"
 sys.path[:0] = [str(HUB / "autopilot"), str(HUB / ".hermes")]
 
-from backend_completion_watch import known_end, observe_runner, prior_execution, record_observation
+from backend_completion_watch import epoch, known_end, observe_runner, prior_execution, record_observation
 from execution_policy import load_policy
 from local_backend import native_state
 from mailer_external import config_and_root
@@ -39,11 +40,19 @@ def record_next_actions(report, root, executions, live):
     path = state / "backend-completion-watch/mailer/prelude-latest.json"
     admission = json.loads(path.read_text()) if path.exists() else {}
     job_id = report["job"]["id"]
+    execution_id = admission.get("executionId")
+    admitted = admission.get("jobId") == job_id and admission.get("shouldRun") is True
+    cutoff = time.time() - 180
+    for run in executions:
+        started = epoch(run.get("started_at"))
+        if (run["id"] in live and started is not None and started <= cutoff
+                and (not admitted or run["id"] != execution_id)):
+            report["alerts"].append("Live runner has no matching story admission. Inspect its native run before continuing.")
+            break
     for item in report["stories"]:
         mode = admission.get("mode")
-        execution_id = admission.get("executionId")
         if (execution_id in live and admission.get("story") == item["story"]
-                and admission.get("jobId") == job_id and admission.get("shouldRun") is True):
+                and admitted):
             if mode == "independent_review" and item["status"] == "Done Candidate":
                 action = "Verify the admitted revision, then record review or request-changes with actual results."
             elif item["status"] == "In Progress" and not item.get("scope"):
