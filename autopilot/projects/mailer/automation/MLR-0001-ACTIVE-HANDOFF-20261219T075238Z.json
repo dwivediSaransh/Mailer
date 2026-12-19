@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "operation": "active-claim-handoff",
+  "authorizedBy": "repository-owner",
+  "authorization": "Saransh Dwivedi explicitly approved recovery of ended claim 3cc3029f0bc64362af233d3235d39ace for MLR-0001 after confirmation of native execution de75923969d2407ca926404beac33f5e and HTTP 429.",
+  "planPath": "autopilot/projects/mailer/automation/MLR-0001-ACTIVE-HANDOFF-20261219T075238Z.json",
+  "priorRunEndedEvidence": "Hermes job 35d1315f4df3 execution de75923969d2407ca926404beac33f5e failed with HTTP 429 and ended at 2026-12-19T12:34:22.485702+05:30. Native execution and matching transcript confirm the ended run. No delivery is active. The claim declared no files and produced no artifact. The runner now pins Nous Portal Solar Mini 4.5 free.",
+  "stories": [
+    {
+      "story": "MLR-0001",
+      "fromStatus": "In Progress",
+      "owner": "hermes:35d1315f4df3:402cbe348a8943be827d60711a22bf94",
+      "claimId": "3cc3029f0bc64362af233d3235d39ace",
+      "rowSha256": "f667a715db9e8634772d3890e97f464e9d0f677f87d3e56fef24d53d9df56652",
+      "checkpointManifest": "autopilot/.state/mailer/recovery-checkpoints/mlr-0001-20261219T075238Z/checkpoint.json",
+      "worktreeHashes": {}
+    }
+  ]
+}
