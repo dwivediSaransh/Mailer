@@ -6,27 +6,29 @@ using Npgsql;
 namespace Mailer.Tests.Fixtures;
 
 /// <summary>
-/// Disposable PostgreSQL instance for tests. Either an explicit disposable connection from
-/// MAILER_POSTGRES_TEST_CONNECTION, or a private container started with the local Docker CLI
-/// on loopback with a throwaway password. No production configuration is used, no live mail
-/// is sent, and the container is removed on dispose. Fails loudly when neither is available.
+/// Reuses the pre-provisioned, loopback-only Mailer PostgreSQL test container.
+/// Each fixture creates and drops a unique database, not a container.
+/// An explicit disposable connection remains caller-owned. No live mail is sent.
 /// </summary>
 public sealed class PostgresFixture : IAsyncDisposable
 {
     public const string ConnectionStringEnvironmentVariable = "MAILER_POSTGRES_TEST_CONNECTION";
 
     private const string ContainerImage = "postgres:16-alpine";
+    private const string SharedContainer = "mailer-test-postgres-shared";
     private const string DatabaseName = "mailer_test";
     private const string Username = "postgres";
     private static readonly TimeSpan ReadinessTimeout = TimeSpan.FromSeconds(120);
 
-    private readonly string? _containerId;
+    private readonly string? _sharedAdminConnection;
+    private readonly string? _sharedDatabase;
     private readonly string? _dataDirectory;
     private readonly Process? _serverProcess;
 
-    private PostgresFixture(string? containerId, string? dataDirectory, Process? serverProcess, string connectionString)
+    private PostgresFixture(string? dataDirectory, Process? serverProcess, string connectionString, string? sharedAdminConnection = null, string? sharedDatabase = null)
     {
-        _containerId = containerId;
+        _sharedAdminConnection = sharedAdminConnection;
+        _sharedDatabase = sharedDatabase;
         _dataDirectory = dataDirectory;
         _serverProcess = serverProcess;
         ConnectionString = connectionString;
@@ -46,23 +48,25 @@ public sealed class PostgresFixture : IAsyncDisposable
         {
             await using var probe = new NpgsqlConnection(configured!);
             await probe.OpenAsync(cancellationToken);
-            return new PostgresFixture(null, null, null, configured!);
+            return new PostgresFixture(null, null, configured!);
         }
 
         var docker = TryFindDockerExecutable();
         if (docker is not null)
         {
-            return await StartContainerAsync(docker, cancellationToken);
+            return await StartSharedContainerAsync(docker, cancellationToken);
         }
 
-        return await StartLocalClusterAsync(cancellationToken);
+        throw new InvalidOperationException(
+            $"Mailer tests require the pre-provisioned {SharedContainer} service or an explicit disposable connection. " +
+            "Automatic container or database-server creation is disabled.");
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (!string.IsNullOrEmpty(_containerId))
+        if (_sharedAdminConnection is not null && _sharedDatabase is not null)
         {
-            await RemoveContainerAsync("docker", _containerId);
+            await DropSharedDatabaseAsync(_sharedAdminConnection, _sharedDatabase);
             return;
         }
 
@@ -92,55 +96,73 @@ public sealed class PostgresFixture : IAsyncDisposable
         }
     }
 
-    private static async Task<PostgresFixture> StartContainerAsync(string docker, CancellationToken cancellationToken)
+    private static async Task<PostgresFixture> StartSharedContainerAsync(string docker, CancellationToken cancellationToken)
     {
-        var containerId = $"mailer-test-{Guid.NewGuid():N}";
-        var password = Guid.NewGuid().ToString("N");
+        // Verify ownership and image before starting or reading the local test service.
+        var inspect = await RunDockerAsync(docker,
+            new[] { "inspect", "--format", "{{index .Config.Labels \"com.coefficiant.mailer.shared-test\"}}|{{.Config.Image}}|{{.State.Running}}", SharedContainer },
+            cancellationToken);
+        var metadata = inspect.StandardOutput.Trim().Split('|');
+        if (inspect.ExitCode != 0 || metadata.Length != 3 || metadata[0] != "true" || metadata[1] != ContainerImage)
+        {
+            throw new InvalidOperationException(
+                $"Mailer test container '{SharedContainer}' is missing or not an approved test service. No new container was created.");
+        }
+
+        if (metadata[2] != "true")
+        {
+            var started = await RunDockerAsync(docker, new[] { "start", SharedContainer }, cancellationToken);
+            if (started.ExitCode != 0)
+                throw new InvalidOperationException($"Could not start existing Mailer test container: {started.StandardError.Trim()}");
+        }
+
+        var port = await GetMappedPortAsync(docker, SharedContainer, cancellationToken);
+        await WaitUntilReadyAsync(docker, SharedContainer, cancellationToken);
+
+        // The credential belongs to this labeled loopback-only service. Never log it.
+        var credential = await RunDockerAsync(docker,
+            new[] { "exec", SharedContainer, "printenv", "POSTGRES_PASSWORD" }, cancellationToken);
+        if (credential.ExitCode != 0 || string.IsNullOrWhiteSpace(credential.StandardOutput))
+            throw new InvalidOperationException("Mailer shared test container credential is unavailable.");
+
+        var admin = new NpgsqlConnectionStringBuilder
+        {
+            Host = "127.0.0.1", Port = port, Database = "postgres", Username = Username,
+            Password = credential.StandardOutput.Trim(), Pooling = false, Timeout = 5, CommandTimeout = 30
+        };
+        var database = DatabaseName + "_" + Guid.NewGuid().ToString("N");
+        await using var connection = new NpgsqlConnection(admin.ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using (var count = new NpgsqlCommand(
+            "SELECT count(*) FROM pg_database WHERE starts_with(datname, 'mailer_test_')", connection))
+        {
+            if ((long)(await count.ExecuteScalarAsync(cancellationToken))! >= 32)
+                throw new InvalidOperationException("Mailer shared test database limit reached; inspect stale test databases before continuing.");
+        }
 
         try
         {
-            var run = await RunDockerAsync(
-                docker,
-                new[]
-                {
-                    "run", "--detach", "--rm", "--name", containerId,
-                    "--label", "com.coefficiant.mailer.disposable-test=true",
-                    "--publish", "127.0.0.1::5432",
-                    "--env", $"POSTGRES_PASSWORD={password}",
-                    "--env", $"POSTGRES_DB={DatabaseName}",
-                    ContainerImage
-                },
-                cancellationToken);
-
-            if (run.ExitCode != 0)
-            {
-                throw new InvalidOperationException(
-                    $"PostgreSQL test fixture unavailable: 'docker run' failed with exit {run.ExitCode}: {run.StandardError.Trim()}");
-            }
-
-            var port = await GetMappedPortAsync(docker, containerId, cancellationToken);
-            var connectionString =
-                $"Host=127.0.0.1;Port={port};Database={DatabaseName};Username={Username};Password={password};Timeout=5";
-
-            await WaitUntilReadyAsync(docker, containerId, cancellationToken);
-            return new PostgresFixture(containerId, null, null, connectionString);
+            await using var create = new NpgsqlCommand($"CREATE DATABASE \"{database}\"", connection);
+            await create.ExecuteNonQueryAsync(cancellationToken);
+            var isolated = new NpgsqlConnectionStringBuilder(admin.ConnectionString) { Database = database };
+            return new PostgresFixture(null, null, isolated.ConnectionString, admin.ConnectionString, database);
         }
         catch
         {
-            await RemoveContainerAsync(docker, containerId);
+            await DropSharedDatabaseAsync(admin.ConnectionString, database);
             throw;
         }
     }
 
-    private static async Task RemoveContainerAsync(string docker, string containerId)
+    private static async Task DropSharedDatabaseAsync(string adminConnection, string database)
     {
-        var result = await RunDockerAsync(docker, new[] { "rm", "-f", "-v", containerId }, CancellationToken.None);
-        if (result.ExitCode != 0 &&
-            !result.StandardError.Contains("No such container", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new InvalidOperationException(
-                $"PostgreSQL test container cleanup failed for {containerId}: {result.StandardError.Trim()}");
-        }
+        // Only a name generated by this fixture may be dropped.
+        if (!System.Text.RegularExpressions.Regex.IsMatch(database, "^mailer_test_[0-9a-f]{32}$"))
+            throw new InvalidOperationException("Refusing to drop a database not owned by the Mailer test fixture.");
+        await using var connection = new NpgsqlConnection(adminConnection);
+        await connection.OpenAsync(CancellationToken.None);
+        await using var command = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)", connection);
+        await command.ExecuteNonQueryAsync(CancellationToken.None);
     }
 
     private static async Task<int> GetMappedPortAsync(string docker, string containerId, CancellationToken cancellationToken)
@@ -152,7 +174,7 @@ public sealed class PostgresFixture : IAsyncDisposable
         }
 
         var line = result.StandardOutput.Split('\n').FirstOrDefault(l => l.Contains(':'));
-        if (line is null || !int.TryParse(line.Substring(line.LastIndexOf(':') + 1), out var port))
+        if (line is null || !line.Trim().StartsWith("127.0.0.1:", StringComparison.Ordinal) || !int.TryParse(line.Trim().Substring(line.LastIndexOf(':') + 1), out var port))
         {
             throw new InvalidOperationException($"PostgreSQL test fixture unavailable: could not parse mapped port from '{line}'.");
         }
@@ -262,7 +284,7 @@ public sealed class PostgresFixture : IAsyncDisposable
             await using var createDatabase = new NpgsqlCommand($"CREATE DATABASE {DatabaseName};", probe);
             await createDatabase.ExecuteNonQueryAsync(cancellationToken);
 
-            return new PostgresFixture(null, dataDirectory, server,
+            return new PostgresFixture(dataDirectory, server,
                 $"Host=127.0.0.1;Port={port};Database={DatabaseName};Username=postgres;Timeout=5");
         }
         catch

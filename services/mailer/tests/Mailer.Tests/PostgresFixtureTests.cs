@@ -45,7 +45,8 @@ public sealed class PostgresFixtureTests : IAsyncLifetime
 
         Assert.Equal(1, count);
         Assert.Equal("persisted", note);
-        Assert.Equal("mailer_test", await _sql.ScalarAsync<string>("SELECT current_database()"));
+        var expectedDatabase = new NpgsqlConnectionStringBuilder(_fixture.ConnectionString).Database;
+        Assert.Equal(expectedDatabase, await _sql.ScalarAsync<string>("SELECT current_database()"));
     }
 
     [Fact]
@@ -81,6 +82,26 @@ public sealed class PostgresFixtureTests : IAsyncLifetime
             () => _sql.ApplyAsync("SELECT * FROM mlr_does_not_exist;"));
 
         Assert.Equal("42P01", exception.SqlState);
+    }
+
+    [Fact]
+    public async Task Shared_service_isolates_simultaneous_fixtures()
+    {
+        // Caller-owned explicit connections retain the existing contract.
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(PostgresFixture.ConnectionStringEnvironmentVariable)))
+            return;
+
+        await _sql.ApplyAsync("CREATE TABLE mailer_isolation_probe (id integer)");
+        await using var second = await PostgresFixture.StartAsync();
+        var firstSettings = new NpgsqlConnectionStringBuilder(_fixture.ConnectionString);
+        var secondSettings = new NpgsqlConnectionStringBuilder(second.ConnectionString);
+        Assert.Equal(firstSettings.Host, secondSettings.Host);
+        Assert.Equal(firstSettings.Port, secondSettings.Port);
+        Assert.NotEqual(firstSettings.Database, secondSettings.Database);
+        await using var secondSql = new SqlMigrationFixture(second.ConnectionString);
+        await secondSql.OpenAsync();
+        Assert.Equal(0L, await secondSql.ScalarAsync<long>(
+            "SELECT count(*) FROM information_schema.tables WHERE table_name = 'mailer_isolation_probe'"));
     }
 
     [Fact]

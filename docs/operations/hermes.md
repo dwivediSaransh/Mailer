@@ -13,6 +13,19 @@ The lowest-priced promotion verified on 19 December 2026 was `upstage/solar-mini
 | Mailer - Local Backend Runner | 35d1315f4df3 | Every 15 minutes, on the quarter hour. Admits one implementation, continuation, or independent review. |
 | Mailer - Backend Completion Watchdog | 68f536a91b9e | Every three minutes at minutes 2, 5, 8, and so on. Observes the live delivery runner with no coding model. |
 
+## Shared local integration-test PostgreSQL
+
+The runner must never create Docker containers or volumes during a story or review.
+Use the pre-provisioned, loopback-only container **mailer-test-postgres-shared** (postgres:16-alpine)
+and its single named volume **mailer-test-postgres-shared-data**. The fixture verifies the
+ownership label, starts the same container if stopped, creates a distinct
+mailer_test_<guid> database for each fixture, then drops only that database.
+Do not pass a live or application database connection as MAILER_POSTGRES_TEST_CONNECTION.
+If the shared container is absent or its database limit is reached, report a blocker;
+do not provision a replacement, start another database server, or prune storage.
+The 32-database safety limit prevents uncontrolled growth after interrupted runs.
+Local service credentials are generated on the device, not tracked in source.
+
 ## Verify the setup
 
 ~~~powershell
