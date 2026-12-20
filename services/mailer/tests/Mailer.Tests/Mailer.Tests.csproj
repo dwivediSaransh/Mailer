@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The API host is an ASP.NET Core web host; the test host needs the shared framework. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Every existing library plus both hosts, so the test project exercises the full graph. -->
+    <ProjectReference Include="../../src/Mailer.Domain/Mailer.Domain.csproj" />
+    <ProjectReference Include="../../src/Mailer.Contracts/Mailer.Contracts.csproj" />
+    <ProjectReference Include="../../src/Mailer.Ports/Mailer.Ports.csproj" />
+    <ProjectReference Include="../../src/Mailer.Application/Mailer.Application.csproj" />
+    <ProjectReference Include="../../src/Mailer.Infrastructure/Mailer.Infrastructure.csproj" />
+    <ProjectReference Include="../../src/Mailer.Persistence.PostgreSql/Mailer.Persistence.PostgreSql.csproj" />
+    <ProjectReference Include="../../src/Mailer.Transport.Fake/Mailer.Transport.Fake.csproj" />
+    <ProjectReference Include="../../src/Mailer.Transport.Ses/Mailer.Transport.Ses.csproj" />
+    <ProjectReference Include="../../src/Mailer.Api/Mailer.Api.csproj" />
+    <ProjectReference Include="../../src/Mailer.Worker/Mailer.Worker.csproj" />
+  </ItemGroup>
+
+</Project>

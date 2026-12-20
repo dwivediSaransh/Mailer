@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Mailer.Api</RootNamespace>
+    <AssemblyName>Mailer.Api</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Mailer.Application/Mailer.Application.csproj" />
+    <ProjectReference Include="../Mailer.Contracts/Mailer.Contracts.csproj" />
+    <ProjectReference Include="../Mailer.Ports/Mailer.Ports.csproj" />
+  </ItemGroup>
+
+</Project>
