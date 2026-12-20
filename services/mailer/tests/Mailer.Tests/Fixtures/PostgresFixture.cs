@@ -62,7 +62,7 @@ public sealed class PostgresFixture : IAsyncDisposable
     {
         if (!string.IsNullOrEmpty(_containerId))
         {
-            await RunDockerAsync("docker", new[] { "rm", "-f", _containerId }, CancellationToken.None);
+            await RemoveContainerAsync("docker", _containerId);
             return;
         }
 
@@ -97,26 +97,27 @@ public sealed class PostgresFixture : IAsyncDisposable
         var containerId = $"mailer-test-{Guid.NewGuid():N}";
         var password = Guid.NewGuid().ToString("N");
 
-        var run = await RunDockerAsync(
-            docker,
-            new[]
-            {
-                "run", "--detach", "--name", containerId,
-                "--publish", "127.0.0.1::5432",
-                "--env", $"POSTGRES_PASSWORD={password}",
-                "--env", $"POSTGRES_DB={DatabaseName}",
-                ContainerImage
-            },
-            cancellationToken);
-
-        if (run.ExitCode != 0)
-        {
-            throw new InvalidOperationException(
-                $"PostgreSQL test fixture unavailable: 'docker run' failed with exit {run.ExitCode}: {run.StandardError.Trim()}");
-        }
-
         try
         {
+            var run = await RunDockerAsync(
+                docker,
+                new[]
+                {
+                    "run", "--detach", "--rm", "--name", containerId,
+                    "--label", "com.coefficiant.mailer.disposable-test=true",
+                    "--publish", "127.0.0.1::5432",
+                    "--env", $"POSTGRES_PASSWORD={password}",
+                    "--env", $"POSTGRES_DB={DatabaseName}",
+                    ContainerImage
+                },
+                cancellationToken);
+
+            if (run.ExitCode != 0)
+            {
+                throw new InvalidOperationException(
+                    $"PostgreSQL test fixture unavailable: 'docker run' failed with exit {run.ExitCode}: {run.StandardError.Trim()}");
+            }
+
             var port = await GetMappedPortAsync(docker, containerId, cancellationToken);
             var connectionString =
                 $"Host=127.0.0.1;Port={port};Database={DatabaseName};Username={Username};Password={password};Timeout=5";
@@ -126,8 +127,19 @@ public sealed class PostgresFixture : IAsyncDisposable
         }
         catch
         {
-            await RunDockerAsync(docker, new[] { "rm", "-f", containerId }, CancellationToken.None);
+            await RemoveContainerAsync(docker, containerId);
             throw;
+        }
+    }
+
+    private static async Task RemoveContainerAsync(string docker, string containerId)
+    {
+        var result = await RunDockerAsync(docker, new[] { "rm", "-f", "-v", containerId }, CancellationToken.None);
+        if (result.ExitCode != 0 &&
+            !result.StandardError.Contains("No such container", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"PostgreSQL test container cleanup failed for {containerId}: {result.StandardError.Trim()}");
         }
     }
 
