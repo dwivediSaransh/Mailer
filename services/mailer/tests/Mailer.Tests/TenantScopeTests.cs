@@ -215,9 +215,20 @@ public sealed class TenantScopeTests
     public void Scope_RejectsInvalidComponentsAtCreation()
     {
         var tenant = TenantId.Create("acme");
+        var app = AppId.Create("billing");
+        var stream = StreamId.Create("transactional");
 
-        Assert.ThrowsAny<ArgumentException>(() => Scope.Create(tenant, AppId.Create(""), StreamId.Create("transactional")));
-        Assert.ThrowsAny<ArgumentException>(() => Scope.Create(tenant, AppId.Create("billing"), StreamId.Create(" ")));
-        Assert.ThrowsAny<ArgumentException>(() => Scope.Create(TenantId.Create(""), app: AppId.Create("billing"), stream: StreamId.Create("transactional")));
+        // Default value structs carry a null component text; Scope.Create must reject each
+        // one before it constructs a scope with an empty component.
+        Assert.ThrowsAny<ArgumentException>(() => Scope.Create(default, app, stream));
+        Assert.ThrowsAny<ArgumentException>(() => Scope.Create(tenant, default, stream));
+        Assert.ThrowsAny<ArgumentException>(() => Scope.Create(tenant, app, default));
+
+        // A fully valid triple is still accepted and preserves every component.
+        var valid = Scope.Create(tenant, app, stream);
+        Assert.Equal("acme", valid.Tenant.Value);
+        Assert.Equal("billing", valid.App.Value);
+        Assert.Equal("transactional", valid.Stream.Value);
+        Assert.Equal("acme/billing/transactional", valid.ToString());
     }
 }

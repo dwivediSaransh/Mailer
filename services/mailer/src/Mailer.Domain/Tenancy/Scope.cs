@@ -34,12 +34,21 @@ public readonly struct Scope : IEquatable<Scope>
     /// <summary>
     /// Creates a scope from its fully qualified parts. There is no constructor or mutator that accepts a
     /// tenant together with a different app or stream, so the triple cannot be partially overridden.
+    /// Every component is validated before construction, so a default or malformed component cannot
+    /// produce a scope with an empty tenant, app or stream.
     /// </summary>
     /// <param name="tenant">The owning tenant.</param>
     /// <param name="app">The application within the tenant.</param>
     /// <param name="stream">The stream within the application.</param>
     /// <returns>The immutable scope.</returns>
-    public static Scope Create(TenantId tenant, AppId app, StreamId stream) => new(tenant, app, stream);
+    /// <exception cref="ArgumentException">A component is default (null text) or malformed.</exception>
+    public static Scope Create(TenantId tenant, AppId app, StreamId stream)
+    {
+        IdentifierRules.RequireValid(tenant.Value, nameof(TenantId));
+        IdentifierRules.RequireValid(app.Value, nameof(AppId));
+        IdentifierRules.RequireValid(stream.Value, nameof(StreamId));
+        return new Scope(tenant, app, stream);
+    }
 
     /// <summary>
     /// Structural equality: scopes are equal only when tenant, app and stream all match.
