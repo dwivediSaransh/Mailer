@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "operation": "active-claim-handoff",
+  "authorizedBy": "repository-owner",
+  "authorization": "Saransh Dwivedi explicitly approved recovery of MLR-0001 in this conversation and required preservation of claim history and independent review.",
+  "planPath": "autopilot/projects/mailer/automation/MLR-0001-ACTIVE-HANDOFF-20261219T065915Z.json",
+  "priorRunEndedEvidence": "Hermes runner 35d1315f4df3, execution 376c6e71c031491b909d535441dfa7f5, failed with HTTP 429 and ended at 2026-12-19T10:26:27.268033+05:30. The watchdog, matching original transcript and native executions confirm the ended run. No Mailer delivery execution is active.",
+  "stories": [
+    {
+      "story": "MLR-0001",
+      "fromStatus": "In Progress",
+      "owner": "hermes:35d1315f4df3:f0aa5e0f89f24ee1ab8625a3e8b277d8",
+      "claimId": "658e4f4e666d4f95a89aa78f496f8680",
+      "rowSha256": "f3463649bd7ab9841780b6506f71cb18a5a37396117559b4880c545905624f5c",
+      "checkpointManifest": "autopilot/.state/mailer/recovery-checkpoints/mlr-0001-20261219T065915Z/checkpoint.json",
+      "worktreeHashes": {}
+    }
+  ]
+}

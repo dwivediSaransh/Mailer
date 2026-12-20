@@ -1,0 +1,14 @@
+{
+  "project": "mailer",
+  "version": "4.0",
+  "date": "2026-12-18",
+  "native_master": "autopilot/projects/mailer/backlog/MASTER_ISSUES.csv",
+  "parent_count": 119,
+  "native_task_count": 247,
+  "fast_track_task_count": 147,
+  "local_default_task_count": 116,
+  "held_count": 131,
+  "agent_brief_count": 247,
+  "approval_default": "Pending; backend policy disabled until owner activation",
+  "source": "V3 package and attached fast-track CSV matched bytewise; repository autopilot main reference; no host code implemented"
+}

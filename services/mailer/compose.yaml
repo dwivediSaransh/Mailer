@@ -1,0 +1,54 @@
+# Private local-only Mailer environment (MLR-0016).
+#
+# Contains only local fixtures: PostgreSQL, the Mailpit fake SMTP/mailbox, and
+# an ElasticMQ SQS-compatible queue emulator. No live mail provider, cloud
+# queue, production credential or real recipient is included.
+#
+# Every published port is bound to loopback only, and the services share a
+# dedicated compose-scoped bridge network, so published fixture ports are not
+# reachable from other hosts or the public internet. Copy .env.example to .env
+# for local overrides if needed.
+
+name: mailer-local
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-mailer}
+      POSTGRES_USER: ${POSTGRES_USER:-mailer}
+      # Dev-only fixture credential, not a real secret and not valid outside
+      # this local project. Override it in .env if desired.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mailer-local-dev-only}
+    ports:
+      # Loopback-only host bind; the container port stays 5432.
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
+    networks:
+      - mailer-local
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mailer} -d ${POSTGRES_DB:-mailer}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  mailpit:
+    image: axllent/mailpit:v1.35.1
+    ports:
+      # SMTP fixture (application transport target) and HTTP UI/API (inspection).
+      - "127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025"
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
+    networks:
+      - mailer-local
+
+  elasticmq:
+    image: softwaremill/elasticmq-native:1.7.1
+    ports:
+      # SQS-compatible queue fixture (worker test queue / DLQ target).
+      - "127.0.0.1:${ELASTICMQ_PORT:-9324}:9324"
+    networks:
+      - mailer-local
+
+networks:
+  # Dedicated compose-scoped bridge network (not shared with other projects).
+  mailer-local: {}

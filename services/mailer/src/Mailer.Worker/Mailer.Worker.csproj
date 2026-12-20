@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Mailer.Worker</RootNamespace>
+    <AssemblyName>Mailer.Worker</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Mailer.Application/Mailer.Application.csproj" />
+    <ProjectReference Include="../Mailer.Contracts/Mailer.Contracts.csproj" />
+    <ProjectReference Include="../Mailer.Ports/Mailer.Ports.csproj" />
+  </ItemGroup>
+
+</Project>

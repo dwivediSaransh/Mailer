@@ -1,0 +1,26 @@
+May2026StoryId,UpdatedStoryIds,Disposition
+FND-101,02.01;01.01,Retained; freeze tenant/app model; org/workspace mapping for beta
+FND-102,02.02;07.05,Retained
+DOM-101,04.07;04.03,Retained; internal API before public wizard
+DOM-102,04.07;04.06,Retained; DNS regressions block send
+API-101,02.04;02.05;03.01,Strengthened transactional outbox
+API-102,02.08,Retained; bounded batch
+SMTP-101,03.09;10.09,Internal conditional; required for SendGrid-class beta
+SMTP-102,02.07;03.07;10.09,Shared limits and route policy; SMTP staged
+EVT-101,05.01;05.02;05.03,Retained; immutable facts
+EVT-102,02.09;03.08,Retained; separate event replay and send replay
+WH-101,05.08;10.04,Internal signed hooks first; beta customer egress
+WH-102,05.08;10.04,Retained; retry ledger and audit
+DLV-101,05.04;04.05;05.06,Strengthened suppression precedence
+DLV-102,05.09,Promoted internal
+DLV-103,11.04,Deferred until real dedicated-IP need
+ANL-101,07.07;02.09,Retained; correct denominator
+ANL-102,07.02;07.07;10.06,Operational dashboard first; customer portal gated
+BIL-101,07.06;10.05,Metering internal; charging after G4
+SEC-101,07.05;07.04;02.02,Retained
+SEC-102,02.02;07.01,Retained
+OPS-101,07.02;07.07,Retained
+OPS-102,07.08;07.03,Retained
+MIG-101,06.07;09.01;10.11,Internal migration first; public kits gated
+GTM-101,10.10;10.08,Gated after G4
+ENT-101,11.05,Deferred enterprise governance
