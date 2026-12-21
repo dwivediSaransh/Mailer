@@ -282,11 +282,13 @@ public sealed class RecipientStatusTests
                 Assert.Equal(
                     new[] { recipientA, recipientB }.OrderBy(id => id).ToArray(),
                     projected.Select(status => status.RecipientId).ToArray());
-        Assert.Equal(SendAttemptStatus.AcceptedByTransport, projected[0].Status);
-        Assert.Equal(laterAcceptance.Id, projected[0].LastAttemptId);
-        Assert.Equal(CreatedAt.AddMinutes(2), projected[0].UpdatedAt);
-        Assert.Equal(SendAttemptStatus.Leased, projected[1].Status);
-        Assert.Equal(leased.Id, projected[1].LastAttemptId);
+        var projectedA = Assert.Single(projected, status => status.RecipientId == recipientA);
+        var projectedB = Assert.Single(projected, status => status.RecipientId == recipientB);
+        Assert.Equal(SendAttemptStatus.AcceptedByTransport, projectedA.Status);
+        Assert.Equal(laterAcceptance.Id, projectedA.LastAttemptId);
+        Assert.Equal(CreatedAt.AddMinutes(2), projectedA.UpdatedAt);
+        Assert.Equal(SendAttemptStatus.Leased, projectedB.Status);
+        Assert.Equal(leased.Id, projectedB.LastAttemptId);
     }
 
     [Fact]

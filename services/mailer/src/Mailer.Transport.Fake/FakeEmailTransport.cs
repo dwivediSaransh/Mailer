@@ -43,6 +43,7 @@ public sealed class FakeEmailTransport : IEmailTransport
 
     private static readonly string[] FixtureSuffixes = [".invalid", ".test"];
 
+    private readonly object _gate = new();
     private readonly List<TransportSubmission> _received = [];
 
     private readonly List<FakeHandoffCapture> _captures = [];
@@ -75,13 +76,19 @@ public sealed class FakeEmailTransport : IEmailTransport
     public bool AllowNonFixtureAddresses { get; }
 
     /// <summary>Every submission this fake has answered, in arrival order. Never a provider record.</summary>
-    public IReadOnlyList<TransportSubmission> ReceivedRequests => _received;
+    public IReadOnlyList<TransportSubmission> ReceivedRequests
+    {
+        get { lock (_gate) { return _received.ToArray(); } }
+    }
 
     /// <summary>
     /// Every immutable handoff capture this fake has produced, in arrival order. A submission
     /// that fails validation or the fixture-address guard is not a handoff and is not captured.
     /// </summary>
-    public IReadOnlyList<FakeHandoffCapture> Captures => _captures;
+    public IReadOnlyList<FakeHandoffCapture> Captures
+    {
+        get { lock (_gate) { return _captures.ToArray(); } }
+    }
 
     /// <summary>
     /// Answers one fixture envelope from memory. Validation and the fixture-address guard run
@@ -100,8 +107,12 @@ public sealed class FakeEmailTransport : IEmailTransport
         }
 
         SubmissionResult result = BuildResult(request);
-        _received.Add(request);
-        _captures.Add(FakeFeedback.Capture(request, result, _clock()));
+        lock (_gate)
+        {
+            var capture = FakeFeedback.Capture(request, result, _clock());
+            _received.Add(request);
+            _captures.Add(capture);
+        }
 
         return Task.FromResult(result);
     }

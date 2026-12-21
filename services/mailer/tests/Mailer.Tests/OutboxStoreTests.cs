@@ -35,7 +35,11 @@ public sealed class OutboxStoreTests : IClassFixture<IntakeMigrationFixture>, IA
 
     public OutboxStoreTests(IntakeMigrationFixture fixture) => _fixture = fixture;
 
-    public Task InitializeAsync() => _fixture.ResetAsync();
+    public async Task InitializeAsync()
+    {
+        await _fixture.ResetAsync();
+        await _fixture.ExecuteAsync(_fixture.ReadMigration("007_outbox_claim_fence.sql"));
+    }
 
     public Task DisposeAsync() => Task.CompletedTask;
 
@@ -115,6 +119,7 @@ public sealed class OutboxStoreTests : IClassFixture<IntakeMigrationFixture>, IA
             new OutboxCompletionRequest
             {
                 DispatchId = earliest.DispatchIds[0],
+                LeaseId = first.Claim!.LeaseId,
                 Outcome = OutboxOutcome.Sent
             },
             Now.AddSeconds(5));
@@ -220,6 +225,7 @@ public sealed class OutboxStoreTests : IClassFixture<IntakeMigrationFixture>, IA
         var completion = new OutboxCompletionRequest
         {
             DispatchId = claimed.Claim!.DispatchId,
+            LeaseId = claimed.Claim!.LeaseId,
             Outcome = OutboxOutcome.Sent
         };
 
@@ -243,6 +249,7 @@ public sealed class OutboxStoreTests : IClassFixture<IntakeMigrationFixture>, IA
             new OutboxCompletionRequest
             {
                 DispatchId = claimed.Claim!.DispatchId,
+                LeaseId = claimed.Claim!.LeaseId,
                 Outcome = OutboxOutcome.Sent
             },
             Now.AddMinutes(2));
@@ -271,6 +278,7 @@ public sealed class OutboxStoreTests : IClassFixture<IntakeMigrationFixture>, IA
             new OutboxCompletionRequest
             {
                 DispatchId = failureClaim.Claim.DispatchId,
+                LeaseId = failureClaim.Claim.LeaseId,
                 Outcome = OutboxOutcome.Failed
             },
             Now.AddSeconds(5));
@@ -285,6 +293,7 @@ public sealed class OutboxStoreTests : IClassFixture<IntakeMigrationFixture>, IA
             new OutboxCompletionRequest
             {
                 DispatchId = unknownClaim.Claim.DispatchId,
+                LeaseId = unknownClaim.Claim.LeaseId,
                 Outcome = OutboxOutcome.Unknown
             },
             Now.AddSeconds(6));
@@ -310,6 +319,7 @@ public sealed class OutboxStoreTests : IClassFixture<IntakeMigrationFixture>, IA
             new OutboxCompletionRequest
             {
                 DispatchId = claimed.Claim!.DispatchId,
+                LeaseId = claimed.Claim!.LeaseId,
                 Outcome = OutboxOutcome.Failed,
                 RetryAfter = retryAt
             },
@@ -327,6 +337,56 @@ public sealed class OutboxStoreTests : IClassFixture<IntakeMigrationFixture>, IA
         Assert.True(after.IsClaimed);
         Assert.Equal(seeded.DispatchIds[0], after.Claim!.DispatchId);
         Assert.Equal(retryAt.AddSeconds(1).AddSeconds(30), after.Claim.LeaseExpiresAt);
+        Assert.NotEqual(claimed.Claim!.LeaseId, after.Claim.LeaseId);
+        var staleAck = await CompleteAsync(new OutboxCompletionRequest
+        {
+            DispatchId = after.Claim.DispatchId,
+            LeaseId = claimed.Claim.LeaseId,
+            Outcome = OutboxOutcome.Sent
+        }, retryAt.AddSeconds(2));
+        Assert.Equal(OutboxCompletionStatus.LeaseLost, staleAck.Status);
+        Assert.Equal(InProgressState, await StateAsync(seeded.DispatchIds[0]));
+        var validAck = await CompleteAsync(new OutboxCompletionRequest
+        {
+            DispatchId = after.Claim.DispatchId,
+            LeaseId = after.Claim.LeaseId,
+            Outcome = OutboxOutcome.Sent
+        }, retryAt.AddSeconds(3));
+        Assert.Equal(OutboxCompletionStatus.Recorded, validAck.Status);
+    }
+
+    [Fact]
+    public async Task Migration_Is_Idempotent_And_Preexisting_Unfenced_Lease_Remains_Quarantined()
+    {
+        var seeded = await SeedAsync("acme", "billing", "transactional", Now.AddMinutes(-1));
+        var id = seeded.DispatchIds[0];
+        // Simulate an outstanding pre-migration lease without a persisted claim token.
+        await _fixture.ExecuteAsync($"UPDATE mailer_outbox SET state = 1, lease_id = NULL, lease_owner = NULL WHERE id = '{id}'");
+        await _fixture.ExecuteAsync(_fixture.ReadMigration("007_outbox_claim_fence.sql"));
+        await _fixture.ExecuteAsync(_fixture.ReadMigration("007_outbox_claim_fence.sql"));
+        var late = await CompleteAsync(new OutboxCompletionRequest
+        {
+            DispatchId = id, LeaseId = Guid.NewGuid(), Outcome = OutboxOutcome.Sent
+        }, Now);
+        Assert.Equal(OutboxCompletionStatus.LeaseLost, late.Status);
+        Assert.Equal(InProgressState, await StateAsync(id));
+        Assert.False((await ClaimAsync("acme", "worker-new", TimeSpan.FromSeconds(30), Now.AddHours(1))).IsClaimed);
+    }
+
+    [Fact]
+    public async Task A_Forged_Claim_Token_Cannot_Complete_The_Live_Lease()
+    {
+        var seeded = await SeedAsync("acme", "billing", "transactional", Now.AddMinutes(-1));
+        var claimed = await ClaimAsync("acme", "worker-1", TimeSpan.FromSeconds(30), Now);
+        Assert.True(claimed.IsClaimed);
+        var result = await CompleteAsync(new OutboxCompletionRequest
+        {
+            DispatchId = claimed.Claim!.DispatchId,
+            LeaseId = Guid.NewGuid(),
+            Outcome = OutboxOutcome.Sent
+        }, Now.AddSeconds(1));
+        Assert.Equal(OutboxCompletionStatus.LeaseLost, result.Status);
+        Assert.Equal(InProgressState, await StateAsync(seeded.DispatchIds[0]));
     }
 
     [Fact]
@@ -361,13 +421,14 @@ public sealed class OutboxStoreTests : IClassFixture<IntakeMigrationFixture>, IA
 
         await Assert.ThrowsAsync<ArgumentException>(
             () => store.CompleteAsync(
-                new OutboxCompletionRequest { DispatchId = Guid.Empty, Outcome = OutboxOutcome.Sent },
+                new OutboxCompletionRequest { DispatchId = Guid.Empty, LeaseId = Guid.NewGuid(), Outcome = OutboxOutcome.Sent },
                 Now));
         await Assert.ThrowsAsync<ArgumentException>(
             () => store.CompleteAsync(
                 new OutboxCompletionRequest
                 {
                     DispatchId = claimed.Claim!.DispatchId,
+                    LeaseId = claimed.Claim!.LeaseId,
                     Outcome = OutboxOutcome.Sent,
                     RetryAfter = Now.AddMinutes(1)
                 },
@@ -377,6 +438,7 @@ public sealed class OutboxStoreTests : IClassFixture<IntakeMigrationFixture>, IA
                 new OutboxCompletionRequest
                 {
                     DispatchId = claimed.Claim!.DispatchId,
+                    LeaseId = claimed.Claim!.LeaseId,
                     Outcome = OutboxOutcome.Failed,
                     RetryAfter = Now
                 },
@@ -386,6 +448,7 @@ public sealed class OutboxStoreTests : IClassFixture<IntakeMigrationFixture>, IA
                 new OutboxCompletionRequest
                 {
                     DispatchId = claimed.Claim!.DispatchId,
+                    LeaseId = claimed.Claim!.LeaseId,
                     Outcome = OutboxOutcome.Sent
                 },
                 default));
@@ -402,6 +465,7 @@ public sealed class OutboxStoreTests : IClassFixture<IntakeMigrationFixture>, IA
             new OutboxCompletionRequest
             {
                 DispatchId = Guid.NewGuid(),
+                LeaseId = Guid.NewGuid(),
                 Outcome = OutboxOutcome.Sent
             },
             Now);
@@ -425,6 +489,7 @@ public sealed class OutboxStoreTests : IClassFixture<IntakeMigrationFixture>, IA
             new OutboxCompletionRequest
             {
                 DispatchId = claimed.Claim!.DispatchId,
+                LeaseId = claimed.Claim!.LeaseId,
                 Outcome = OutboxOutcome.Sent
             },
             Now.AddSeconds(5));
