@@ -183,11 +183,11 @@ public sealed class CanonicalEnvelopeTests
     [InlineData("Support <support@example.net>", null, "bounce@example.org")]
     [InlineData("a@example.com b@example.com", null, "bounce@example.org")]
     [InlineData("a@@example.com", null, "bounce@example.org")]
-    [InlineData(null, "a@example.net,b@example.net", "bounce@example.org")]
-    [InlineData(null, "Support <support@example.net>", "bounce@example.org")]
-    [InlineData(null, "bounce@example.org\r\nReceived: evil", "bounce@example.org")]
-    [InlineData(null, null, "bounce@-example.org")]
-    [InlineData(null, null, "bounce@example")]
+    [InlineData("team@example.com", "a@example.net,b@example.net", "bounce@example.org")]
+    [InlineData("team@example.com", "Support <support@example.net>", "bounce@example.org")]
+    [InlineData("team@example.com", "bounce@example.org\nReceived: evil", "bounce@example.org")]
+    [InlineData("team@example.com", null, "bounce@-example.org")]
+    [InlineData("team@example.com", null, "bounce@example..org")]
     public void Build_RejectsHeaderInjectionListsMalformedOrUnsafeAddresses(
         string? logicalFrom,
         string? logicalReplyTo,
