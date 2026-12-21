@@ -695,11 +695,6 @@ public sealed class SqsQueueTests
             new FakeSqsQueue(new TestClock(Start)),
             "https://sqs.local/queue_local_fixture"));
 
-        // The seam is provider-neutral: no AWS SDK assembly and no network type in its surface.
-        Assert.DoesNotContain(
-            typeof(ISqsQueueClient).Assembly.GetReferencedAssemblies(),
-            assembly => assembly?.Name?.StartsWith("AWSSDK", StringComparison.Ordinal) == true);
-
         Type[] seamTypes =
         [
             typeof(ISqsQueueClient),
@@ -713,9 +708,64 @@ public sealed class SqsQueueTests
             typeof(SqsVisibilityRequest)
         ];
 
-        foreach (Type type in seamTypes)
+        foreach (Type type in seamTypes.Append(typeof(SqsDispatchQueue)))
         {
-            Assert.DoesNotContain(networkTypes, network => network.IsAssignableFrom(type));
+            const BindingFlags members = BindingFlags.DeclaredOnly | BindingFlags.Instance |
+                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            var exposedTypes = type.GetFields(members).Select(field => field.FieldType)
+                .Concat(type.GetProperties(members).Select(property => property.PropertyType))
+                .Concat(type.GetConstructors(members).SelectMany(constructor =>
+                    constructor.GetParameters().Select(parameter => parameter.ParameterType)))
+                .Concat(type.GetMethods(members).SelectMany(method =>
+                    method.GetParameters().Select(parameter => parameter.ParameterType).Append(method.ReturnType)));
+
+            foreach (Type exposed in exposedTypes)
+            {
+                Assert.False(IsProviderSpecific(exposed), $"{type.Name} exposes or stores {exposed}.");
+            }
+        }
+
+        bool IsProviderSpecific(Type type) =>
+            networkTypes.Any(network => network.IsAssignableFrom(type)) ||
+            (type.Assembly.GetName().Name?.StartsWith("AWSSDK", StringComparison.Ordinal) ?? false) ||
+            (type.HasElementType && IsProviderSpecific(type.GetElementType()!)) ||
+            (type.IsGenericType && type.GetGenericArguments().Any(IsProviderSpecific));
+    }
+
+    [Fact]
+    public void Aws_Sdk_Is_Confined_To_The_Infrastructure_Client()
+    {
+        var directory = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !System.IO.File.Exists(
+            System.IO.Path.Combine(directory.FullName, "Mailer.sln")))
+        {
+            directory = directory.Parent;
+        }
+
+        Assert.NotNull(directory);
+        var source = System.IO.Path.Combine(directory.FullName, "src");
+        var sdkReference = new System.Text.RegularExpressions.Regex(
+            @"\bAmazon\s*\.|\bAWSSDK\.", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        Assert.NotEmpty(System.IO.Directory.GetFiles(source, "*.csproj", System.IO.SearchOption.AllDirectories));
+        foreach (string file in System.IO.Directory.EnumerateFiles(source, "*", System.IO.SearchOption.AllDirectories))
+        {
+            var relative = System.IO.Path.GetRelativePath(source, file).Replace('\\', '/');
+            if (relative.Split('/').Any(part => part is "bin" or "obj"))
+            {
+                continue;
+            }
+
+            if (relative is "Mailer.Infrastructure/AwsSqsQueueClient.cs" or
+                "Mailer.Infrastructure/Mailer.Infrastructure.csproj")
+            {
+                continue;
+            }
+
+            if (file.EndsWith(".cs", StringComparison.Ordinal) || file.EndsWith(".csproj", StringComparison.Ordinal))
+            {
+                Assert.False(sdkReference.IsMatch(System.IO.File.ReadAllText(file)),
+                    $"AWS SDK reference outside its approved infrastructure seam: {relative}.");
+            }
         }
     }
 }
