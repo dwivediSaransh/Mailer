@@ -116,7 +116,7 @@ public sealed class MessageIntakeServiceTests
     }
 
     [Fact]
-    public async Task Same_Key_With_Different_Content_Is_Conflict_And_Returns_The_Stored_Hash()
+    public async Task Same_Key_With_Different_Content_Is_409_Conflict_With_The_Stored_Hash()
     {
         _senders.Add("sender-1", SenderIdentity.Create(Scope, SenderVerificationStatus.Verified, "dns"));
 
@@ -125,11 +125,83 @@ public sealed class MessageIntakeServiceTests
 
         Assert.True(first.IsAccepted);
         Assert.True(conflict.IsConflict);
+        Assert.Equal(IntakeDecision.Conflict, conflict.Decision);
         Assert.Equal(first.MessageId, conflict.MessageId);
         Assert.Equal(first.ContentHash, conflict.ContentHash);
-        Assert.Equal(202, conflict.StatusCode);
-        Assert.Null(conflict.Failure);
+        Assert.Equal(409, conflict.StatusCode);
+        Assert.Equal(MessageIntakeService.IdempotencyConflictProblemType, conflict.ProblemType);
+        Assert.Equal(IntakeFailureKind.IdempotencyConflict, conflict.Failure!.Kind);
+        Assert.Contains(first.ContentHash, conflict.Failure.Detail);
+        Assert.False(conflict.IsAccepted);
         Assert.Single(_store.Submissions, submission => submission.Result.Decision == IntakeDecision.Accepted);
+    }
+
+    [Fact]
+    public async Task Malformed_Idempotency_Key_Is_Rejected_Before_Any_Quota_Reservation()
+    {
+        _senders.Add("sender-1", SenderIdentity.Create(Scope, SenderVerificationStatus.Verified, "dns"));
+
+        IntakeOutcome outcome = await Submit("key with space", Request("key with space", "Ada"));
+
+        Assert.True(outcome.IsRejected);
+        Assert.Equal(IntakeFailureKind.InvalidRequest, outcome.Failure!.Kind);
+        Assert.Equal(400, outcome.StatusCode);
+        Assert.Equal("urn:mailer:problem:invalid-request", outcome.ProblemType);
+        Assert.Empty(_store.Submissions);
+        Assert.Empty(_quota.Reservations);
+        Assert.Empty(_quota.Order);
+    }
+
+    [Fact]
+    public async Task Overlong_Idempotency_Key_Is_Rejected_Before_Any_Quota_Reservation()
+    {
+        _senders.Add("sender-1", SenderIdentity.Create(Scope, SenderVerificationStatus.Verified, "dns"));
+        string overlong = new string('a', 129);
+
+        IntakeOutcome outcome = await Submit(overlong, Request(overlong, "Ada"));
+
+        Assert.True(outcome.IsRejected);
+        Assert.Equal(IntakeFailureKind.InvalidRequest, outcome.Failure!.Kind);
+        Assert.Equal(400, outcome.StatusCode);
+        Assert.Contains("128", outcome.Failure.Detail);
+        Assert.Empty(_store.Submissions);
+        Assert.Empty(_quota.Reservations);
+        Assert.Empty(_quota.Order);
+    }
+
+    [Fact]
+    public async Task Maximum_Length_Idempotency_Key_Is_Accepted_And_Reserved()
+    {
+        _senders.Add("sender-1", SenderIdentity.Create(Scope, SenderVerificationStatus.Verified, "dns"));
+        string key = new string('a', 128);
+
+        IntakeOutcome outcome = await Submit(key, Request(key, "Ada"));
+
+        Assert.True(outcome.IsAccepted);
+        Assert.Single(_quota.Reservations);
+        Assert.Equal($"intake:tenant-a:app-a:transactional:{key}", _quota.Reservations[0].ReservationKey);
+    }
+
+    [Fact]
+    public async Task Padded_Recipient_Is_Normalized_And_Hash_Matches_The_Stored_Content()
+    {
+        _senders.Add("sender-1", SenderIdentity.Create(Scope, SenderVerificationStatus.Verified, "dns"));
+
+        IntakeOutcome outcome = await Submit("key-padded", Request("key-padded", "Ada", "  ada@example.com  "));
+
+        Assert.True(outcome.IsAccepted);
+        Assert.Equal(202, outcome.StatusCode);
+
+        Message committed = _store.LastCommand!.Message;
+        Assert.Single(committed.Recipients);
+        Assert.Equal("ada@example.com", committed.Recipients[0].Address);
+        Assert.Equal(outcome.ContentHash, committed.ContentHash);
+        // The canonical (transport dedupe) digest is computed over trimmed addresses, so a
+        // padded request hashes identically to its unpadded form; the stored content hash is
+        // the commit's message hash and matches the outcome asserted above.
+        Assert.Equal(
+            MessageIntakeService.ComputeCanonicalHash(Request("key-padded", "Ada", "ada@example.com")),
+            MessageIntakeService.ComputeCanonicalHash(Request("key-padded", "Ada", "  ada@example.com  ")));
     }
 
     [Fact]
@@ -308,7 +380,7 @@ public sealed class MessageIntakeServiceTests
     }
 
     [Fact]
-    public async Task Expired_Key_Retention_Is_Rejected_Before_Any_Commit()
+    public async Task Expired_Key_Retention_Is_Rejected_Before_Any_Commit_Or_Reservation()
     {
         _senders.Add("sender-1", SenderIdentity.Create(Scope, SenderVerificationStatus.Verified, "dns"));
 
@@ -323,6 +395,8 @@ public sealed class MessageIntakeServiceTests
         Assert.Equal(IntakeFailureKind.InvalidRequest, outcome.Failure!.Kind);
         Assert.Equal(400, outcome.StatusCode);
         Assert.Empty(_store.Submissions);
+        Assert.Empty(_quota.Reservations);
+        Assert.Empty(_quota.Order);
     }
 
     private Task<IntakeOutcome> Submit(string key, MessageIntakeDto request) =>

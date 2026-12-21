@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Mailer.Application.Security;
@@ -84,6 +85,7 @@ public enum IntakeFailureKind
     TemplateRenderFailed,
     QuotaExceeded,
     QuotaReservationMismatch,
+    IdempotencyConflict,
     CommitFailed,
     Internal
 }
@@ -103,7 +105,11 @@ public sealed record IntakeOutcome(
     public bool IsAccepted =>
         Failure is null && (Decision == IntakeDecision.Accepted || Decision == IntakeDecision.Duplicate);
 
-    public bool IsConflict => Failure is null && Decision == IntakeDecision.Conflict;
+    /// <summary>
+    /// True when the durable commit reported the key bound to different content: a 409 client
+    /// conflict carrying the stored message id and hash, never an acknowledgment.
+    /// </summary>
+    public bool IsConflict => Failure?.Kind == IntakeFailureKind.IdempotencyConflict;
 
     public bool IsRejected => Failure is not null;
 
@@ -127,8 +133,8 @@ public sealed record IntakeOutcome(
 /// Ordering guarantees:
 /// - The sender is authorized before anything is rendered or reserved; an unauthenticated or
 ///   foreign sender produces no side effect.
-/// - Every limit and expiry rejection happens before the quota reservation, so a denied request
-///   never consumes a unit.
+/// - Every limit, expiry and idempotency-key rejection happens before the quota reservation,
+///   so a denied request never consumes a unit.
 /// - The quota reservation is made with a deterministic key derived from the scope and the
 ///   caller key, so a retry of the same submission resolves the same reservation instead of
 ///   charging twice, and the commit is the acknowledgment point.
@@ -140,6 +146,20 @@ public sealed class MessageIntakeService
 {
     /// <summary>Upper bound for the derived quota reservation key.</summary>
     private const int MaxReservationKeyLength = IdempotencyRecord.MaxKeyLength;
+
+    /// <summary>Problem-details type for an idempotency key reused with different content (HTTP 409).</summary>
+    public const string IdempotencyConflictProblemType = "urn:mailer:problem:idempotency-conflict";
+
+    /// <summary>
+    /// Upper bound for an idempotency key per the HTTP transport contract (OpenAPI
+    /// maxLength 128). The domain record accepts up to 255 internally, but the transport must
+    /// reject an over-long key before any quota unit is consumed.
+    /// </summary>
+    private const int MaxIdempotencyKeyLength = 128;
+
+    private static readonly Regex IdempotencyKeyPattern = new(
+        "^[A-Za-z0-9._~:-]+$",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private static readonly string QuotaReservationPrefix = "intake:";
 
@@ -191,11 +211,12 @@ public sealed class MessageIntakeService
     /// Submits one intake request for the server-issued scope and acknowledges only after the
     /// atomic commit (message, recipients, one outbox dispatch per recipient and the idempotency
     /// record) completes. A replay with the same key and content returns the original message id;
-    /// a replay with different content returns a conflict carrying the stored hash.
+    /// a replay with different content returns a 409 conflict carrying the stored message id and
+    /// hash, never an acknowledgment.
     /// </summary>
     /// <param name="request">The validated intake request; must not be null.</param>
     /// <param name="scope">The server-issued request scope; must not be default.</param>
-    /// <param name="idempotencyKey">The caller's opaque key, single token, at most 255 characters.</param>
+    /// <param name="idempotencyKey">The caller's opaque key, single token, at most 128 characters.</param>
     /// <param name="keyExpiresAt">The key retention expiry, strictly after <paramref name="now"/>.</param>
     /// <param name="now">The server clock used for expiry, the key window and quota.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
@@ -223,7 +244,7 @@ public sealed class MessageIntakeService
                 "At least one recipient is required.");
         }
 
-        var addresses = new string[request.Recipients.Count];
+        var requestedAddresses = new string[request.Recipients.Count];
         for (int index = 0; index < request.Recipients.Count; index++)
         {
             MessageRecipientDto? recipient = request.Recipients[index];
@@ -233,7 +254,7 @@ public sealed class MessageIntakeService
                     "Every recipient entry must name a non-empty address.");
             }
 
-            addresses[index] = recipient.Address;
+            requestedAddresses[index] = recipient.Address;
         }
 
         // Sender authorization runs first: no render, reservation or commit for an unauthorized caller.
@@ -258,13 +279,26 @@ public sealed class MessageIntakeService
         }
 
         RecipientValidationResult recipients = RecipientValidator.Validate(
-            addresses,
+            requestedAddresses,
             _recipientMode,
             _limits.MaxRecipients);
 
         if (!recipients.IsValid)
         {
             return MapRecipientFailure(recipients);
+        }
+
+        // The validated result carries the trimmed addresses; the canonical hash trims too, so
+        // the stored content and the dedupe hash cannot diverge for padded input.
+        string[] addresses = recipients.Recipients!.ToArray();
+
+        // Idempotency-key contract (OpenAPI: 1..128 chars, single opaque token, no whitespace
+        // or control characters) and retention are checked before any reservation so a 400
+        // never consumes a quota unit; IntakeCommand.Create re-validates the same key later.
+        IntakeOutcome? keyRejection = ValidateIdempotencyKey(idempotencyKey, now, keyExpiresAt);
+        if (keyRejection is not null)
+        {
+            return keyRejection;
         }
 
         string canonicalJson = CanonicalRequestHasher.BuildCanonicalJson(request);
@@ -421,6 +455,22 @@ public sealed class MessageIntakeService
                 "The intake commit did not complete; the request was not acknowledged.");
         }
 
+        if (result.IsConflict)
+        {
+            // A replay with different content is a client conflict, not an acknowledgment:
+            // the commit created no new message and the transport must surface 409.
+            return new IntakeOutcome(
+                result.Decision,
+                result.MessageId,
+                result.ContentHash,
+                result.ObservedAt,
+                new IntakeFailure(
+                    IntakeFailureKind.IdempotencyConflict,
+                    409,
+                    IdempotencyConflictProblemType,
+                    $"The idempotency key was reused with a different canonical payload; no new message was created. Stored content hash: {result.ContentHash}"));
+        }
+
         return new IntakeOutcome(
             result.Decision,
             result.MessageId,
@@ -439,6 +489,53 @@ public sealed class MessageIntakeService
         0,
         int.MaxValue,
         QuotaReservationDecision.Granted);
+
+    private static IntakeOutcome? ValidateIdempotencyKey(
+        string? idempotencyKey,
+        DateTimeOffset now,
+        DateTimeOffset keyExpiresAt)
+    {
+        if (string.IsNullOrEmpty(idempotencyKey))
+        {
+            return Reject(IntakeFailureKind.InvalidRequest, 400, QuotaPolicy.InvalidRequestProblemType,
+                "An idempotency key is required.");
+        }
+
+        if (idempotencyKey.Length > MaxIdempotencyKeyLength)
+        {
+            return Reject(IntakeFailureKind.InvalidRequest, 400, QuotaPolicy.InvalidRequestProblemType,
+                $"An idempotency key must not exceed {MaxIdempotencyKeyLength} characters.");
+        }
+
+        if (idempotencyKey != idempotencyKey.Trim())
+        {
+            return Reject(IntakeFailureKind.InvalidRequest, 400, QuotaPolicy.InvalidRequestProblemType,
+                "An idempotency key must not have leading or trailing whitespace.");
+        }
+
+        foreach (char character in idempotencyKey)
+        {
+            if (char.IsControl(character) || char.IsWhiteSpace(character))
+            {
+                return Reject(IntakeFailureKind.InvalidRequest, 400, QuotaPolicy.InvalidRequestProblemType,
+                    "An idempotency key must not contain whitespace or control characters.");
+            }
+        }
+
+        if (!IdempotencyKeyPattern.IsMatch(idempotencyKey))
+        {
+            return Reject(IntakeFailureKind.InvalidRequest, 400, QuotaPolicy.InvalidRequestProblemType,
+                "An idempotency key contains characters outside the allowed set [A-Za-z0-9._~:-].");
+        }
+
+        if (keyExpiresAt <= now)
+        {
+            return Reject(IntakeFailureKind.InvalidRequest, 400, QuotaPolicy.InvalidRequestProblemType,
+                "The idempotency key expiry must be strictly after the submission time.");
+        }
+
+        return null;
+    }
 
     private static string? BuildReservationKey(Scope scope, string idempotencyKey)
     {
