@@ -35,7 +35,10 @@ public sealed class TemplateRenderException : Exception
 ///   supplied text cannot introduce markup, attributes or script.
 /// - A value whose scheme is javascript, vbscript, data, file, blob or another non-allowlisted
 ///   absolute URI is rejected in both forms, and an absolute URI with a scheme outside
-///   http/https/mailto/tel is rejected as well. Relative links and plain prose are untouched.
+///   http/https/mailto/tel is rejected as well. ASCII tab (U+0009), LF (U+000A) and CR (U+000D)
+///   are ignored before parsing, exactly as the URL Standard does, so a scheme split by those
+///   characters (java&lt;TAB&gt;script:) is still recognized as javascript. Relative links and
+///   plain prose are untouched.
 /// - Formatting is culture-invariant and timestamp-free: values are emitted exactly as validated
 ///   strings, so the same inputs always produce the same output.
 /// </summary>
@@ -204,8 +207,12 @@ public static class SafeTemplateRenderer
     private static void RejectUnsafeUri(string name, string value)
     {
         // Browsers and mail clients ignore leading whitespace and control characters, so inspect
-        // the trimmed value rather than the raw one.
-        string trimmed = value.TrimStart(' ', '\t', '\r', '\n', '\u0000', '\u001F', '\u007F');
+        // the trimmed value rather than the raw one. The URL Standard additionally removes every
+        // ASCII tab (U+0009), LF (U+000A) and CR (U+000D) from the input before parsing, so a
+        // scheme split by those characters (java<TAB>script:) is the same URL as javascript:
+        // and must be rejected rather than treated as a relative reference.
+        string trimmed = RemoveAsciiTabAndNewline(
+            value.TrimStart(' ', (char) 9, (char) 10, (char) 13, (char) 0, (char) 0x1F, (char) 0x7F));
         if (trimmed.Length == 0)
         {
             return;
@@ -248,5 +255,34 @@ public static class SafeTemplateRenderer
             throw new TemplateRenderException(
                 $"Variable '{name}' contains the non-allowlisted URI scheme '{scheme}'.");
         }
+    }
+
+    private static string RemoveAsciiTabAndNewline(string value)
+    {
+        bool hasSeparator = false;
+        foreach (char c in value)
+        {
+            if (c == (char) 9 || c == (char) 10 || c == (char) 13)
+            {
+                hasSeparator = true;
+                break;
+            }
+        }
+
+        if (!hasSeparator)
+        {
+            return value;
+        }
+
+        var builder = new StringBuilder(value.Length);
+        foreach (char c in value)
+        {
+            if (c != (char) 9 && c != (char) 10 && c != (char) 13)
+            {
+                builder.Append(c);
+            }
+        }
+
+        return builder.ToString();
     }
 }

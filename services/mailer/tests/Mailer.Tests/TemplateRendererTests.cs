@@ -220,11 +220,32 @@ public sealed class TemplateRendererTests
     }
 
     [Theory]
+    [InlineData("java\tscript:alert(1)")]
+    [InlineData("java\nscript:alert(1)")]
+    [InlineData("java\rscript:alert(1)")]
+    [InlineData("java\r\nscript:alert(1)")]
+    public void TabOrNewlineSplitBlockedScheme_ThrowsInHrefContext(string value)
+    {
+        TemplateVersion template = Draft("<a href='{{Url}}'>link</a>", out _);
+        TemplateVariableSchema schema = TemplateVariableSchema.Create(new[]
+        {
+            TemplateVariableDefinition.Create("Url", TemplateVariableType.String, true, 2048),
+        });
+        var values = new Dictionary<string, string> { ["Url"] = value };
+
+        // The URL Standard strips ASCII tab/LF/CR before parsing, so these are javascript: URLs
+        // and must be rejected rather than emitted into the href.
+        SingleRenderException(() => SafeTemplateRenderer.RenderHtml(template, schema, values));
+        SingleRenderException(() => SafeTemplateRenderer.RenderPlain(template, schema, values));
+    }
+
+    [Theory]
     [InlineData("https://example.com/order/1")]
     [InlineData("mailto:ada@example.com")]
     [InlineData("/relative/order/1")]
     [InlineData("order 12:50 arrives")]
     public void AllowlistedOrRelativeValues_AreAccepted(string value)
+
     {
         TemplateVersion template = Draft("Hello {{Name}} at {{Code}}", out _);
         TemplateVariableSchema schema = Schema();
