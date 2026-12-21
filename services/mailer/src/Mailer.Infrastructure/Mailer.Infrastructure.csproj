@@ -11,4 +11,9 @@
     <ProjectReference Include="../Mailer.Ports/Mailer.Ports.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- AWS SQS is the provider adapter behind ISqsQueueClient; the seam itself stays SDK-free. -->
+    <PackageReference Include="AWSSDK.SQS" />
+  </ItemGroup>
+
 </Project>
