@@ -14,18 +14,28 @@ namespace Mailer.Transport.Fake;
 /// resolves DNS and never performs I/O: a submission is recorded in process state and
 /// answered from that state alone. The handoff is deterministic -- the transport receipt
 /// is a hash of the canonical envelope, so the same envelope always yields the same receipt
-/// while distinct envelopes yield distinct receipts. The fake does not dedupe: retries are
-/// visible as additional recorded requests, because dedupe is the caller's job.
+/// while distinct envelopes yield distinct receipts, and the derived handoff id, source
+/// event id, delivery event and fact id depend only on immutable correlation fields. The
+/// fake does not dedupe: retries are visible as additional recorded requests, because dedupe
+/// is the caller's job.
 ///
 /// Fixture-isolated by default: recipient addresses outside the fixture namespaces
 /// ("*.invalid", "*.test") are refused, so the fake cannot silently stand in for a real
 /// recipient. Set <see cref="AllowNonFixtureAddresses"/> for wiring checks that do not send.
+///
+/// Time-free by default: observation timestamps come from an injected clock that defaults to
+/// a fixed synthetic epoch, so captures are reproducible; pass a clock to advance them.
+/// Every answered submission is also captured immutably through <see cref="FakeFeedback"/>.
 /// </summary>
 public sealed class FakeEmailTransport : IEmailTransport
 {
     public const string DefaultTransportInstanceId = "fake_transport_local";
 
     private const string ReceiptPrefix = "fake-receipt-";
+
+    private const string ThrottledHost = "throttled.invalid";
+
+    private const string PolicyBlockedHost = "policy-blocked.invalid";
 
     private const string TerminalRejectHost = "terminal-reject.invalid";
 
@@ -35,13 +45,20 @@ public sealed class FakeEmailTransport : IEmailTransport
 
     private readonly List<TransportSubmission> _received = [];
 
+    private readonly List<FakeHandoffCapture> _captures = [];
+
+    private readonly Func<DateTimeOffset> _clock;
+
     /// <summary>
     /// Creates a fake transport. The instance id is echoed on every result so a test can
-    /// tell the fake apart from a real adapter; it is never a provider identifier.
+    /// tell the fake apart from a real adapter; it is never a provider identifier. The clock
+    /// supplies observation time for captures and defaults to a fixed synthetic epoch so the
+    /// default fixture is time-free and reproducible.
     /// </summary>
     public FakeEmailTransport(
         string transportInstanceId = DefaultTransportInstanceId,
-        bool allowNonFixtureAddresses = false)
+        bool allowNonFixtureAddresses = false,
+        Func<DateTimeOffset>? clock = null)
     {
         if (string.IsNullOrWhiteSpace(transportInstanceId))
         {
@@ -50,6 +67,7 @@ public sealed class FakeEmailTransport : IEmailTransport
 
         TransportInstanceId = transportInstanceId;
         AllowNonFixtureAddresses = allowNonFixtureAddresses;
+        _clock = clock ?? (() => FakeFeedback.DefaultObservedAt);
     }
 
     public string TransportInstanceId { get; }
@@ -58,6 +76,12 @@ public sealed class FakeEmailTransport : IEmailTransport
 
     /// <summary>Every submission this fake has answered, in arrival order. Never a provider record.</summary>
     public IReadOnlyList<TransportSubmission> ReceivedRequests => _received;
+
+    /// <summary>
+    /// Every immutable handoff capture this fake has produced, in arrival order. A submission
+    /// that fails validation or the fixture-address guard is not a handoff and is not captured.
+    /// </summary>
+    public IReadOnlyList<FakeHandoffCapture> Captures => _captures;
 
     /// <summary>
     /// Answers one fixture envelope from memory. Validation and the fixture-address guard run
@@ -75,9 +99,11 @@ public sealed class FakeEmailTransport : IEmailTransport
                 + "Use a *.invalid or *.test address, or construct with allowNonFixtureAddresses: true.");
         }
 
+        SubmissionResult result = BuildResult(request);
         _received.Add(request);
+        _captures.Add(FakeFeedback.Capture(request, result, _clock()));
 
-        return Task.FromResult(BuildResult(request));
+        return Task.FromResult(result);
     }
 
     private SubmissionResult BuildResult(TransportSubmission request)
@@ -90,6 +116,29 @@ public sealed class FakeEmailTransport : IEmailTransport
                 TransportInstanceId = TransportInstanceId,
                 ProviderDiagnostic = "fixture_terminal_reject",
                 PhaseEvidence = "fake_in_memory_terminal_reject"
+            };
+        }
+
+        if (IsThrottled(request.Recipient.Address))
+        {
+            return new SubmissionResult
+            {
+                Outcome = SubmissionOutcome.NotAcceptedTransient,
+                TransportInstanceId = TransportInstanceId,
+                ProviderDiagnostic = "fixture_throttled_delay",
+                PhaseEvidence = "fake_in_memory_delay",
+                RetryAfter = FakeFeedback.DeterministicDelay
+            };
+        }
+
+        if (IsPolicyBlocked(request.Recipient.Address))
+        {
+            return new SubmissionResult
+            {
+                Outcome = SubmissionOutcome.PolicyBlocked,
+                TransportInstanceId = TransportInstanceId,
+                ProviderDiagnostic = "fixture_policy_blocked",
+                PhaseEvidence = "fake_in_memory_policy_blocked"
             };
         }
 
@@ -115,6 +164,12 @@ public sealed class FakeEmailTransport : IEmailTransport
 
     private static bool IsTerminalReject(string address) =>
         address.EndsWith("@" + TerminalRejectHost, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsThrottled(string address) =>
+        address.EndsWith("@" + ThrottledHost, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsPolicyBlocked(string address) =>
+        address.EndsWith("@" + PolicyBlockedHost, StringComparison.OrdinalIgnoreCase);
 
     private static bool IsAmbiguous(string address) =>
         address.EndsWith("@" + AmbiguousHost, StringComparison.OrdinalIgnoreCase);
