@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "story": "MLR-0069",
+  "owner": "hermes:35d1315f4df3:5a02ad555e2247dbb5d49859c6b838e4",
+  "claimId": "4ef6dd91a98d4a77a5fa00f760f3f235",
+  "jobPrefix": "hermes:35d1315f4df3:",
+  "reviewRequestCount": 0,
+  "recoveryContext": "committed-submission",
+  "interruptedExecution": null,
+  "authorization": "Repository owner explicitly approved one local MLR-0069 recovery and reviewed public story PR on 21 December 2026 at 16:45:29 IST. This is submission-only under the original claim; no public recovery metadata, new claim, further retry or status override.",
+  "reviewedBy": "independent technical review of exact 7a892cdfeee2dac65eb0f48e550ec55939bd4dfc",
+  "sourceRevision": "7a892cdfeee2dac65eb0f48e550ec55939bd4dfc",
+  "sourceHashes": {
+    "services/mailer/src/Mailer.Application/Templates/RenderedContent.cs": "249ca7efcb3bc4a2b0639f5c6be5b21d821a5097e660fef382fb818d45d69c2f",
+    "services/mailer/src/Mailer.Application/Templates/RenderSnapshotService.cs": "895ba441be725268fead87b875495deaee00c000c53248f98e6a342d84251513",
+    "services/mailer/tests/Mailer.Tests/RenderSnapshotTests.cs": "b2b43faec86e9ff56fcc848ca6d7338f480cad6043ddd565f140683a4a03e9c4"
+  },
+  "steps": [
+    "Read the current original claim, exact brief and verified source hashes. Do not change any source or ledger directly; do not acquire new claim or clear previous history.",
+    "From C:/Projects/Mailer/services/mailer execute dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter FullyQualifiedName~RenderSnapshotTests and dotnet build Mailer.sln; require positive test count and zero exit status. Use existing dependencies only, never create Docker resources.",
+    "Use approved local external adapter at C:/Projects/Coefficiant/autopilot/mailer_external.py submit with --story MLR-0069 --owner hermes:35d1315f4df3:5a02ad555e2247dbb5d49859c6b838e4 --claim-id 4ef6dd91a98d4a77a5fa00f760f3f235 --revision exact current source-only HEAD and actual focused build/test output as --evidence. The source-only HEAD must contain precisely the verified source bytes; do not create another commit or modify scope.",
+    "Stop after canonical Done Candidate submission; let a separate native review run inspect matching commit and accept or request changes. If verification fails report blocker; do not self-review or claim Done."
+  ]
+}
