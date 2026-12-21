@@ -78,6 +78,16 @@ public sealed class FakeFeedbackTests
     }
 
     [Fact]
+    public async Task Throwing_Clock_Does_Not_Leave_Partially_Recorded_Handoff()
+    {
+        var transport = new FakeEmailTransport(clock: () => throw new InvalidOperationException("fixture clock failed"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            transport.SubmitAsync(CreateRequest("fixture@invalid.test"), CancellationToken.None));
+        Assert.Empty(transport.ReceivedRequests);
+        Assert.Empty(transport.Captures);
+    }
+
+    [Fact]
     public async Task Accepted_handoff_captures_a_stable_receipt_and_one_applied_fact()
     {
         FakeEmailTransport transport = new(clock: () => FixedObservedAt);

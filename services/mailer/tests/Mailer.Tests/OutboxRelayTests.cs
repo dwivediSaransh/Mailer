@@ -54,7 +54,11 @@ public sealed class OutboxRelayTests : IClassFixture<IntakeMigrationFixture>, IA
 
     public OutboxRelayTests(IntakeMigrationFixture fixture) => _fixture = fixture;
 
-    public Task InitializeAsync() => _fixture.ResetAsync();
+    public async Task InitializeAsync()
+    {
+        await _fixture.ResetAsync();
+        await _fixture.ExecuteAsync(_fixture.ReadMigration("007_outbox_claim_fence.sql"));
+    }
 
     public Task DisposeAsync() => Task.CompletedTask;
 
@@ -169,6 +173,27 @@ public sealed class OutboxRelayTests : IClassFixture<IntakeMigrationFixture>, IA
     }
 
     [Fact]
+    public async Task RunOnce_Queue_Ack_After_Lease_Expiry_Cannot_Mark_Sent()
+    {
+        var seeded = await SeedAsync(Tenant, "billing", "transactional", Now.AddMinutes(-1));
+        var clock = new ManualClock();
+        var queue = new RecordingQueue { BeforeAck = () => clock.Advance(Lease + TimeSpan.FromSeconds(1)) };
+        var result = await CreateRelay(queue, clock).RunOnceAsync(Now);
+        Assert.True(result.Claimed);
+        Assert.True(result.Published);
+        Assert.False(result.Completed);
+        Assert.Equal((int)OutboxState.InProgress, await StateAsync(seeded.DispatchIds[0]));
+    }
+
+    private sealed class ManualClock : TimeProvider
+    {
+        private long _ticks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _ticks;
+        public void Advance(TimeSpan duration) => _ticks += duration.Ticks;
+    }
+
+    [Fact]
     public async Task RunOnce_With_No_Due_Dispatch_Does_Not_Publish()
     {
         await SeedAsync(Tenant, "billing", "transactional", Now.AddMinutes(5));
@@ -183,8 +208,8 @@ public sealed class OutboxRelayTests : IClassFixture<IntakeMigrationFixture>, IA
         Assert.Equal((int)OutboxState.Pending, await StateAsync(await OnlyDispatchIdAsync()));
     }
 
-    private OutboxRelay CreateRelay(RecordingQueue queue) =>
-        new(new StoreAdapter(() => _fixture.CreateContext()), queue, Tenant, LeaseOwner, Lease, "route_local_v1");
+    private OutboxRelay CreateRelay(RecordingQueue queue, TimeProvider? timeProvider = null) =>
+        new(new StoreAdapter(() => _fixture.CreateContext()), queue, Tenant, LeaseOwner, Lease, "route_local_v1", timeProvider);
 
     private async Task<RelayClaimResult> ClaimAsync(string leaseOwner)
     {
@@ -207,6 +232,7 @@ public sealed class OutboxRelayTests : IClassFixture<IntakeMigrationFixture>, IA
                     claim.Sequence,
                     claim.ClaimedAt),
                 claim.LeaseOwner,
+                claim.LeaseId,
                 claim.LeaseExpiresAt),
             null);
     }
@@ -287,6 +313,7 @@ public sealed class OutboxRelayTests : IClassFixture<IntakeMigrationFixture>, IA
         }
 
         public bool FailEnqueue { get; init; }
+        public Action? BeforeAck { get; init; }
 
         public Task<DispatchEnqueueResult> EnqueueAsync(
             DispatchEnqueueRequest request,
@@ -319,6 +346,7 @@ public sealed class OutboxRelayTests : IClassFixture<IntakeMigrationFixture>, IA
                 var dispatchId = Guid.NewGuid().ToString("N");
                 _idsByKey[request.DispatchKey] = dispatchId;
                 _requests.Add(request);
+                BeforeAck?.Invoke();
 
                 return Task.FromResult(new DispatchEnqueueResult
                 {
@@ -389,12 +417,14 @@ public sealed class OutboxRelayTests : IClassFixture<IntakeMigrationFixture>, IA
                         claim.Sequence,
                         claim.ClaimedAt),
                     claim.LeaseOwner,
+                    claim.LeaseId,
                     claim.LeaseExpiresAt),
                 null);
         }
 
         public async Task<RelayCompletionResult> CompleteSentAsync(
             Guid dispatchId,
+            Guid leaseId,
             DateTimeOffset now,
             CancellationToken cancellationToken = default)
         {
@@ -404,6 +434,7 @@ public sealed class OutboxRelayTests : IClassFixture<IntakeMigrationFixture>, IA
                     new OutboxCompletionRequest
                     {
                         DispatchId = dispatchId,
+                        LeaseId = leaseId,
                         Outcome = OutboxOutcome.Sent
                     },
                     now,

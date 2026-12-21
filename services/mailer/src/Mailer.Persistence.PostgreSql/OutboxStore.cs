@@ -106,6 +106,8 @@ public sealed record OutboxCompletionRequest
 {
     public required Guid DispatchId { get; init; }
 
+    public required Guid LeaseId { get; init; }
+
     public required OutboxOutcome Outcome { get; init; }
 
     public DateTimeOffset? RetryAfter { get; init; }
@@ -189,7 +191,9 @@ public sealed class OutboxStore
         )
         UPDATE mailer_outbox AS o
         SET state = 1,
-            available_at = @leaseExpiresAt
+            available_at = @leaseExpiresAt,
+            lease_id = @leaseId,
+            lease_owner = @leaseOwner
         FROM candidate c
         WHERE o.id = c.id
         RETURNING o.id, o.message_id, o.recipient_id, o.sequence, o.created_at, o.available_at;
@@ -198,9 +202,12 @@ public sealed class OutboxStore
     private const string CompleteSql = """
         UPDATE mailer_outbox
         SET state = @state,
-            available_at = CASE WHEN @state = 0 THEN @retryAfter ELSE available_at END
+            available_at = CASE WHEN @state = 0 THEN @retryAfter ELSE available_at END,
+            lease_id = NULL,
+            lease_owner = NULL
         WHERE id = @dispatchId
           AND state = 1
+          AND lease_id = @leaseId
           AND available_at > @now
         RETURNING id;
         """;
@@ -245,6 +252,7 @@ public sealed class OutboxStore
         ValidateClaimArguments(tenantId, leaseOwner, leaseDuration, now);
 
         var leaseExpiresAt = now + leaseDuration;
+        var leaseId = Guid.NewGuid();
         var connection = _context.Database.GetDbConnection();
         if (connection.State != ConnectionState.Open)
         {
@@ -265,6 +273,8 @@ public sealed class OutboxStore
             command.Parameters.AddWithValue("tenantId", tenantId);
             command.Parameters.AddWithValue("now", now.UtcDateTime);
             command.Parameters.AddWithValue("leaseExpiresAt", leaseExpiresAt.UtcDateTime);
+            command.Parameters.AddWithValue("leaseId", leaseId);
+            command.Parameters.AddWithValue("leaseOwner", leaseOwner);
 
             await using var reader = await command.ExecuteReaderAsync(cancellationToken)
                 .ConfigureAwait(false);
@@ -278,7 +288,7 @@ public sealed class OutboxStore
                     RecipientId = reader.GetGuid(2),
                     Sequence = reader.GetInt32(3),
                     LeaseOwner = leaseOwner,
-                    LeaseId = Guid.NewGuid(),
+                    LeaseId = leaseId,
                     ClaimedAt = now,
                     LeaseExpiresAt = leaseExpiresAt
                 };
@@ -328,6 +338,11 @@ public sealed class OutboxStore
             throw new ArgumentException("A completion requires a non-empty dispatch id.", nameof(request));
         }
 
+        if (request.LeaseId == Guid.Empty)
+        {
+            throw new ArgumentException("A completion requires its non-empty claim token.", nameof(request));
+        }
+
         if (now == default)
         {
             throw new ArgumentException("A completion requires an explicit evaluation time.", nameof(now));
@@ -373,6 +388,7 @@ public sealed class OutboxStore
         await using (var command = new NpgsqlCommand(CompleteSql, npgsqlConnection, npgsqlTransaction))
         {
             command.Parameters.AddWithValue("dispatchId", request.DispatchId);
+            command.Parameters.AddWithValue("leaseId", request.LeaseId);
             command.Parameters.AddWithValue("state", state);
             command.Parameters.AddWithValue("retryAfter", (object?)request.RetryAfter?.UtcDateTime ?? DBNull.Value);
             command.Parameters.AddWithValue("now", now.UtcDateTime);
@@ -483,13 +499,15 @@ public sealed class OutboxStore
         var availableAt = new DateTimeOffset(
             DateTime.SpecifyKind(reader.GetFieldValue<DateTime>(1), DateTimeKind.Utc));
 
-        if (state == InProgressState && availableAt <= now)
+        if (state == InProgressState)
         {
             return new OutboxCompletionResult
             {
                 Status = OutboxCompletionStatus.LeaseLost,
                 DispatchId = dispatchId,
-                Reason = "The lease expired before the completion, so the write was fenced off."
+                Reason = availableAt <= now
+                    ? "The lease expired before completion."
+                    : "The claim token does not match the current lease."
             };
         }
 
