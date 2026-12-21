@@ -24,6 +24,7 @@ public sealed record OutboxDispatch(
 public sealed record OutboxClaim(
     OutboxDispatch Dispatch,
     string LeaseOwner,
+    Guid LeaseId,
     DateTimeOffset LeaseExpiresAt);
 
 public enum OutboxClaimStatus
@@ -75,6 +76,7 @@ public interface IOutboxDispatchStore
 
     Task<OutboxCompletionResult> CompleteSentAsync(
         Guid dispatchId,
+        Guid leaseId,
         DateTimeOffset now,
         CancellationToken cancellationToken = default);
 }
@@ -99,6 +101,7 @@ public sealed class OutboxRelay
     private readonly string _leaseOwner;
     private readonly TimeSpan _leaseDuration;
     private readonly string _routeVersionId;
+    private readonly TimeProvider _timeProvider;
 
     /// <summary>
     /// Creates a relay for one tenant and worker lease.
@@ -116,7 +119,8 @@ public sealed class OutboxRelay
         string tenantId,
         string leaseOwner,
         TimeSpan leaseDuration,
-        string routeVersionId)
+        string routeVersionId,
+        TimeProvider? timeProvider = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _queue = queue ?? throw new ArgumentNullException(nameof(queue));
@@ -145,6 +149,7 @@ public sealed class OutboxRelay
         _leaseOwner = leaseOwner;
         _leaseDuration = leaseDuration;
         _routeVersionId = routeVersionId;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     /// <summary>
@@ -157,6 +162,7 @@ public sealed class OutboxRelay
         DateTimeOffset now,
         CancellationToken cancellationToken = default)
     {
+        var started = _timeProvider.GetTimestamp();
         var claimResult = await _store
             .ClaimAsync(_tenantId, _leaseOwner, _leaseDuration, now, cancellationToken)
             .ConfigureAwait(false);
@@ -174,7 +180,8 @@ public sealed class OutboxRelay
         }
 
         var completion = await _store
-            .CompleteSentAsync(claimResult.Claim.Dispatch.DispatchId, now, cancellationToken)
+            .CompleteSentAsync(claimResult.Claim.Dispatch.DispatchId, claimResult.Claim.LeaseId,
+                now + _timeProvider.GetElapsedTime(started), cancellationToken)
             .ConfigureAwait(false);
 
         if (completion.IsRecorded)
@@ -214,7 +221,7 @@ public sealed class OutboxRelay
 
         while (!linked.IsCancellationRequested)
         {
-            await RunOnceAsync(DateTimeOffset.UtcNow, linked.Token).ConfigureAwait(false);
+            await RunOnceAsync(_timeProvider.GetUtcNow(), linked.Token).ConfigureAwait(false);
 
             try
             {
