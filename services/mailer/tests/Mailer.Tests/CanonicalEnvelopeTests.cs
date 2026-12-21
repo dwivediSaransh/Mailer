@@ -270,6 +270,26 @@ public sealed class CanonicalEnvelopeTests
         Assert.Throws<ArgumentException>(() => CanonicalEnvelopeFactory.Build(request));
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Build_RejectsBlankAllowlistedMetadataValue(string value)
+    {
+        Message message = CreateMessage("recipient@example.invalid");
+
+        var metadata = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [TransportSubmission.TransportMetadataKeys.CorrelationId] = value
+        };
+
+        CanonicalEnvelopeRequest request = CreateRequest(
+            message,
+            message.Recipients[0].Id,
+            metadata: metadata);
+
+        Assert.Throws<ArgumentException>(() => CanonicalEnvelopeFactory.Build(request));
+    }
+
     [Fact]
     public void Build_AddsAllowlistedMetadataAndNeverLetsCallerOverrideTemplateIdentity()
     {
