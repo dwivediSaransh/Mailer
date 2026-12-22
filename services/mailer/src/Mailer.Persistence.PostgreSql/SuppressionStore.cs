@@ -1,0 +1,285 @@
+using System;
+using System.Linq;
+using System.Collections.Generic;
+using System.Data;
+using System.Threading;
+using System.Threading.Tasks;
+using Mailer.Domain.Suppression;
+using Mailer.Domain.Tenancy;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using NpgsqlTypes;
+
+namespace Mailer.Persistence.PostgreSql;
+
+/// <summary>
+/// Durable core suppression ledger over the versioned <c>mailer_suppressions</c> table.
+/// A record is written exactly once per verified source event: the partial unique index on
+/// (source_namespace, source_event_id) makes a replayed feedback event a no-op, so the ledger
+/// cannot be inflated by retries. A lookup for a recipient considers global, tenant, app and
+/// stream rows, so a narrow block never leaks into another app, stream or tenant while a broader
+/// block still covers the scopes inside it. Only confirmed reasons are insertable; the domain
+/// type has no transient member and this store rejects anything that does not round-trip through
+/// <see cref="SuppressionRecord"/>. Runs against the local Postgres test instance; no live mail.
+/// </summary>
+public enum SuppressionWriteStatus
+{
+    Recorded,
+    Duplicate,
+    Rejected
+}
+
+/// <summary>Result of one suppression write. <see cref="Id"/> is the durable row only when recorded.</summary>
+public sealed record SuppressionWriteResult(SuppressionWriteStatus Status, Guid Id, string? Reason);
+
+/// <summary>Read-back evidence for a recipient at a scope: whether any row blocks it and which.</summary>
+public sealed record SuppressionDecision(bool IsSuppressed, IReadOnlyList<SuppressionRecord> Matches);
+
+/// <summary>
+/// Atomic suppression ledger: idempotent insertion of confirmed blocks and scoped lookups.
+/// The unique source index arbitrates duplicates and the scope columns plus the lookup predicate
+/// implement the scope chain. No network or provider call is made; a lookup is a single indexed
+/// SELECT and a write a single idempotent INSERT.
+/// </summary>
+public sealed class SuppressionStore
+{
+    private readonly MailerDbContext _context;
+
+    public SuppressionStore(MailerDbContext context)
+    {
+        _context = context ?? throw new ArgumentNullException(nameof(context));
+    }
+
+    /// <summary>
+    /// Persists one confirmed suppression. A repeat of the same source event returns
+    /// <see cref="SuppressionWriteStatus.Duplicate"/> and writes no new row; a programmatic block
+    /// with no source event always inserts. Invalid input is rejected before any write and returns
+    /// <see cref="SuppressionWriteStatus.Rejected"/> with the reason, so a caller can map it to a
+    /// 4xx without touching the database.
+    /// </summary>
+    public async Task<SuppressionWriteResult> RecordAsync(
+        SuppressionRecord record,
+        CancellationToken cancellationToken = default)
+    {
+        if (record is null)
+        {
+            return new SuppressionWriteResult(SuppressionWriteStatus.Rejected, Guid.Empty, "record is required");
+        }
+
+        try
+        {
+            Validate(record);
+        }
+        catch (ArgumentException exception)
+        {
+            return new SuppressionWriteResult(SuppressionWriteStatus.Rejected, Guid.Empty, exception.Message);
+        }
+
+        var database = (NpgsqlConnection)_context.Database.GetDbConnection();
+        if (database.State != ConnectionState.Open)
+        {
+            await database.OpenAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        await using var command = new NpgsqlCommand(
+            """
+            INSERT INTO mailer_suppressions
+                (id, scope_kind, tenant_id, app_id, stream_id, recipient, reason,
+                 source_namespace, source_event_id, created_at)
+            VALUES (@id, @scope_kind, @tenant_id, @app_id, @stream_id, @recipient, @reason,
+                    @source_namespace, @source_event_id, @created_at)
+            ON CONFLICT (source_namespace, source_event_id) WHERE source_event_id IS NOT NULL DO NOTHING
+            RETURNING id
+            """,
+            database);
+
+        command.Parameters.Add("@id", NpgsqlDbType.Uuid).Value = record.Id;
+        command.Parameters.Add("@scope_kind", NpgsqlDbType.Text).Value = record.ScopeKind.ToString().ToLowerInvariant();
+        command.Parameters.Add("@tenant_id", NpgsqlDbType.Text).Value = Text(record.TenantId);
+        command.Parameters.Add("@app_id", NpgsqlDbType.Text).Value = Text(record.AppId);
+        command.Parameters.Add("@stream_id", NpgsqlDbType.Text).Value = Text(record.StreamId);
+        command.Parameters.Add("@recipient", NpgsqlDbType.Text).Value = record.Recipient;
+        command.Parameters.Add("@reason", NpgsqlDbType.Text).Value = ReasonText(record.Reason);
+        command.Parameters.Add("@source_namespace", NpgsqlDbType.Text).Value = Text(record.SourceNamespace);
+        command.Parameters.Add("@source_event_id", NpgsqlDbType.Text).Value = Text(record.SourceEventId);
+        command.Parameters.Add("@created_at", NpgsqlDbType.TimestampTz).Value = record.CreatedAt;
+
+        var inserted = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        return inserted is Guid value
+            ? new SuppressionWriteResult(SuppressionWriteStatus.Recorded, value, null)
+            : new SuppressionWriteResult(SuppressionWriteStatus.Duplicate, Guid.Empty, null);
+    }
+
+    /// <summary>
+    /// Reports whether a recipient is suppressed at the exact scope, returning every matching row
+    /// ordered by creation time. A global block matches any scope; tenant, app and stream blocks
+    /// require their components to match. An empty recipient is rejected before any query.
+    /// </summary>
+    /// <exception cref="ArgumentException">The recipient is empty, padded or over the domain limit.</exception>
+    public async Task<SuppressionDecision> IsSuppressedAsync(
+        Scope scope,
+        string recipient,
+        CancellationToken cancellationToken = default)
+    {
+        if (scope == default)
+        {
+            throw new ArgumentException("A suppression lookup requires a non-default tenancy grant.", nameof(scope));
+        }
+
+        var normalized = NormalizeRecipient(recipient);
+
+        var database = (NpgsqlConnection)_context.Database.GetDbConnection();
+        if (database.State != ConnectionState.Open)
+        {
+            await database.OpenAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT id, scope_kind, tenant_id, app_id, stream_id, recipient, reason,
+                   source_namespace, source_event_id, created_at
+            FROM mailer_suppressions
+            WHERE recipient = @recipient
+              AND (scope_kind = 'global'
+                OR (scope_kind = 'tenant' AND tenant_id = @tenant_id)
+                OR (scope_kind = 'app' AND tenant_id = @tenant_id AND app_id = @app_id)
+                OR (scope_kind = 'stream' AND tenant_id = @tenant_id AND app_id = @app_id AND stream_id = @stream_id))
+            ORDER BY created_at, id
+            """,
+            database);
+
+        command.Parameters.Add("@recipient", NpgsqlDbType.Text).Value = normalized;
+        command.Parameters.Add("@tenant_id", NpgsqlDbType.Text).Value = scope.Tenant.Value;
+        command.Parameters.Add("@app_id", NpgsqlDbType.Text).Value = scope.App.Value;
+        command.Parameters.Add("@stream_id", NpgsqlDbType.Text).Value = scope.Stream.Value;
+
+        var matches = new List<SuppressionRecord>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            matches.Add(Map(reader));
+        }
+
+        return new SuppressionDecision(matches.Count > 0, matches);
+    }
+
+    private static void Validate(SuppressionRecord record)
+    {
+        if (string.IsNullOrWhiteSpace(record.Recipient))
+        {
+            throw new ArgumentException("A suppression record requires a recipient address.", nameof(record));
+        }
+
+        if (record.Recipient.Length is > SuppressionRecord.MaxRecipientLength or 0)
+        {
+            throw new ArgumentException(
+                $"A recipient must be between 1 and {SuppressionRecord.MaxRecipientLength} characters.",
+                nameof(record));
+        }
+
+        if (record.Recipient.Any(char.IsWhiteSpace) || record.Recipient.Any(char.IsControl))
+        {
+            throw new ArgumentException("A recipient must not contain whitespace or control characters.", nameof(record));
+        }
+
+        if (!Enum.IsDefined(record.ScopeKind))
+        {
+            throw new ArgumentException($"Unknown suppression scope '{record.ScopeKind}'.", nameof(record));
+        }
+
+        if (!Enum.IsDefined(record.Reason))
+        {
+            throw new ArgumentException($"Unknown suppression reason '{record.Reason}'.", nameof(record));
+        }
+
+        if (record.ScopeKind == SuppressionScopeKind.Global
+            && (record.TenantId is not null || record.AppId is not null || record.StreamId is not null))
+        {
+            throw new ArgumentException("A global block carries no tenancy components.", nameof(record));
+        }
+
+        if (record.ScopeKind == SuppressionScopeKind.Tenant && string.IsNullOrWhiteSpace(record.TenantId))
+        {
+            throw new ArgumentException("A tenant-scoped suppression requires a tenant identifier.", nameof(record));
+        }
+
+        if (record.ScopeKind is SuppressionScopeKind.App or SuppressionScopeKind.Stream)
+        {
+            if (string.IsNullOrWhiteSpace(record.TenantId) || string.IsNullOrWhiteSpace(record.AppId))
+            {
+                throw new ArgumentException("A scoped suppression requires tenant and app identifiers.", nameof(record));
+            }
+
+            if (record.ScopeKind == SuppressionScopeKind.Stream && string.IsNullOrWhiteSpace(record.StreamId))
+            {
+                throw new ArgumentException("A stream suppression requires a stream identifier.", nameof(record));
+            }
+        }
+
+        if ((record.SourceNamespace is null) != (record.SourceEventId is null))
+        {
+            throw new ArgumentException("A sourced block requires both a namespace and an event id.", nameof(record));
+        }
+    }
+
+    private static string NormalizeRecipient(string recipient)
+    {
+        if (string.IsNullOrWhiteSpace(recipient))
+        {
+            throw new ArgumentException("A suppression lookup requires a recipient address.", nameof(recipient));
+        }
+
+        var normalized = recipient.Trim();
+        if (normalized.Length is 0 or > SuppressionRecord.MaxRecipientLength
+            || normalized.Any(char.IsWhiteSpace)
+            || normalized.Any(char.IsControl))
+        {
+            throw new ArgumentException("A recipient must be non-empty, trimmed and free of whitespace/control characters.", nameof(recipient));
+        }
+
+        return normalized;
+    }
+
+    private static SuppressionRecord Map(NpgsqlDataReader reader)
+    {
+        var scopeKind = reader.GetString(1);
+        var reason = reader.GetString(6);
+
+        return SuppressionRecord.Restore(
+            reader.GetGuid(0),
+            ParseScope(scopeKind),
+            reader.IsDBNull(2) ? null : reader.GetString(2),
+            reader.IsDBNull(3) ? null : reader.GetString(3),
+            reader.IsDBNull(4) ? null : reader.GetString(4),
+            reader.GetString(5),
+            ParseReason(reason),
+            reader.IsDBNull(7) ? null : reader.GetString(7),
+            reader.IsDBNull(8) ? null : reader.GetString(8),
+            reader.GetFieldValue<DateTimeOffset>(9));
+    }
+
+    private static SuppressionScopeKind ParseScope(string text) => text switch
+    {
+        "global" => SuppressionScopeKind.Global,
+        "tenant" => SuppressionScopeKind.Tenant,
+        "app" => SuppressionScopeKind.App,
+        "stream" => SuppressionScopeKind.Stream,
+        _ => throw new InvalidOperationException($"Unknown stored suppression scope '{text}'.")
+    };
+
+    private static SuppressionReason ParseReason(string text) => text switch
+    {
+        "invalid_recipient" => SuppressionReason.InvalidRecipient,
+        "complaint" => SuppressionReason.Complaint,
+        _ => throw new InvalidOperationException($"Unknown stored suppression reason '{text}'.")
+    };
+
+    private static string ReasonText(SuppressionReason reason) => reason switch
+    {
+        SuppressionReason.InvalidRecipient => "invalid_recipient",
+        SuppressionReason.Complaint => "complaint",
+        _ => throw new ArgumentException($"Unknown suppression reason '{reason}'.", nameof(reason))
+    };
+
+    private static object? Text(string? value) => value is null ? DBNull.Value : (object)value;
+}
