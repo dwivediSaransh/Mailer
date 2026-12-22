@@ -29,8 +29,9 @@ public sealed class DeliveryEventRow
 
     /// <summary>
     /// The correlated attempt. Quarantined facts carry null because they have no attempt correlation;
-    /// PostgreSQL treats NULL as distinct in the unique dedupe index, so quarantine evidence never
-    /// suppresses an applied fact for the same source event while duplicate quarantine rows collide.
+    /// the applied dedupe index keys on source identity (namespace + source event id) and quarantine
+    /// evidence sits in its own partial index, so quarantine never suppresses an applied fact for the
+    /// same source event while duplicate quarantine rows collide.
     /// </summary>
     public Guid? AttemptId { get; set; }
 
@@ -150,10 +151,10 @@ public sealed class DeliveryEventRow
 
 /// <summary>
 /// Maps the append-only delivery event ledger to PostgreSql. The unique index is the dedupe
-/// arbitration: source namespace plus source event id plus the attempt correlation, with NULL
-/// attempt distinct, so quarantined evidence is retained without suppressing an applied fact and
-/// duplicate applied facts collide. Composite scope foreign keys keep every row inside a real
-/// tenant, message and recipient, and the update/delete trigger makes fact rows append-only.
+/// arbitration: applied facts dedupe on source identity (namespace plus source event id), while
+/// quarantined rows dedupe on the same source identity in a separate partial index and are never
+/// compared across kinds. Composite scope foreign keys keep every row inside a real tenant, message
+/// and recipient, and the update/delete trigger makes fact rows append-only.
 /// </summary>
 public static class EventMapping
 {
@@ -253,17 +254,16 @@ public static class EventMapping
                 .HasConstraintName("fk_mailer_delivery_events_recipient")
                 .OnDelete(DeleteBehavior.Restrict);
 
-            // Dedupe arbitration has two partial indexes because quarantine evidence must not suppress an
-            // applied fact: applied facts dedupe on source id plus attempt correlation, while
-            // quarantined rows dedupe on source identity alone and are never compared across kinds.
-            entity.HasIndex(row => new { row.SourceNamespace, row.SourceEventId, row.AttemptId })
+            // Dedupe arbitration has two partial indexes with the same source key: applied facts
+            // dedupe on source identity alone (so a NULL attempt can never slip a duplicate
+            // through), while quarantined rows dedupe on source identity alone and are never
+            // compared across kinds.
+            entity.HasIndex(row => new { row.SourceNamespace, row.SourceEventId }, DedupeAppliedIndex)
                 .IsUnique()
-                .HasDatabaseName(DedupeAppliedIndex)
                 .HasFilter("quarantined = false");
 
-            entity.HasIndex(row => new { row.SourceNamespace, row.SourceEventId })
+            entity.HasIndex(row => new { row.SourceNamespace, row.SourceEventId }, DedupeQuarantinedIndex)
                 .IsUnique()
-                .HasDatabaseName(DedupeQuarantinedIndex)
                 .HasFilter("quarantined = true");
 
             entity.HasIndex(row => new { row.TenantId, row.OccurredAt })
@@ -345,7 +345,7 @@ public static class EventSchemaVersions
         );
 
         CREATE UNIQUE INDEX ux_mailer_delivery_events_dedupe_applied
-            ON mailer_delivery_events (source_namespace, source_event_id, attempt_id)
+            ON mailer_delivery_events (source_namespace, source_event_id)
             WHERE quarantined = false;
 
         CREATE UNIQUE INDEX ux_mailer_delivery_events_dedupe_quarantined

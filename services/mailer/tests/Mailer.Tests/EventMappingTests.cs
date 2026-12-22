@@ -68,7 +68,7 @@ public sealed class EventMappingTests : IAsyncLifetime
             """);
         Assert.Contains(indexes, row => row.Contains("ux_mailer_delivery_events_dedupe_applied")
             && row.Contains("UNIQUE")
-            && row.Contains("btree (source_namespace, source_event_id, attempt_id)")
+            && row.Contains("btree (source_namespace, source_event_id)")
             && row.Contains("WHERE (quarantined = false)"));
         Assert.Contains(indexes, row => row.Contains("ux_mailer_delivery_events_dedupe_quarantined")
             && row.Contains("UNIQUE")
@@ -98,7 +98,7 @@ public sealed class EventMappingTests : IAsyncLifetime
         var appliedDedupe = Assert.Single(entity.GetIndexes(), index => index.GetDatabaseName() == EventMapping.DedupeAppliedIndex);
         Assert.True(appliedDedupe.IsUnique);
         Assert.Equal(
-            new[] { "SourceNamespace", "SourceEventId", "AttemptId" },
+            new[] { "SourceNamespace", "SourceEventId" },
             appliedDedupe.Properties.Select(property => property.Name).ToArray());
         Assert.Contains("quarantined = false", appliedDedupe.GetFilter(), StringComparison.Ordinal);
 
@@ -183,8 +183,8 @@ public sealed class EventMappingTests : IAsyncLifetime
             DeliveryProvenanceClass.ServerObserved, false, null, attempt);
         await _fixture.SaveAsync(DeliveryEventRow.CreateRow(different, CreatedAt));
 
-        // Quarantined evidence carries no attempt, so PostgreSQL's NULL-distinct dedupe lets it
-        // coexist with the applied fact for the same source event instead of suppressing it.
+        // Quarantined evidence lives in a separate partial index, so it can coexist with the applied
+        // fact for the same source event instead of suppressing it.
         var quarantined = BuildEvent(
             _fixture.MessageId, _fixture.RecipientId, "dedupe-1", DeliveryEventType.Bounce,
             DeliveryProvenanceClass.TransportRemote, true, DeliveryQuarantineReasons.UnmatchedCorrelation, null);
@@ -203,6 +203,36 @@ public sealed class EventMappingTests : IAsyncLifetime
         Assert.Equal(1, await _fixture.ScalarAsync<long>(
             "SELECT count(*) FROM mailer_delivery_events WHERE quarantined = true AND source_event_id = 'dedupe-1'"));
         Assert.Equal(3, await _fixture.ScalarAsync<long>("SELECT count(*) FROM mailer_delivery_events"));
+    }
+
+    [Fact]
+    public async Task Applied_Facts_Dedupe_On_Source_Id_Regardless_Of_Attempt_And_Null_Attempt_Duplicate_Is_Rejected()
+    {
+        // A non-quarantined fact may legitimately carry no attempt (lifecycle/remote facts). It still
+        // must dedupe on source identity: a second fact with the same namespace/source id is rejected
+        // whether or not it carries an attempt, so NULL attempt can never slip a duplicate through.
+        var first = BuildEvent(
+            _fixture.MessageId, _fixture.RecipientId, "null-attempt-dedupe", DeliveryEventType.Queued,
+            DeliveryProvenanceClass.ServerObserved, false, null, attempt: null);
+        await _fixture.SaveAsync(DeliveryEventRow.CreateRow(first, CreatedAt));
+
+        var sameSourceWithAttempt = BuildEvent(
+            _fixture.MessageId, _fixture.RecipientId, "null-attempt-dedupe", DeliveryEventType.Queued,
+            DeliveryProvenanceClass.ServerObserved, false, null, Guid.NewGuid());
+        await _fixture.AssertSqlStateAsync(
+            () => _fixture.SaveAsync(DeliveryEventRow.CreateRow(sameSourceWithAttempt, CreatedAt)),
+            "23505");
+
+        var sameSourceWithoutAttempt = BuildEvent(
+            _fixture.MessageId, _fixture.RecipientId, "null-attempt-dedupe", DeliveryEventType.Queued,
+            DeliveryProvenanceClass.ServerObserved, false, null, attempt: null);
+        await _fixture.AssertSqlStateAsync(
+            () => _fixture.SaveAsync(DeliveryEventRow.CreateRow(sameSourceWithoutAttempt, CreatedAt)),
+            "23505");
+
+        Assert.Equal(1, await _fixture.ScalarAsync<long>(
+            "SELECT count(*) FROM mailer_delivery_events WHERE quarantined = false AND source_event_id = 'null-attempt-dedupe'"));
+        Assert.Equal(1, await _fixture.ScalarAsync<long>("SELECT count(*) FROM mailer_delivery_events"));
     }
 
     [Fact]

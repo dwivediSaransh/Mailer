@@ -49,7 +49,7 @@ CREATE TABLE mailer_delivery_events (
 );
 
 CREATE UNIQUE INDEX ux_mailer_delivery_events_dedupe_applied
-    ON mailer_delivery_events (source_namespace, source_event_id, attempt_id)
+    ON mailer_delivery_events (source_namespace, source_event_id)
     WHERE quarantined = false;
 
 CREATE UNIQUE INDEX ux_mailer_delivery_events_dedupe_quarantined
