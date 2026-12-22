@@ -63,7 +63,7 @@ public sealed class ArchitectureDependencyTests
             ["Mailer.Transport.Fake"] = new HashSet<string>(StringComparer.Ordinal),
                         ["Mailer.Transport.Ses"] = new HashSet<string>(StringComparer.Ordinal)
                         {
-                            "AWSSDK.SimpleEmail"
+                            "AWSSDK.SimpleEmailV2"
                         }
         };
 
@@ -140,7 +140,7 @@ public sealed class ArchitectureDependencyTests
                   </PropertyGroup>
                   <ItemGroup>
                     <ProjectReference Include="..\Mailer.Transport.Ses\Mailer.Transport.Ses.csproj" />
-                    <PackageReference Include="AWSSDK.SimpleEmail" />
+                    <PackageReference Include="AWSSDK.SimpleEmailV2" />
                   </ItemGroup>
                 </Project>
                 """);
@@ -157,7 +157,7 @@ public sealed class ArchitectureDependencyTests
             Assert.Equal("Mailer.Transport.Ses", reference.Detail);
 
             Violation vendor = Assert.Single(violations, violation => violation.Rule == Rule.VendorInNonAdapter && violation.Project == "Mailer.Domain");
-            Assert.Equal("AWSSDK.SimpleEmail", vendor.Detail);
+            Assert.Equal("AWSSDK.SimpleEmailV2", vendor.Detail);
 
             Assert.DoesNotContain(violations, violation => violation.Project != "Mailer.Domain");
         }

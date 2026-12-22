@@ -226,15 +226,18 @@ public sealed class SesOptionsTests
         string centralPackages = File.ReadAllText(Path.Combine(root, "Directory.Packages.props"));
 
         Assert.Contains(
-            "<PackageVersion Include=\"AWSSDK.SimpleEmail\" Version=\"4.1.100.1\" />",
+            "<PackageVersion Include=\"AWSSDK.SimpleEmailV2\" Version=\"4.1.101.1\" />",
             centralPackages);
 
         string adapterProject = File.ReadAllText(
             Path.Combine(root, "src/Mailer.Transport.Ses/Mailer.Transport.Ses.csproj"));
 
+        Assert.DoesNotContain("<PackageVersion Include=\"AWSSDK.SimpleEmail\"", centralPackages);
+        Assert.DoesNotContain("<PackageReference Include=\"AWSSDK.SimpleEmail\"", adapterProject);
+
         // Central package management: the adapter names the package, the version lives once.
-        Assert.Contains("<PackageReference Include=\"AWSSDK.SimpleEmail\" />", adapterProject);
-        Assert.DoesNotContain("AWSSDK.SimpleEmail Version=", adapterProject);
+        Assert.Contains("<PackageReference Include=\"AWSSDK.SimpleEmailV2\" />", adapterProject);
+        Assert.DoesNotContain("AWSSDK.SimpleEmailV2 Version=", adapterProject);
 
         string[] otherProjects = Directory
             .EnumerateFiles(Path.Combine(root, "src"), "*.csproj", SearchOption.AllDirectories)
