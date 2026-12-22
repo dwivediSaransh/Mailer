@@ -77,6 +77,19 @@ public sealed class MessageIntakeEndpointTests : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
+        // The shared intake fixture applies 001-003 only. This endpoint commits quota reservations
+        // and counters through 004_quota.sql, so ensure that schema exists before any request; the
+        // guard makes the per-test initialization idempotent.
+        if (await _fixture.ScalarAsync<long>(
+                "SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'mailer_quota_reservations'") == 0)
+        {
+            await _fixture.ExecuteAsync(_fixture.ReadMigration("004_quota.sql"));
+        }
+
+        // The fixture resets intake rows only; quota counters and reservations are per-test state
+        // because the 429 path consumes a scoped budget, so reset them here.
+        await _fixture.ExecuteAsync("TRUNCATE mailer_quota_reservations, mailer_quota_counters;");
+
         await _fixture.ResetAsync();
         _harness = Harness.Create(_fixture, new HarnessOptions());
     }
@@ -176,9 +189,10 @@ public sealed class MessageIntakeEndpointTests : IAsyncLifetime
     [Fact]
     public async Task Post_Without_An_Idempotency_Key_Returns_400_Problem_And_Commits_Nothing()
     {
-        using var response = await _harness.Client.PostAsync(
-            "/v1/messages",
-            Content("""{"senderIdentityId":"11111111-1111-1111-1111-111111111111","recipients":[{"address":"ada@invalid.test"}],"templateId":"welcome","templateVersion":1,"variables":{"name":"Ada"}}"""));
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/messages");
+        request.Headers.Add("X-Api-Key", RawApiKey);
+        request.Content = Content("""{"senderIdentityId":"11111111-1111-1111-1111-111111111111","recipients":[{"address":"ada@invalid.test"}],"templateId":"welcome","templateVersion":1,"variables":{"name":"Ada"}}""");
+        using var response = await _harness.Client.SendAsync(request);
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
@@ -381,6 +395,7 @@ public sealed class MessageIntakeEndpointTests : IAsyncLifetime
         string idempotencyKey)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, "/v1/messages") { Content = content };
+        request.Headers.Add("X-Api-Key", RawApiKey);
         request.Headers.Add("Idempotency-Key", idempotencyKey);
         return client.SendAsync(request);
     }
