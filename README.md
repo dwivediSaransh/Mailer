@@ -22,3 +22,7 @@ dotnet build services/mailer/Mailer.sln
 ~~~
 
 Read [AGENTS.md](AGENTS.md) before editing. The [Hermes entry point](HERMES_MAILER_READ_FIRST.md) and [operator runbook](docs/operations/hermes.md) describe how to inspect and use the existing local schedule.
+
+## Hosted backend CI
+
+Public PRs and main pushes run isolated GitHub-hosted .NET restore/build and the unfiltered real test project. A single job-owned disposable PostgreSQL 16 service is provisioned on the hosted VM only, bound to loopback and labeled for the existing shared test fixture. Fixtures create and drop their own uniquely named databases. The job verifies a nonempty fully executed passing test report and zero leftover fixture databases before disposing its container and anonymous data volumes. No external DB or mail account secrets are passed. The local test policy is unchanged: reuse the existing labeled shared service, or an explicitly designated disposable connection; never auto-create local Docker resources. No deployment or production access is granted by this workflow.
