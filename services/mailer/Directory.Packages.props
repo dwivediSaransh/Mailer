@@ -15,6 +15,9 @@
     <PackageVersion Include="Microsoft.EntityFrameworkCore" Version="10.0.15" />
     <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
     <PackageVersion Include="AWSSDK.SQS" Version="4.1.100.1" />
+    <!-- AWS SDK for the SES v2 adapter only (see Mailer.Transport.Ses). -->
+    <PackageVersion Include="AWSSDK.SimpleEmailV2" Version="4.1.101.1" />
+    <PackageVersion Include="MimeKit" Version="4.18.2" />
   </ItemGroup>
 
 </Project>
