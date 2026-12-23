@@ -14,6 +14,7 @@
   <ItemGroup>
     <!-- AWS SQS is the provider adapter behind ISqsQueueClient; the seam itself stays SDK-free. -->
     <PackageReference Include="AWSSDK.SQS" />
+    <PackageReference Include="MimeKit" />
   </ItemGroup>
 
 </Project>

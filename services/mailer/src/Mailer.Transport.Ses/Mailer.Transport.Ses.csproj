@@ -9,6 +9,8 @@
   <ItemGroup>
     <ProjectReference Include="../Mailer.Contracts/Mailer.Contracts.csproj" />
     <ProjectReference Include="../Mailer.Ports/Mailer.Ports.csproj" />
+    <!-- Pinned SDK: SES v2. Referenced only by this adapter; no core project may use it. -->
+    <PackageReference Include="AWSSDK.SimpleEmailV2" />
   </ItemGroup>
 
 </Project>
