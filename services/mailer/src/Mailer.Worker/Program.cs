@@ -22,6 +22,22 @@ catch (InvalidOperationException exception)
 
 Console.WriteLine("Mailer.Worker host starting.");
 
+// Composition-root wiring: resolve the guarded adapter request before anything else. The local
+// shell has no queue and no adapter binding, so it logs the resolved family and halts; a
+// nonlocal request cannot pass the guard without a verified route and scoped identity.
+try
+{
+    AdapterFactoryRequest plan = TransportRegistration.Resolve(settings, route: null);
+    Console.WriteLine(
+        $"Transport registration: {plan.Kind} ({plan.TransportInstanceId}); " +
+        "adapter binding is supplied by the approved composition root; no dispatch in this shell.");
+}
+catch (InvalidOperationException exception)
+{
+    Console.Error.WriteLine(exception.Message);
+    return 2;
+}
+
 // No worker queue, provider or data implementation is present in this shell, so halt safely
 // after local validation instead of attempting transport, database or network work.
 Console.WriteLine("No worker queue implementation supplied; halting safely after local validation.");
