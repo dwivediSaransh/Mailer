@@ -348,7 +348,7 @@ public sealed class RoutePauseTests
     }
 
     [Fact]
-    public void Evaluate_Is_A_Read_And_Does_Not_Change_Circuit_State()
+    public void Evaluate_Does_Not_Change_Circuit_State_For_Closed_And_Inside_Window_Open()
     {
         var clock = new ManualClock(Start);
         var health = new App.RouteHealthService(clock, new App.RouteHealthOptions(3, TimeSpan.FromSeconds(30)));
@@ -372,6 +372,28 @@ public sealed class RoutePauseTests
         var opened = pauses.Evaluate(route, health);
         Assert.Equal(App.RoutePauseDenial.CircuitOpen, opened.Denial);
         Assert.Equal(Start.AddSeconds(2) + TimeSpan.FromSeconds(30), opened.Health!.ReopensAt);
+    }
+
+    [Fact]
+    public void Route_Evaluate_Advances_An_Elapsed_Open_Circuit_To_Its_Probe()
+    {
+        var clock = new ManualClock(Start);
+        var health = new App.RouteHealthService(clock, new App.RouteHealthOptions(2, TimeSpan.FromSeconds(30)));
+        var pauses = new App.RoutePauseService(clock);
+        var route = Version();
+
+        health.RecordOutcome(route, succeeded: false, Start);
+        health.RecordOutcome(route, succeeded: false, Start.AddSeconds(1));
+        clock.Advance(TimeSpan.FromSeconds(31));
+
+        var probe = pauses.Evaluate(route, health);
+        Assert.True(probe.IsAllowed);
+        Assert.Equal(App.RouteCircuitState.HalfOpen, probe.Health!.State);
+        Assert.True(probe.Health.ProbeInFlight);
+
+        var second = pauses.Evaluate(route, health);
+        Assert.False(second.IsAllowed);
+        Assert.Equal(App.RoutePauseDenial.CircuitProbeInFlight, second.Denial);
     }
 
     [Fact]
@@ -477,6 +499,44 @@ public sealed class RoutePauseTests
         var resumed = pauses.Evaluate(route, health);
         Assert.True(resumed.IsAllowed);
         Assert.Equal(App.RouteCircuitState.Closed, resumed.Health!.State);
+    }
+
+    [Fact]
+    public void Paused_Route_With_Elapsed_Open_Circuit_Does_Not_Burn_The_Probe_After_Resume()
+    {
+        var clock = new ManualClock(Start);
+        var health = new App.RouteHealthService(clock, new App.RouteHealthOptions(3, TimeSpan.FromSeconds(30)));
+        var pauses = new App.RoutePauseService(clock);
+        var route = Version();
+
+        health.RecordOutcome(route, succeeded: false, Start);
+        health.RecordOutcome(route, succeeded: false, Start.AddSeconds(1));
+        var opened = health.RecordOutcome(route, succeeded: false, Start.AddSeconds(2));
+        Assert.Equal(App.RouteCircuitState.Open, opened.State);
+        Assert.Equal(Start.AddSeconds(32), opened.ReopensAt);
+
+        pauses.PauseRoute(route, Operator, PauseReason, Start.AddSeconds(11));
+
+        clock.Advance(TimeSpan.FromSeconds(35)); // t+35, past the recovery window
+
+        var whilePaused = pauses.Evaluate(route, health);
+        Assert.False(whilePaused.IsAllowed);
+        Assert.Equal(App.RoutePauseDenial.Paused, whilePaused.Denial);
+        Assert.Equal(App.RouteCircuitState.Open, whilePaused.Health!.State);
+        Assert.False(whilePaused.Health.ProbeInFlight);
+        Assert.Equal(Start.AddSeconds(32), whilePaused.Health.ReopensAt);
+
+        pauses.ResumeRoute(route, Operator, ResumeReason, Start.AddSeconds(35));
+
+        var afterResume = pauses.Evaluate(route, health);
+        Assert.True(afterResume.IsAllowed);
+        Assert.Equal(App.RouteCircuitState.HalfOpen, afterResume.Health!.State);
+        Assert.True(afterResume.Health.ProbeInFlight);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var verdict = health.RecordOutcome(route, succeeded: true, clock.GetUtcNow());
+        Assert.Equal(App.RouteCircuitState.Closed, verdict.State);
+        Assert.True(verdict.IsAdmissible);
     }
 
     private sealed class ManualClock : TimeProvider

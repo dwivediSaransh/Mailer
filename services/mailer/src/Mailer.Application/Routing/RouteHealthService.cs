@@ -231,7 +231,9 @@ public sealed class RouteHealthService
     }
 
     /// <summary>
-    /// Returns the current decision for a route without changing state. A half-open circuit with an
+    /// Returns the decision for a route, advancing an open circuit past its recovery window and
+    /// issuing the single half-open probe. The call may change circuit state (the probe slot); use
+    /// <see cref="Peek"/> when a read-only verdict is required. A half-open circuit with an
     /// outstanding probe refuses the route, so a probe cannot be multiplied into a traffic flood.
     /// </summary>
     /// <param name="route">The route version to inspect.</param>
@@ -277,6 +279,28 @@ public sealed class RouteHealthService
             // The call that opens the probe slot owns it and is admissible; any further call
             // before a verdict is refused, so one probe cannot be multiplied into traffic.
             return Build(routeVersionId, state, now, issuingProbe);
+        }
+    }
+
+    /// <summary>
+    /// Returns the current decision for a route version without changing state. Unlike Evaluate, an
+    /// open circuit whose recovery window has elapsed is still reported as Open and not admissible,
+    /// so a read (including a paused-route denial) cannot advance the breaker or issue a probe.
+    /// </summary>
+    /// <param name="routeVersionId">The pinned route version id.</param>
+    /// <returns>The current decision.</returns>
+    /// <exception cref="ArgumentException">The route version id is empty.</exception>
+    public RouteHealthDecision Peek(string routeVersionId)
+    {
+        if (!IsValidRouteId(routeVersionId))
+        {
+            throw new ArgumentException("A route version id is required.", nameof(routeVersionId));
+        }
+
+        lock (_gate)
+        {
+            var state = GetOrCreate(routeVersionId);
+            return Build(routeVersionId, state, _clock.GetUtcNow());
         }
     }
 

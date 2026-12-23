@@ -236,8 +236,6 @@ public sealed class RoutePauseService
             throw new ArgumentNullException(nameof(health));
         }
 
-        var healthDecision = health.Evaluate(route.Id.Value);
-
         RoutePauseRecord? pause;
         lock (_gate)
         {
@@ -248,16 +246,22 @@ public sealed class RoutePauseService
 
         if (pause is not null)
         {
+            // The pause is authoritative and wins before the circuit is consulted. Peek is a pure
+            // read, so a paused route can never advance an open circuit to half-open and burn its
+            // only probe; that would refuse the route permanently after the resume.
+            var pausedHealth = health.Peek(route.Id.Value);
             return new RoutePauseDecision(
                 false,
                 route.Id.Value,
                 RoutePauseDenial.Paused,
                 pause,
-                healthDecision,
+                pausedHealth,
                 $"route_denial=paused route={route.Id.Value} scope={DescribeScope(route.Scope)} " +
                 $"operator={pause.Operator} reason={pause.Reason} paused_at={pause.ChangedAt:O}; " +
                 "the pinned route is refused and no alternate route is considered");
         }
+
+        var healthDecision = health.Evaluate(route.Id.Value);
 
         if (!healthDecision.IsAdmissible)
         {
