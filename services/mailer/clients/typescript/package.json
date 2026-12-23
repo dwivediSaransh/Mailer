@@ -1,0 +1,28 @@
+{
+  "name": "@mailer/sdk",
+  "version": "0.1.0",
+  "description": "Server-only typed contracts for the Mailer HTTP v1 API",
+  "type": "module",
+  "types": "./dist/contracts.d.ts",
+  "main": "./dist/contracts.js",
+  "exports": {
+    ".": {
+      "types": "./dist/contracts.d.ts",
+      "import": "./dist/contracts.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}
