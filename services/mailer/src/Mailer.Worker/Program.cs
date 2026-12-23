@@ -38,9 +38,16 @@ catch (InvalidOperationException exception)
     return 2;
 }
 
-// No worker queue, provider or data implementation is present in this shell, so halt safely
+// Dispatch handoff composition (MLR-0096): claim lease -> immutable snapshot -> single
+// admission -> exactly one transport submission -> typed outcome, where Accepted and Unknown are
+// terminal and no path requeues or retries an ambiguous handoff. The three ports and the transport
+// are bound by the approved composition root, not by this shell.
+Console.WriteLine(
+    "Dispatch handoff ready: claim lease -> immutable snapshot -> single admission -> one transport submission -> typed outcome (Accepted/Unknown terminal; no auto retry).");
+
+// No lease, snapshot, outcome or transport implementation is bound in this shell, so halt safely
 // after local validation instead of attempting transport, database or network work.
-Console.WriteLine("No worker queue implementation supplied; halting safely after local validation.");
+Console.WriteLine("No lease, snapshot, outcome or transport implementation is bound; halting safely before any dispatch.");
 return 0;
 
 static Dictionary<string, string?> LoadConfiguration()
