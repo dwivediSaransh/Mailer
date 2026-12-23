@@ -133,7 +133,7 @@ public sealed class TransportRegistrationTests
     private static IEmailTransport Build(AdapterFactoryRequest request) => request.Kind switch
     {
         TransportAdapterKind.Fake => new FakeEmailTransport(request.TransportInstanceId),
-        TransportAdapterKind.SesMock => new SesEmailTransport(
+        TransportAdapterKind.InjectedMock => new SesEmailTransport(
             new MockSesSubmitClient(request.TransportInstanceId),
             request.TransportInstanceId),
         _ => throw new InvalidOperationException(
@@ -182,7 +182,7 @@ public sealed class TransportRegistrationTests
         IReadOnlyDictionary<string, string?> settings = LocalSettings(mock: "true");
 
         AdapterFactoryRequest plan = TransportRegistration.Resolve(settings, null);
-        Assert.Equal(TransportAdapterKind.SesMock, plan.Kind);
+        Assert.Equal(TransportAdapterKind.InjectedMock, plan.Kind);
 
         IEmailTransport transport = TransportRegistration.Create(settings, null, Build);
         SubmissionResult result = await transport.SubmitAsync(ValidSubmission(), CancellationToken.None);
@@ -335,7 +335,7 @@ public sealed class TransportRegistrationTests
         IEmailTransport transport = TransportRegistration.Create(RemoteSettings(), Route(), factory);
 
         Assert.NotNull(seen);
-        Assert.Equal(TransportAdapterKind.SesRemote, seen!.Kind);
+        Assert.Equal(TransportAdapterKind.RemoteApproved, seen!.Kind);
         Assert.Equal(InstanceId, seen.TransportInstanceId);
         Assert.Equal("us-east-1", seen.Region);
         Assert.Equal("news@example.com", seen.FromEmailAddress);

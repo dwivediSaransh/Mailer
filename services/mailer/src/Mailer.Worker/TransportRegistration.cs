@@ -13,11 +13,11 @@ public enum TransportAdapterKind
     /// <summary>In-memory fixture transport; never a provider and never a real client.</summary>
     Fake = 0,
 
-    /// <summary>Injected SES v2 mock seam; local/test only, no real SES client.</summary>
-    SesMock = 1,
+    /// <summary>Injected local mock seam; local/test only, no real provider client.</summary>
+    InjectedMock = 1,
 
-    /// <summary>Real SES v2 client; only after the nonlocal guard and only by the approved factory.</summary>
-    SesRemote = 2,
+    /// <summary>Real remote client; only after the nonlocal guard and only by the approved factory.</summary>
+    RemoteApproved = 2,
 }
 
 /// <summary>
@@ -64,8 +64,8 @@ public static class TransportRegistration
     public const string KeySesWorkloadIdentity = "Mailer:Ses:WorkloadIdentity";
     public const string KeySesMock = "Mailer:Ses:Mock";
 
-    /// <summary>Neutral transport key of the SES v2 adapter, matching the routing contract.</summary>
-    public const string SesTransportKey = "ses-v2";
+    /// <summary>Neutral transport key of the routed adapter, matching the routing contract.</summary>
+    public const string RoutingTransportKey = "ses-v2";
 
     /// <summary>Fixture instance used when no route or configured instance pins one.</summary>
     public const string DefaultFakeInstanceId = "fake_transport_local";
@@ -99,7 +99,7 @@ public static class TransportRegistration
             if (IsTrue(settings.GetValueOrDefault(KeySesMock)))
             {
                 return new AdapterFactoryRequest(
-                    TransportAdapterKind.SesMock,
+                    TransportAdapterKind.InjectedMock,
                     instanceId,
                     null,
                     null,
@@ -136,11 +136,11 @@ public static class TransportRegistration
                 $"Nonlocal SES construction refused: route '{route.Id}' is not enabled and verified.");
         }
 
-        if (!string.Equals(route.TransportKey, SesTransportKey, StringComparison.Ordinal))
+        if (!string.Equals(route.TransportKey, RoutingTransportKey, StringComparison.Ordinal))
         {
             throw new InvalidOperationException(
                 $"Nonlocal SES construction refused: route '{route.Id}' uses transport key "
-                + $"'{route.TransportKey}', not '{SesTransportKey}'.");
+                + $"'{route.TransportKey}', not '{RoutingTransportKey}'.");
         }
 
         if (string.IsNullOrWhiteSpace(configuredInstance))
@@ -192,7 +192,7 @@ public static class TransportRegistration
         // and client construction; this registration only guarantees the request is explicit and
         // the route is verified.
         return new AdapterFactoryRequest(
-            TransportAdapterKind.SesRemote,
+            TransportAdapterKind.RemoteApproved,
             route.InstanceId,
             region.Trim(),
             from.Trim(),
