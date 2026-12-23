@@ -47,7 +47,8 @@ Console.WriteLine(
 
 // No lease, snapshot, outcome or transport implementation is bound in this shell, so halt safely
 // after local validation instead of attempting transport, database or network work.
-Console.WriteLine("No lease, snapshot, outcome or transport implementation is bound; halting safely before any dispatch.");
+Console.WriteLine(
+    "No lease, snapshot, outcome or transport implementation is bound; halting safely after local validation before any dispatch.");
 return 0;
 
 static Dictionary<string, string?> LoadConfiguration()
