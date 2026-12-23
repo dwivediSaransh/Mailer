@@ -1,7 +1,20 @@
-﻿using System.Net;
+﻿using System.Globalization;
+using System.Net;
 using System.Net.Sockets;
+using System.Text.Json;
 using Mailer.Api.Hosting;
+using Mailer.Api.Endpoints;
+using Mailer.Api.Security;
+using Mailer.Application.Intake;
+using Mailer.Application.Status;
+using Mailer.Application.Templates;
+using Mailer.Domain.Security;
+using Mailer.Domain.Messages;
+using Mailer.Domain.Templates;
+using Mailer.Domain.Tenancy;
+using Mailer.Domain.Usage;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -23,9 +36,43 @@ Dictionary<string, string?> settings = new(StringComparer.Ordinal)
 
 LocalHostStartupGate.Validate(settings);
 
+// Composition root: authentication and authorization for the scoped API-key scheme, the
+// application intake service over the host-supplied durable ports, and both endpoint groups
+// (POST /v1/messages and GET /v1/messages/{messageId}). The durable ports themselves are
+// supplied by the host composition because the API project deliberately references no
+// persistence assembly; until then the fail-closed defaults below refuse intake/status work.
+builder.Services
+    .AddAuthentication(ApiKeyAuthenticationOptions.DefaultSchemeName)
+    .AddScheme<ApiKeyAuthenticationOptions, ApiKeyAuthenticationHandler>(
+        ApiKeyAuthenticationOptions.DefaultSchemeName,
+        _ => { });
+builder.Services.AddAuthorization();
+builder.Services.AddSingleton<IApiCredentialLookup>(new ConfigurationApiCredentialLookup(builder.Configuration));
+builder.Services.AddSingleton<RenderSnapshotService>();
+builder.Services.AddScoped<MessageIntakeService>(serviceProvider => new MessageIntakeService(
+    serviceProvider.GetRequiredService<ISenderIdentityLookup>(),
+    serviceProvider.GetRequiredService<IIntakeStore>(),
+    serviceProvider.GetRequiredService<IIntakeQuota>(),
+    serviceProvider.GetRequiredService<ITemplateVersionReader>(),
+    serviceProvider.GetRequiredService<RenderSnapshotService>(),
+    IntakeLimits.Default,
+    RecipientValidationMode.Local));
+
+// Fail-closed defaults for the durable ports. The API project references no persistence
+// assembly, so the host/test composition supplies the authorized implementations; until then
+// intake and status requests cannot silently succeed (the store/quota throw, the status reader
+// reports null, the template reader reports unpublished, the sender lookup reports unknown).
+builder.Services.AddScoped<IIntakeStore, UnconfiguredIntakeStore>();
+builder.Services.AddScoped<IIntakeQuota, UnconfiguredIntakeQuota>();
+builder.Services.AddScoped<IMessageStatusReader, UnconfiguredStatusReader>();
+builder.Services.AddScoped<ITemplateVersionReader, UnconfiguredTemplateReader>();
+builder.Services.AddSingleton<ISenderIdentityLookup, UnconfiguredSenderLookup>();
+
 var app = builder.Build();
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
+app.MapMessageIntakeEndpoints();
+app.MapMessageStatusEndpoints();
 
 app.Logger.LogInformation(
     "Mailer API host started; GET /health is available. Local transport: SMTP {SmtpHost}, " +
@@ -323,6 +370,133 @@ namespace Mailer.Api.Hosting
         }
 
         private static string Bounded(string value) =>
-            value.Length <= 120 ? value : string.Concat(value.AsSpan(0, 120), "...");
+                    value.Length <= 120 ? value : string.Concat(value.AsSpan(0, 120), "...");
+            }
+
+            /// <summary>
+            /// Local composition-root credential lookup. Reads server-issued credentials from the
+            /// Mailer:ApiCredentials configuration section; the raw key is never logged or retained and the
+            /// lookup hashes the presented key before returning a stored credential. An absent or empty
+            /// section yields no credentials, which fails closed with 401. The test composition overrides
+            /// this registration with its fixed fixture credentials.
+            /// </summary>
+            internal sealed class ConfigurationApiCredentialLookup : IApiCredentialLookup
+            {
+                private readonly Dictionary<string, ApiCredential> _credentials;
+
+                public ConfigurationApiCredentialLookup(IConfiguration configuration)
+                {
+                    var entries = configuration.GetSection("Mailer:ApiCredentials").Get<ApiCredentialConfiguration[]>() ?? [];
+                    var map = new Dictionary<string, ApiCredential>(StringComparer.Ordinal);
+
+                    foreach (ApiCredentialConfiguration entry in entries)
+                    {
+                        if (string.IsNullOrWhiteSpace(entry.Key))
+                        {
+                            continue;
+                        }
+
+                        Guid id = Guid.TryParse(entry.Id, out Guid parsedId) ? parsedId : Guid.NewGuid();
+                        Scope scope = Scope.Create(
+                            TenantId.Create(entry.Tenant ?? throw new InvalidOperationException("Mailer:ApiCredentials tenant is required.")),
+                            AppId.Create(entry.App ?? throw new InvalidOperationException("Mailer:ApiCredentials app is required.")),
+                            StreamId.Create(entry.Stream ?? throw new InvalidOperationException("Mailer:ApiCredentials stream is required.")));
+
+                        ApiCredential credential = ApiCredential.Create(
+                            id,
+                            scope,
+                            entry.Key,
+                            ParseTime(entry.ExpiresAt),
+                            ParseTime(entry.RevokedAt));
+                        map[credential.KeyHash] = credential;
+                    }
+
+                    _credentials = map;
+                }
+
+                public ApiCredential? FindByPresentedKey(string? presentedKey)
+                {
+                    if (string.IsNullOrEmpty(presentedKey))
+                    {
+                        return null;
+                    }
+
+                    string digest = ApiCredential.ComputeKeyHash(presentedKey);
+                    return _credentials.TryGetValue(digest, out ApiCredential? credential) ? credential : null;
+                }
+
+                private static DateTimeOffset? ParseTime(string? value) =>
+                    string.IsNullOrWhiteSpace(value)
+                        ? null
+                        : DateTimeOffset.Parse(
+                            value,
+                            CultureInfo.InvariantCulture,
+                            DateTimeStyles.RoundtripKind);
+
+                private sealed record ApiCredentialConfiguration(
+                    string? Id,
+                    string? Key,
+                    string? Tenant,
+                    string? App,
+                    string? Stream,
+                    string? ExpiresAt,
+                    string? RevokedAt);
+    }
+
+    /// <summary>
+    /// Fail-closed default for the durable intake store when the host has not supplied the
+    /// persistence composition. It never acknowledges: the endpoint maps the exception to a typed
+    /// 503 and commits nothing. The host/test composition replaces it with the authorized store.
+    /// </summary>
+    internal sealed class UnconfiguredIntakeStore : IIntakeStore
+    {
+        public Task<IntakeResult> SubmitAsync(IntakeCommand command, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException(
+                "The durable intake store is not configured; refusing to acknowledge intake.");
+    }
+
+    /// <summary>Fail-closed default for the durable quota reservation port.</summary>
+    internal sealed class UnconfiguredIntakeQuota : IIntakeQuota
+    {
+        public Task<QuotaReservationResult> ReserveAsync(
+            Scope scope,
+            string reservationKey,
+            int units,
+            DateTimeOffset now,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException(
+                "The durable quota store is not configured; refusing to reserve quota.");
+    }
+
+    /// <summary>Fail-closed default for the scoped status reader: unknown, never fabricated.</summary>
+    internal sealed class UnconfiguredStatusReader : IMessageStatusReader
+    {
+        public Task<MessageStatus?> ReadAsync(
+            MessageStatusQuery query,
+            CancellationToken cancellationToken = default) => Task.FromResult<MessageStatus?>(null);
+    }
+
+    /// <summary>Fail-closed default for template resolution: no unpublished/fabricated version.</summary>
+    internal sealed class UnconfiguredTemplateReader : ITemplateVersionReader
+    {
+        public Task<TemplateVersion?> GetPublishedVersionAsync(
+            string templateId,
+            int templateVersion,
+            CancellationToken cancellationToken = default) => Task.FromResult<TemplateVersion?>(null);
+
+        public Task<TemplateVariableSchema?> GetSchemaAsync(
+            string templateId,
+            int templateVersion,
+            CancellationToken cancellationToken = default) => Task.FromResult<TemplateVariableSchema?>(null);
+    }
+
+    /// <summary>Fail-closed default for sender authorization: no identity is assumed.</summary>
+    internal sealed class UnconfiguredSenderLookup : ISenderIdentityLookup
+    {
+        public bool TryGet(string? senderIdentityId, out SenderIdentity identity)
+        {
+            identity = default;
+            return false;
+        }
     }
 }
