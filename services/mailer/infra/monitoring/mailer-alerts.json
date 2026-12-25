@@ -1,0 +1,184 @@
+{
+  "schemaVersion": "1",
+  "environment": "local-synthetic",
+  "metrics": [
+    {
+      "name": "mailer.queue.age_seconds",
+      "description": "p95 age in seconds of the oldest undispatched outbox entry for the observation window.",
+      "source": "MailerTelemetry.RedactedTelemetryRecord.QueueAgeSeconds (enqueue-to-observation, clamped at zero)",
+      "unit": "seconds",
+      "aggregation": "p95"
+    },
+    {
+      "name": "mailer.api.latency_ms",
+      "description": "Mailer.Api request latency in milliseconds; produced by the API request pipeline, not by MailerTelemetry.",
+      "source": "Mailer.Api request pipeline (OpenTelemetry middleware; outside MLR-0127)",
+      "unit": "milliseconds",
+      "aggregation": "p95"
+    },
+    {
+      "name": "mailer.dispatch.attempts_total",
+      "description": "Counter of dispatch attempts grouped by the typed DeliveryEventType outcome.",
+      "source": "MailerTelemetry.ToRedactedProperties(attempt_number, outcome)",
+      "unit": "count",
+      "aggregation": "count"
+    },
+    {
+      "name": "mailer.dispatch.unknown_total",
+      "description": "Count of attempts whose outcome is DeliveryEventType.Unknown; each is quarantined, never blind-resent.",
+      "source": "MailerTelemetry.RedactedTelemetryRecord.IsUnknownOutcome",
+      "unit": "count",
+      "aggregation": "count"
+    },
+    {
+      "name": "mailer.dispatch.suppressed_total",
+      "description": "Count of attempts carrying a suppression decision.",
+      "source": "MailerTelemetry.RedactedTelemetryRecord.IsSuppressed",
+      "unit": "count",
+      "aggregation": "count"
+    },
+    {
+      "name": "mailer.feedback.last_event_age_seconds",
+      "description": "Age in seconds of the newest trusted feedback event in the append-only scoped ledger.",
+      "source": "Mailer.Application.Feedback.EventLedger and StatusProjector (trusted events only)",
+      "unit": "seconds",
+      "aggregation": "max"
+    },
+    {
+      "name": "mailer.tenant.label",
+      "description": "Bounded tenant label; falls back to tenant_other when unmappable.",
+      "source": "MailerTelemetry.BoundTenantLabel (max 32 characters of [A-Za-z0-9._-])",
+      "unit": "label",
+      "aggregation": "latest"
+    }
+  ],
+  "alerts": [
+    {
+      "id": "MLR-ALERT-QUEUE-AGE",
+      "metric": "mailer.queue.age_seconds",
+      "condition": {
+        "aggregation": "p95",
+        "operator": ">",
+        "threshold": 300,
+        "window": "5m",
+        "value": "p95_queue_age_seconds"
+      },
+      "severity": "sev2",
+      "ownerRole": "backend-oncall",
+      "firstResponse": "Inspect worker lease and outbox relay health; confirm queue depth before treating this as backlog.",
+      "syntheticTriggerInput": {
+        "p95_queue_age_seconds": 360
+      },
+      "expected": "firing",
+      "negativeCase": {
+        "p95_queue_age_seconds": 120
+      },
+      "negativeExpected": "not_firing",
+      "runbookSection": "3.1"
+    },
+    {
+      "id": "MLR-ALERT-UNKNOWN-OUTCOME",
+      "metric": "mailer.dispatch.unknown_total",
+      "condition": {
+        "aggregation": "count",
+        "operator": ">=",
+        "threshold": 1,
+        "window": "5m",
+        "value": "unknown_count"
+      },
+      "severity": "sev1",
+      "ownerRole": "backend-oncall",
+      "firstResponse": "Quarantine the Unknown attempt, preserve the fenced lease, and do not blind-resend or fail over; trace the provider accept/reject boundary.",
+      "syntheticTriggerInput": {
+        "unknown_count": 1
+      },
+      "expected": "firing",
+      "negativeCase": {
+        "unknown_count": 0
+      },
+      "negativeExpected": "not_firing",
+      "runbookSection": "3.2"
+    },
+    {
+      "id": "MLR-ALERT-FAILURE-SPIKE",
+      "metric": "mailer.dispatch.attempts_total",
+      "condition": {
+        "aggregation": "ratio",
+        "operator": ">",
+        "threshold": 0.05,
+        "window": "10m",
+        "numerator": "not_accepted_permanent_count",
+        "denominator": "attempt_count"
+      },
+      "severity": "sev2",
+      "ownerRole": "backend-oncall",
+      "firstResponse": "Check suppression, route and sender authorization state; confirm a permanent rejection pattern before any retry.",
+      "syntheticTriggerInput": {
+        "not_accepted_permanent_count": 10,
+        "attempt_count": 100
+      },
+      "expected": "firing",
+      "negativeCase": {
+        "not_accepted_permanent_count": 4,
+        "attempt_count": 100
+      },
+      "negativeExpected": "not_firing",
+      "runbookSection": "3.3"
+    },
+    {
+      "id": "MLR-ALERT-STALE-EVENTS",
+      "metric": "mailer.feedback.last_event_age_seconds",
+      "condition": {
+        "aggregation": "max",
+        "operator": ">",
+        "threshold": 900,
+        "window": "5m",
+        "value": "max_last_event_age_seconds",
+        "requires": {
+          "accepted_count": {
+            "operator": ">",
+            "threshold": 0
+          }
+        }
+      },
+      "severity": "sev2",
+      "ownerRole": "platform-ops",
+      "firstResponse": "Check the feedback consumer and scoped ledger lag; a stale window with no accepted sends is not an alert.",
+      "syntheticTriggerInput": {
+        "max_last_event_age_seconds": 1200,
+        "accepted_count": 3
+      },
+      "expected": "firing",
+      "negativeCase": {
+        "max_last_event_age_seconds": 1200,
+        "accepted_count": 0
+      },
+      "negativeExpected": "not_firing",
+      "runbookSection": "3.4"
+    }
+  ],
+  "redactionPolicy": {
+    "forbiddenFields": [
+      "body",
+      "subject",
+      "recipient_email",
+      "sender_email",
+      "otp",
+      "attachments",
+      "headers"
+    ],
+    "allowedIdentityFields": [
+      "trace_id",
+      "message_id",
+      "route_version_id",
+      "tenant_label"
+    ],
+    "tenantLabelMaxLength": 32,
+    "tenantLabelFallback": "tenant_other"
+  },
+  "approvalConstraints": [
+    "Local synthetic environment only (environment=local-synthetic); no live provider, DNS or production endpoint is contacted.",
+    "Static configuration only: no alert manager, webhook or remediation action is wired by this story.",
+    "No credentials, real recipients, customer content or tokens are stored or logged."
+  ]
+}
