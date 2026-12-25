@@ -308,9 +308,13 @@ $docker = Get-Command docker -ErrorAction SilentlyContinue
 if ($null -eq $docker) {
     Stop-Gate ('docker CLI not found; the pre-provisioned {0} is required.' -f $Container) 1
 }
-$labelJson = (& docker inspect --format '{{json .Config.Labels}}' $Container 2>&1 | Out-String).Trim()
-$image = (& docker inspect --format '{{.Config.Image}}' $Container 2>&1 | Out-String).Trim()
-$running = (& docker inspect --format '{{.State.Running}}' $Container 2>&1 | Out-String).Trim()
+try {
+    $labelJson = (& docker inspect --format '{{json .Config.Labels}}' $Container 2>&1 | Out-String).Trim()
+    $image = (& docker inspect --format '{{.Config.Image}}' $Container 2>&1 | Out-String).Trim()
+    $running = (& docker inspect --format '{{.State.Running}}' $Container 2>&1 | Out-String).Trim()
+} catch {
+    Stop-Gate ('Container {0} is missing or unreadable ({1}). No container was created or started; provision the approved shared test service first.' -f $Container, $_.Exception.Message) 1
+}
 if ($LASTEXITCODE -ne 0 -or -not $labelJson -or -not $image -or -not $running) {
     Stop-Gate ('Container {0} is missing or unreadable (docker inspect exit {1}). No container was created or started; provision the approved shared test service first.' -f $Container, $LASTEXITCODE) 1
 }
