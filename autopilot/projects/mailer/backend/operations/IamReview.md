@@ -49,7 +49,7 @@ Policy statements (exact):
 
 Parameters: `EnvironmentName` (sandbox/staging/prod), `DispatchQueueArn` (ARN pattern), `SesIdentityName`
 (min length 1), `SesConfigurationSetName` (min length 1), `DbConnectionSecretArn` (ARN pattern),
-`KmsKeyArn` (ARN pattern), `VpcId`. No `AllowedValues` or constraint on the three ARN parameters.
+`KmsKeyArn` (ARN pattern), `VpcId`. No `AllowedValues` or length constraint on the three ARN parameters; each carries an `AllowedPattern` ARN constraint.
 
 Outputs: role ARN, worker security group id, private DB security group id.
 
