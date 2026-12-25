@@ -301,6 +301,7 @@ public sealed class MimeComposerTests
 
         Assert.Contains("line1\r\nline2\r\nline3", raw);
         Assert.DoesNotContain("line1\nline2", raw);
+        Assert.DoesNotContain("\n", raw.Replace("\r\n", string.Empty, StringComparison.Ordinal));
     }
 
     [Fact]

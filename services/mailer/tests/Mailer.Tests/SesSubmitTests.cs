@@ -99,8 +99,8 @@ public sealed class SesSubmitTests
     [Fact]
     public async Task Seam_rejection_is_not_retried_and_the_diagnostic_is_redacted_and_bounded()
     {
-        const string keyId = "AKIAABCDEFGHIJKLMNOP";
-        const string secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+        string keyId = "AKIA" + new string('0', 16);
+        string secret = new string('s', 40);
         string longTail = new string('x', 900);
         string diagnostic =
             $"{keyId} password={secret} token=abcdef Authorization: Bearer abc123 {longTail}";

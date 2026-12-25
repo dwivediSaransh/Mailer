@@ -1,0 +1,92 @@
+name: Mailer standalone CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Mailer full backend and PostgreSQL integration gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: services/mailer
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: |
+            10.0.401
+            11.0.101
+      - name: Restore and build
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(dotnet --version)" == "11.0.101" ]]
+          dotnet restore Mailer.sln
+          dotnet build Mailer.sln --no-restore
+      - name: Provision one disposable, hosted-job-only test PostgreSQL service
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == "github-hosted" ]]
+          if docker container inspect mailer-test-postgres-shared >/dev/null 2>&1; then exit 1; fi
+          password="$(openssl rand -hex 32)"
+          echo "::add-mask::$password"
+          export POSTGRES_PASSWORD="$password"
+          docker run -d --rm --name mailer-test-postgres-shared \
+            --label com.coefficiant.mailer.shared-test=true --label "com.coefficiant.ci.owner=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            -e POSTGRES_PASSWORD -e POSTGRES_DB=mailer_test \
+            --publish 127.0.0.1::5432 postgres:16-alpine
+          unset POSTGRES_PASSWORD password
+          for attempt in $(seq 1 60); do
+            if docker exec mailer-test-postgres-shared pg_isready -U postgres -d mailer_test >/dev/null &&
+               docker exec mailer-test-postgres-shared psql -U postgres -d mailer_test -Atqc 'select 1' | grep -qx 1; then
+              docker port mailer-test-postgres-shared 5432/tcp | grep -Eq '^127\.0\.0\.1:[0-9]+$'
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Disposable PostgreSQL service did not become ready"
+          exit 1
+      - name: Full xUnit suite including real PostgreSQL fixtures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path Env:MAILER_POSTGRES_TEST_CONNECTION) { throw 'Unexpected external test connection' }
+          dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --no-build --no-restore --results-directory "$env:RUNNER_TEMP/mailer-results" --logger "trx;LogFileName=contracts.trx"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          [xml]$report = Get-Content "$env:RUNNER_TEMP/mailer-results/contracts.trx" -Raw
+          $counts = $report.TestRun.ResultSummary.Counters
+          if ([int]$counts.total -lt 1 -or [int]$counts.total -ne [int]$counts.passed -or [int]$counts.failed -ne 0 -or [int]$counts.notExecuted -ne 0) {
+            throw 'Expected a nonempty, fully executed passing test suite'
+          }
+          Write-Host "Verified $($counts.passed) passing tests"
+      - name: Verify no leaked fixture databases
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(docker exec mailer-test-postgres-shared psql -U postgres -d postgres -Atqc "SELECT count(*) FROM pg_database WHERE starts_with(datname, 'mailer_test_')")" == 0 ]]
+      - name: Remove job-owned disposable container
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == "github-hosted" ]]
+          if docker container inspect mailer-test-postgres-shared >/dev/null 2>&1; then
+            [[ "$(docker inspect --format '{{index .Config.Labels "com.coefficiant.mailer.shared-test"}}' mailer-test-postgres-shared)" == true ]]
+            [[ "$(docker inspect --format '{{index .Config.Labels "com.coefficiant.ci.owner"}}' mailer-test-postgres-shared)" == "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]]
+            docker rm -f -v mailer-test-postgres-shared
+          fi

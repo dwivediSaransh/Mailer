@@ -47,8 +47,8 @@ namespace Mailer.Tests;
 [Collection("IntakeMigration")]
 public sealed class IntakeHostTests : IAsyncLifetime
 {
-    private const string RawApiKey = "test_key_01J8Z3K4Q5R6S7T8V9W0X1Y2";
-    private const string ForeignApiKey = "test_key_foreign_01J8Z3K4Q5R6S7T8V9W0X1Y3";
+    private static readonly string RawApiKey = "mailer-test-" + new string('a', 21);
+    private static readonly string ForeignApiKey = "mailer-foreign-test-" + new string('b', 21);
     private const string SeededSenderId = "11111111-1111-1111-1111-111111111111";
     private const string ForeignSenderId = "99999999-9999-9999-9999-999999999999";
 

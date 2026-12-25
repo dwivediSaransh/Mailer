@@ -179,7 +179,11 @@ public sealed class MimeComposer
 
         MimeMessage message = Build(request);
         using var buffer = new MemoryStream();
-        message.WriteTo(FormatOptions.Default, buffer);
+        // MIME wire bytes must use CRLF regardless of the host OS. Clone the
+        // options so this operation does not mutate MimeKit's shared defaults.
+        var formatOptions = FormatOptions.Default.Clone();
+        formatOptions.NewLineFormat = NewLineFormat.Dos;
+        message.WriteTo(formatOptions, buffer);
         byte[] bytes = buffer.ToArray();
 
         if (bytes.Length > _maxMimeBytes)

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Text;
 using Mailer.Ports;
@@ -151,12 +152,39 @@ public sealed class MockSesSeamTests
             Assert.DoesNotContain(networkTypes, network => network.IsAssignableFrom(property.PropertyType));
         }
 
-        foreach (AssemblyName reference in typeof(MockSesSubmitClient).Assembly.GetReferencedAssemblies())
+        // MLR-0076 adds the real SDK adapter in this assembly. Check the mock itself,
+        // not unrelated assembly-level references, and retain both type and source boundaries.
+        Type mock = typeof(MockSesSubmitClient);
+        var exposed = mock.GetFields(flags).Select(field => field.FieldType)
+            .Concat(mock.GetProperties(flags).Select(property => property.PropertyType))
+            .Concat(mock.GetConstructors(flags).SelectMany(constructor =>
+                constructor.GetParameters().Select(parameter => parameter.ParameterType)))
+            .Concat(mock.GetMethods(flags).SelectMany(method =>
+                method.GetParameters().Select(parameter => parameter.ParameterType).Append(method.ReturnType)));
+        foreach (Type type in exposed)
         {
-            Assert.False(
-                            reference.Name is not null
-                                && reference.Name.StartsWith("AWSSDK", StringComparison.Ordinal),
-                            $"MockSesSubmitClient must not reference the AWS SDK, but references '{reference.Name}'.");
+            Assert.False(IsProviderOrNetwork(type), $"MockSesSubmitClient exposes or stores {type}.");
         }
+
+        var directory = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !System.IO.File.Exists(
+            System.IO.Path.Combine(directory.FullName, "Mailer.sln")))
+        {
+            directory = directory.Parent;
+        }
+
+        Assert.NotNull(directory);
+        string source = System.IO.File.ReadAllText(System.IO.Path.Combine(
+            directory.FullName, "src", "Mailer.Transport.Ses", "MockSesSubmitClient.cs"));
+        const string forbiddenDependency = @"\b(?:Amazon\s*\.|AWSSDK\.|AwsSesSubmitClient\b|SesRequestMapper\b|SesOutcomeMapper\b|System\.Net\b|HttpClient\b|TcpClient\b|UdpClient\b|Socket\b)";
+        Assert.Matches(forbiddenDependency, "using Amazon.SimpleEmailV2;");
+        Assert.Matches(forbiddenDependency, "new HttpClient()");
+        Assert.DoesNotMatch(forbiddenDependency, source);
+
+        bool IsProviderOrNetwork(Type type) =>
+            networkTypes.Any(network => network.IsAssignableFrom(type)) ||
+            (type.Assembly.GetName().Name?.StartsWith("AWSSDK", StringComparison.Ordinal) ?? false) ||
+            (type.HasElementType && IsProviderOrNetwork(type.GetElementType()!)) ||
+            (type.IsGenericType && type.GetGenericArguments().Any(IsProviderOrNetwork));
     }
 }

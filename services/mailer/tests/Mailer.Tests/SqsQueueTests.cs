@@ -755,8 +755,14 @@ public sealed class SqsQueueTests
                 continue;
             }
 
+            // SQS remains confined to its original client. MLR-0076 explicitly
+            // permits only the SES v2 client and its provider request/outcome mappers.
             if (relative is "Mailer.Infrastructure/AwsSqsQueueClient.cs" or
-                "Mailer.Infrastructure/Mailer.Infrastructure.csproj")
+                "Mailer.Infrastructure/Mailer.Infrastructure.csproj" or
+                "Mailer.Transport.Ses/AwsSesSubmitClient.cs" or
+                "Mailer.Transport.Ses/SesRequestMapper.cs" or
+                "Mailer.Transport.Ses/SesOutcomeMapper.cs" or
+                "Mailer.Transport.Ses/Mailer.Transport.Ses.csproj")
             {
                 continue;
             }

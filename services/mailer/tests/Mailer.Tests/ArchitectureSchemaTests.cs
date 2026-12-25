@@ -142,7 +142,28 @@ public sealed class ArchitectureSchemaTests
     [Fact]
     public void Neutral_core_schema_snapshot_is_stable()
     {
-        AssertSnapshot(LoadAssembly("Mailer.Domain"), DomainSnapshot);
+        // MLR-0085 adds exactly three neutral suppression types. Preserve the original
+        // type snapshot as an additive compatibility proof rather than replacing its hash.
+        Assembly domain = LoadAssembly("Mailer.Domain");
+        string[] approvedSuppressionTypes =
+        [
+            "Mailer.Domain.Suppression.SuppressionReason",
+            "Mailer.Domain.Suppression.SuppressionScopeKind",
+            "Mailer.Domain.Suppression.SuppressionRecord"
+        ];
+        string[] domainTypes = domain.GetExportedTypes()
+            .Select(type => type.FullName ?? type.Name).ToArray();
+        foreach (string approved in approvedSuppressionTypes)
+        {
+            Assert.Contains(approved, domainTypes);
+        }
+
+        string baselinePayload = string.Join('\n', domainTypes
+            .Except(approvedSuppressionTypes, StringComparer.Ordinal)
+            .OrderBy(name => name, StringComparer.Ordinal));
+        string baselineHash = Convert.ToHexString(SHA256.HashData(
+            Encoding.UTF8.GetBytes(baselinePayload))).ToLowerInvariant();
+        Assert.Equal(DomainSnapshot, baselineHash);
         AssertSnapshot(LoadAssembly("Mailer.Contracts"), ContractsSnapshot);
         AssertSnapshot(LoadAssembly("Mailer.Ports"), PortsSnapshot);
 
