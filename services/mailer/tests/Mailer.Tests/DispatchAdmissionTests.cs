@@ -636,22 +636,13 @@ public sealed class DispatchAdmissionStoreTests : IClassFixture<StoreFixture>, I
     {
         private const string CreateFileName = "005_attempt_lease.sql";
 
-        public PostgresFixture Fixture = null!;
+        private PostgresFixture _postgres = null!;
 
-        public string ConnectionString = "";
-
-        private string _database = "";
+        private string ConnectionString => _postgres.ConnectionString;
 
         public async Task InitializeAsync()
         {
-            Fixture = await PostgresFixture.StartAsync();
-            _database = $"mailer_admission_{Guid.NewGuid():N}";
-            ConnectionString = new Npgsql.NpgsqlConnectionStringBuilder(Fixture.ConnectionString)
-            {
-                Database = _database
-            }.ConnectionString;
-
-            await ExecuteAdminAsync($"CREATE DATABASE \"{_database}\";");
+            _postgres = await PostgresFixture.StartAsync();
             await ApplyMigration("001_tenancy.sql");
             await ApplyMigration("002_credentials.sql");
             await ApplyMigration("003_intake.sql");
@@ -660,21 +651,12 @@ public sealed class DispatchAdmissionStoreTests : IClassFixture<StoreFixture>, I
             await ApplyMigration("006_templates.sql");
             await ApplyMigration("007_events.sql");
             await ApplyMigration("008_suppression.sql");
+            await SeedScopeAsync(Scope);
+            await SeedScopeAsync(OtherScope);
         }
 
-        public async Task DisposeAsync()
-        {
-            try
-            {
-                await ExecuteAdminAsync($"DROP DATABASE IF EXISTS \"{_database}\" WITH (FORCE)");
-            }
-            catch (Npgsql.PostgresException)
-            {
-                // The disposable database may already be gone; cleanup must not mask a result.
-            }
-
-            await Fixture.DisposeAsync();
-        }
+        public Task DisposeAsync() =>
+            _postgres is null ? Task.CompletedTask : _postgres.DisposeAsync().AsTask();
 
         public MailerDbContext CreateContext() =>
             new(new Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<MailerDbContext>()
@@ -719,14 +701,20 @@ public sealed class DispatchAdmissionStoreTests : IClassFixture<StoreFixture>, I
             await command.ExecuteNonQueryAsync();
         }
 
-        public async Task ExecuteAdminAsync(string sql) => await ExecuteAdminOnAsync(ConnectionString, sql);
-
-        public static async Task ExecuteAdminOnAsync(string connectionString, string sql)
+        private async Task SeedScopeAsync(Scope scope)
         {
-            await using var connection = new Npgsql.NpgsqlConnection(
-                new Npgsql.NpgsqlConnectionStringBuilder(connectionString) { Database = "postgres" }.ConnectionString);
+            await using var connection = new Npgsql.NpgsqlConnection(ConnectionString);
             await connection.OpenAsync();
-            await using var command = new Npgsql.NpgsqlCommand(sql, connection);
+            await using var command = new Npgsql.NpgsqlCommand("""
+                INSERT INTO mailer_tenants (tenant_id, created_at) VALUES (@tenant, @created_at);
+                INSERT INTO mailer_applications (tenant_id, app_id, created_at) VALUES (@tenant, @app, @created_at);
+                INSERT INTO mailer_streams (tenant_id, app_id, stream_id, created_at)
+                    VALUES (@tenant, @app, @stream, @created_at);
+                """, connection);
+            command.Parameters.AddWithValue("tenant", scope.Tenant.Value);
+            command.Parameters.AddWithValue("app", scope.App.Value);
+            command.Parameters.AddWithValue("stream", scope.Stream.Value);
+            command.Parameters.AddWithValue("created_at", Now);
             await command.ExecuteNonQueryAsync();
         }
     }
