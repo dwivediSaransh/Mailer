@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "operation": "active-claim-handoff",
+  "authorizedBy": "repository-owner",
+  "authorization": "Saransh Dwivedi explicitly approved the one-time native handoff of claim c7f56713b0e8420dbdfccaeb0cbc4e2a for MLR-0099, preservation of both scoped files and the full claim history, a fresh Hermes claim and retest, a scoped local commit, independent review, and verification that Hermes starts MLR-0100.",
+  "planPath": "autopilot/projects/mailer/automation/MLR-0099-ACTIVE-HANDOFF-20261225.json",
+  "priorRunEndedEvidence": "Hermes job 35d1315f4df3 admitted execution 419eda76985243819785bab4eabe5ab1 at 2026-12-23 23:45 IST. The last recorded tool call exited with an error at 23:59:12 IST. Gateway recovery for the exact session reported storage_unavailable, most recently on 2026-12-25 at 07:58:13 IST. The admission is recorded as unknown, with no turn lease or active native Mailer runner execution before handoff. No native completed or failed receipt remains. The owner authorized this exact one-time handoff after reviewing those findings. Two uncommitted scoped files are retained as hash-verified bytes.",
+  "stories": [
+    {
+      "story": "MLR-0099",
+      "fromStatus": "In Progress",
+      "owner": "hermes:35d1315f4df3:419eda76985243819785bab4eabe5ab1",
+      "claimId": "c7f56713b0e8420dbdfccaeb0cbc4e2a",
+      "rowSha256": "21994e13f18e09abcd6c2a951b87b963e7213dd2605bac1f90e447ee903133f0",
+      "checkpointManifest": "autopilot/.state/mailer/recovery-checkpoints/mlr-0099-c7f56713/checkpoint.json",
+      "worktreeHashes": {
+        "services/mailer/tests/Mailer.Tests/Fixtures/ScriptedSmtpFixture.cs": "d6cc9bb750b0d4887018e9040b6b168013dce5bae46a12f72e7e4670c60abd78",
+        "services/mailer/tests/Mailer.Tests/SmtpFixtureTests.cs": "5ed98b43c485e77997b25bd0afd153954574445e72e7279b44a970df922f740d"
+      }
+    }
+  ]
+}
