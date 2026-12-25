@@ -25,6 +25,19 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: '24.14.0'
+          package-manager-cache: false
+      - name: TypeScript SDK build, typecheck, and tests
+        working-directory: services/mailer/clients/typescript
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --workspaces=false
+          npm run build
+          npm run typecheck
+          node --test test/client.test.ts
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: |
