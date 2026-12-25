@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "operation": "blocked-claim-handoff",
+  "authorizedBy": "repository-owner",
+  "authorization": "Saransh Dwivedi explicitly approved this one-time native blocked handoff for MLR-0101 claim 065f1cda238242f6b46bcfdefe5cd4ee, preserving the prior file and claim, and fresh Hermes retest, scoped local commit, and independent review.",
+  "planPath": "autopilot/projects/mailer/automation/MLR-0101-BLOCKED-HANDOFF-20261225.json",
+  "priorRunEndedEvidence": "Hermes execution d0a7252b729943b8bb28dd6dbd5ea3b4 durably completed at 2026-12-25T12:06:45.467906+05:30 after recording a local PostgreSQL/Docker prerequisite blocker. The approved labeled loopback fixture is now reachable. The exact scoped draft was preserved separately. An isolated copy with the test harness corrections passed both focused tests using the existing shared test container.",
+  "stories": [
+    {
+      "story": "MLR-0101",
+      "fromStatus": "Blocked",
+      "owner": "hermes:35d1315f4df3:d0a7252b729943b8bb28dd6dbd5ea3b4",
+      "claimId": "065f1cda238242f6b46bcfdefe5cd4ee",
+      "rowSha256": "221909776daab61caef83a4301f055c46515db0264849dc530a018c8311f273e",
+      "checkpointManifest": "autopilot/.state/mailer/recovery-checkpoints/mlr-0101-065f1cda/checkpoint.json",
+      "worktreeHashes": {
+        "services/mailer/tests/Mailer.Tests/LocalVerticalSliceTests.cs": "2cf330a6acad82f2f065563d3bb63df2095ea98d2076ac4554fe20d01c2f1031"
+      },
+      "retestedCandidateSha256": "9d2430ca63d1d985f6a537ba9f8fbaceefe86a3c98756f5e1e4723d1ae331bcc"
+    }
+  ]
+}
