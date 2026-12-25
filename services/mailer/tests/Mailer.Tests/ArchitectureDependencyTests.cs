@@ -11,7 +11,7 @@ namespace Mailer.Tests;
 /// MLR-0091: core reference boundaries. Every project under services/mailer/src is parsed and
 /// classified (core, application, adapter/infra, host), then validated against the layering rule:
 /// core references core only, application references core only, adapters reference core/application
-/// only, and vendor packages appear only in adapter/infra projects with a pinned expected inventory.
+/// only, the server client references contracts only, and vendor packages appear only in adapter/infra projects with a pinned expected inventory.
 /// Deliberately invalid fixtures are fed through the same loader and rules and must be rejected.
 /// Local fixture evidence only; no provider, network, or real delivery is exercised.
 /// </summary>
@@ -47,6 +47,8 @@ public sealed class ArchitectureDependencyTests
         "Mailer.Worker"
     ];
 
+    private const string ServerClientProjectId = "Mailer.Clients.DotNet";
+
     private static readonly IReadOnlyDictionary<string, IReadOnlySet<string>> ExpectedVendorPackages =
         new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal)
         {
@@ -71,8 +73,6 @@ public sealed class ArchitectureDependencyTests
     public void Core_projects_reference_only_core_projects()
     {
         IReadOnlyList<ProjectSnapshot> projects = LoadSolutionProjects();
-
-        Assert.Equal(10, projects.Count);
 
         List<Violation> violations = Validate(projects);
 
@@ -208,12 +208,20 @@ public sealed class ArchitectureDependencyTests
 
         string[] projectFiles = Directory.GetFiles(srcRoot, "*.csproj", SearchOption.AllDirectories);
 
-        Assert.Equal(10, projectFiles.Length);
-
-        return projectFiles
+        List<ProjectSnapshot> projects = projectFiles
             .Select(LoadSnapshot)
             .OrderBy(project => project.Id, StringComparer.Ordinal)
             .ToList();
+        IEnumerable<string> expectedIds = CoreProjectIds
+            .Concat(ApplicationProjectIds)
+            .Concat(AdapterInfraProjectIds)
+            .Concat(HostProjectIds)
+            .Append(ServerClientProjectId)
+            .OrderBy(id => id, StringComparer.Ordinal);
+        Assert.Equal(expectedIds, projects.Select(project => project.Id));
+        Assert.Equal(new[] { "Mailer.Contracts" }, projects.Single(project => project.Id == ServerClientProjectId).ProjectReferences);
+
+        return projects;
     }
 
     private static string FindServicesMailerRoot()
@@ -299,6 +307,7 @@ public sealed class ArchitectureDependencyTests
                 {
                     ["core"] => referencedTier.SequenceEqual(["core"]),
                     ["application"] => referencedTier.SequenceEqual(["core"]),
+                    ["client"] => referenced == "Mailer.Contracts",
                     ["adapter"] => referencedTier.SequenceEqual(["core"])
                         || (referencedTier.Length == 1 && referencedTier[0] == "application"),
                     ["host"] => referencedTier.Length == 1 && referencedTier[0] is "core" or "application" or "adapter",
@@ -350,6 +359,7 @@ public sealed class ArchitectureDependencyTests
         _ when ApplicationProjectIds.Contains(projectId, StringComparer.Ordinal) => ["application"],
         _ when AdapterInfraProjectIds.Contains(projectId, StringComparer.Ordinal) => ["adapter"],
         _ when HostProjectIds.Contains(projectId, StringComparer.Ordinal) => ["host"],
+        ServerClientProjectId => ["client"],
         _ => null
     };
 

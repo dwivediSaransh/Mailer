@@ -22,9 +22,33 @@ catch (InvalidOperationException exception)
 
 Console.WriteLine("Mailer.Worker host starting.");
 
-// No worker queue, provider or data implementation is present in this shell, so halt safely
+// Composition-root wiring: resolve the guarded adapter request before anything else. The local
+// shell has no queue and no adapter binding, so it logs the resolved family and halts; a
+// nonlocal request cannot pass the guard without a verified route and scoped identity.
+try
+{
+    AdapterFactoryRequest plan = TransportRegistration.Resolve(settings, route: null);
+    Console.WriteLine(
+        $"Transport registration: {plan.Kind} ({plan.TransportInstanceId}); " +
+        "adapter binding is supplied by the approved composition root; no dispatch in this shell.");
+}
+catch (InvalidOperationException exception)
+{
+    Console.Error.WriteLine(exception.Message);
+    return 2;
+}
+
+// Dispatch handoff composition (MLR-0096): claim lease -> immutable snapshot -> single
+// admission -> exactly one transport submission -> typed outcome, where Accepted and Unknown are
+// terminal and no path requeues or retries an ambiguous handoff. The three ports and the transport
+// are bound by the approved composition root, not by this shell.
+Console.WriteLine(
+    "Dispatch handoff ready: claim lease -> immutable snapshot -> single admission -> one transport submission -> typed outcome (Accepted/Unknown terminal; no auto retry).");
+
+// No lease, snapshot, outcome or transport implementation is bound in this shell, so halt safely
 // after local validation instead of attempting transport, database or network work.
-Console.WriteLine("No worker queue implementation supplied; halting safely after local validation.");
+Console.WriteLine(
+    "No lease, snapshot, outcome or transport implementation is bound; halting safely after local validation before any dispatch.");
 return 0;
 
 static Dictionary<string, string?> LoadConfiguration()
