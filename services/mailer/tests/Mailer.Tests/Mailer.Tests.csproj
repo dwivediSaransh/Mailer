@@ -35,6 +35,7 @@
     <ProjectReference Include="../../src/Mailer.Transport.Fake/Mailer.Transport.Fake.csproj" />
     <ProjectReference Include="../../src/Mailer.Transport.Ses/Mailer.Transport.Ses.csproj" />
     <ProjectReference Include="../../src/Mailer.Api/Mailer.Api.csproj" />
+    <ProjectReference Include="../../src/Mailer.Clients.DotNet/Mailer.Clients.DotNet.csproj" />
     <ProjectReference Include="../../src/Mailer.Worker/Mailer.Worker.csproj" />
   </ItemGroup>
 
