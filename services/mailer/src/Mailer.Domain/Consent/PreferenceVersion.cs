@@ -40,6 +40,12 @@ public sealed record PreferenceVersion
 
     public bool IsWithdrawn => WithdrawnAt is not null;
 
+    /// <summary>
+    /// The effective timestamp of this version: <see cref="WithdrawnAt"/> when withdrawn,
+    /// otherwise <see cref="RecordedAt"/>.
+    /// </summary>
+    public DateTimeOffset EffectiveTimestamp => WithdrawnAt ?? RecordedAt;
+
     private PreferenceVersion(
         Guid id,
         Guid? previousVersionId,
@@ -112,6 +118,13 @@ public sealed record PreferenceVersion
     {
         ConsentValidation.RequireAllowedSource(sourceKind, sourceReference);
         ConsentValidation.RequireTimestamp(recordedAt, nameof(recordedAt));
+        if (IsWithdrawn && recordedAt <= WithdrawnAt!.Value)
+        {
+            throw new ArgumentException(
+                "Preference update timestamp must be after the latest withdrawal timestamp.",
+                nameof(recordedAt));
+        }
+
         if (recordedAt < RecordedAt)
         {
             throw new ArgumentException("Preference update timestamp cannot precede the previous version.", nameof(recordedAt));
@@ -229,6 +242,23 @@ public sealed record PreferenceVersion
             {
                 return false;
             }
+
+            if (curr.IsWithdrawn && curr.WithdrawnAt!.Value < curr.RecordedAt)
+            {
+                return false;
+            }
+
+            var prevEffective = prev.EffectiveTimestamp;
+            var currEffective = curr.EffectiveTimestamp;
+            if (currEffective < prevEffective)
+            {
+                return false;
+            }
+
+            if (prev.IsWithdrawn && !curr.IsWithdrawn && curr.RecordedAt <= prev.WithdrawnAt!.Value)
+            {
+                return false;
+            }
         }
 
         return true;
@@ -242,7 +272,10 @@ public sealed record PreferenceVersion
             foreach (var kvp in categories)
             {
                 var key = ConsentValidation.RequireBoundedText(kvp.Key, MaxCategoryLength, nameof(categories));
-                copy[key] = kvp.Value;
+                if (!copy.TryAdd(key, kvp.Value))
+                {
+                    throw new ArgumentException($"Duplicate preference category '{key}'.", nameof(categories));
+                }
             }
         }
 

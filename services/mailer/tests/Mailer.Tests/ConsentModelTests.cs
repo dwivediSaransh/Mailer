@@ -159,4 +159,84 @@ public sealed class ConsentModelTests
         Assert.True(PreferenceVersion.IsValidHistoryChain(new[] { v1, v2, v3 }));
         Assert.False(PreferenceVersion.IsValidHistoryChain(new[] { v1, v3 }));
     }
+
+    [Fact]
+    public void Stale_Update_Before_Or_At_Withdrawal_Is_Rejected_While_Future_Reconsent_Is_Allowed()
+    {
+        var t0 = Now;
+        var t1 = Now.AddMinutes(30);
+        var t2 = Now.AddHours(1);
+        var t3 = Now.AddHours(2);
+
+        var initial = PreferenceVersion.CreateInitial(
+            PrimaryScope,
+            "member@example.invalid",
+            ConsentSourceKind.PreferenceCenter,
+            "prefs-ui-v1",
+            new Dictionary<string, bool> { ["newsletter"] = true },
+            t0);
+
+        var withdrawn = initial.WithdrawAll("unsubscribe-link", "Opted out", t2);
+
+        Assert.Throws<ArgumentException>(() => withdrawn.Update(
+            ConsentSourceKind.PreferenceCenter,
+            "stale-update",
+            new Dictionary<string, bool> { ["newsletter"] = true },
+            t1));
+
+        Assert.Throws<ArgumentException>(() => withdrawn.Update(
+            ConsentSourceKind.PreferenceCenter,
+            "same-instant-update",
+            new Dictionary<string, bool> { ["newsletter"] = true },
+            t2));
+
+        var reconsented = withdrawn.Update(
+            ConsentSourceKind.DoubleOptIn,
+            "prefs-ui-reoptin",
+            new Dictionary<string, bool> { ["newsletter"] = true },
+            t3);
+
+        Assert.False(reconsented.IsWithdrawn);
+        Assert.True(reconsented.IsCategoryAllowed(PrimaryScope, "newsletter"));
+        Assert.True(PreferenceVersion.IsValidHistoryChain(new[] { initial, withdrawn, reconsented }));
+
+        var outOfOrderUpdate = initial.Update(
+            ConsentSourceKind.PreferenceCenter,
+            "out-of-order",
+            new Dictionary<string, bool> { ["newsletter"] = true },
+            t1);
+        Assert.False(PreferenceVersion.IsValidHistoryChain(new[] { withdrawn, outOfOrderUpdate }));
+    }
+
+    [Fact]
+    public void Duplicate_Or_Conflicting_Category_Aliases_Are_Rejected()
+    {
+        var conflicting = new Dictionary<string, bool>(StringComparer.Ordinal)
+        {
+            ["newsletter"] = false,
+            [" NEWSLETTER "] = true
+        };
+
+        Assert.Throws<ArgumentException>(() => PreferenceVersion.CreateInitial(
+            PrimaryScope,
+            "member@example.invalid",
+            ConsentSourceKind.PreferenceCenter,
+            "prefs-ui-v1",
+            conflicting,
+            Now));
+
+        var valid = PreferenceVersion.CreateInitial(
+            PrimaryScope,
+            "member@example.invalid",
+            ConsentSourceKind.PreferenceCenter,
+            "prefs-ui-v1",
+            new Dictionary<string, bool> { ["newsletter"] = false },
+            Now);
+
+        Assert.Throws<ArgumentException>(() => valid.Update(
+            ConsentSourceKind.PreferenceCenter,
+            "prefs-ui-v2",
+            conflicting,
+            Now.AddMinutes(10)));
+    }
 }
