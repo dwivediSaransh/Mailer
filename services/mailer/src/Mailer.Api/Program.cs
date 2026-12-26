@@ -8,6 +8,7 @@ using Mailer.Api.Security;
 using Mailer.Application.Intake;
 using Mailer.Application.Status;
 using Mailer.Application.Templates;
+using Mailer.Contracts;
 using Mailer.Domain.Security;
 using Mailer.Domain.Messages;
 using Mailer.Domain.Templates;
@@ -57,6 +58,10 @@ builder.Services.AddScoped<MessageIntakeService>(serviceProvider => new MessageI
     serviceProvider.GetRequiredService<RenderSnapshotService>(),
     IntakeLimits.Default,
     RecipientValidationMode.Local));
+builder.Services.AddScoped<BatchIntakeService>(serviceProvider => new BatchIntakeService(
+    serviceProvider.GetRequiredService<MessageIntakeService>(),
+    serviceProvider.GetRequiredService<IMessageStatusReader>(),
+    BatchLimits.Default));
 
 // Fail-closed defaults for the durable ports. The API project references no persistence
 // assembly, so the host/test composition supplies the authorized implementations; until then
@@ -72,6 +77,7 @@ var app = builder.Build();
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapMessageIntakeEndpoints();
+app.MapBatchEndpoints();
 app.MapMessageStatusEndpoints();
 
 app.Logger.LogInformation(
