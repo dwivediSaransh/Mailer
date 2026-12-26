@@ -142,36 +142,92 @@ public sealed class ArchitectureSchemaTests
     [Fact]
     public void Neutral_core_schema_snapshot_is_stable()
     {
-        // MLR-0085 adds exactly three neutral suppression types. Preserve the original
-        // type snapshot as an additive compatibility proof rather than replacing its hash.
-        Assembly domain = LoadAssembly("Mailer.Domain");
-        string[] approvedSuppressionTypes =
+        // Additive compatibility proof: preserve the unchanged MLR-0092 Domain, Contracts, and Ports
+        // baseline hashes while requiring every approved literal addition to exist.
+        string[] approvedDomainAdditions =
         [
             "Mailer.Domain.Suppression.SuppressionReason",
+            "Mailer.Domain.Suppression.SuppressionRecord",
             "Mailer.Domain.Suppression.SuppressionScopeKind",
-            "Mailer.Domain.Suppression.SuppressionRecord"
+            "Mailer.Domain.Dispatch.DeadLetterReasonCode",
+            "Mailer.Domain.Dispatch.DeadLetterRecord",
+            "Mailer.Domain.Consent.ConsentRecord",
+            "Mailer.Domain.Consent.ConsentSourceKind",
+            "Mailer.Domain.Consent.ConsentStatus",
+            "Mailer.Domain.Consent.PreferenceVersion",
+            "Mailer.Domain.Usage.UsageCategory",
+            "Mailer.Domain.Usage.UsageFact",
+            "Mailer.Domain.Usage.UsageSummary"
         ];
-        string[] domainTypes = domain.GetExportedTypes()
-            .Select(type => type.FullName ?? type.Name).ToArray();
-        foreach (string approved in approvedSuppressionTypes)
-        {
-            Assert.Contains(approved, domainTypes);
-        }
 
-        string baselinePayload = string.Join('\n', domainTypes
-            .Except(approvedSuppressionTypes, StringComparer.Ordinal)
-            .OrderBy(name => name, StringComparer.Ordinal));
-        string baselineHash = Convert.ToHexString(SHA256.HashData(
-            Encoding.UTF8.GetBytes(baselinePayload))).ToLowerInvariant();
-        Assert.Equal(DomainSnapshot, baselineHash);
-        AssertSnapshot(LoadAssembly("Mailer.Contracts"), ContractsSnapshot);
+        string[] approvedContractsAdditions =
+        [
+            "Mailer.Contracts.BatchContractInvariants",
+            "Mailer.Contracts.BatchItemErrorDto",
+            "Mailer.Contracts.BatchItemOutcomeDto",
+            "Mailer.Contracts.BatchItemStatus",
+            "Mailer.Contracts.BatchLimits",
+            "Mailer.Contracts.BatchMessageIntakeDto",
+            "Mailer.Contracts.BatchMessageItemDto",
+            "Mailer.Contracts.BatchMessageResultDto"
+        ];
+
+        string[] domainTypes = ExportedTypes("Mailer.Domain").ToArray();
+        string[] contractsTypes = ExportedTypes("Mailer.Contracts").ToArray();
+
+        AssertAdditiveSnapshot(domainTypes, approvedDomainAdditions, DomainSnapshot, "Mailer.Domain");
+        AssertAdditiveSnapshot(contractsTypes, approvedContractsAdditions, ContractsSnapshot, "Mailer.Contracts");
         AssertSnapshot(LoadAssembly("Mailer.Ports"), PortsSnapshot);
 
         // The loaded surface is real: key neutral schema types are present.
-        Assert.Contains("Mailer.Contracts.MessageIntakeDto", ExportedTypes("Mailer.Contracts"));
-        Assert.Contains("Mailer.Domain.Messages.Message", ExportedTypes("Mailer.Domain"));
+        Assert.Contains("Mailer.Contracts.MessageIntakeDto", contractsTypes);
+        Assert.Contains("Mailer.Domain.Messages.Message", domainTypes);
         Assert.Contains("Mailer.Ports.IEmailTransport", ExportedTypes("Mailer.Ports"));
         Assert.Contains("Mailer.Application.Intake.MessageIntakeService", ExportedTypes("Mailer.Application"));
+    }
+
+    [Fact]
+    public void Additive_schema_snapshot_controls_reject_extra_missing_baseline_and_missing_approved_types()
+    {
+        string[] approvedDomainAdditions =
+        [
+            "Mailer.Domain.Suppression.SuppressionReason",
+            "Mailer.Domain.Suppression.SuppressionRecord",
+            "Mailer.Domain.Suppression.SuppressionScopeKind",
+            "Mailer.Domain.Dispatch.DeadLetterReasonCode",
+            "Mailer.Domain.Dispatch.DeadLetterRecord",
+            "Mailer.Domain.Consent.ConsentRecord",
+            "Mailer.Domain.Consent.ConsentSourceKind",
+            "Mailer.Domain.Consent.ConsentStatus",
+            "Mailer.Domain.Consent.PreferenceVersion",
+            "Mailer.Domain.Usage.UsageCategory",
+            "Mailer.Domain.Usage.UsageFact",
+            "Mailer.Domain.Usage.UsageSummary"
+        ];
+
+        string[] currentDomainTypes = ExportedTypes("Mailer.Domain").ToArray();
+
+        // 1. Unknown extra type must be rejected (baseline hash mismatch).
+        string[] withUnknownExtra = currentDomainTypes.Append("Mailer.Domain.Unapproved.UnexpectedType").ToArray();
+        var extraFailure = Assert.Throws<InvalidOperationException>(() =>
+            AssertAdditiveSnapshot(withUnknownExtra, approvedDomainAdditions, DomainSnapshot, "Mailer.Domain"));
+        Assert.Contains("baseline snapshot changed", extraFailure.Message, StringComparison.Ordinal);
+
+        // 2. Missing original baseline type must be rejected (baseline hash mismatch).
+        string[] withoutBaselineType = currentDomainTypes
+            .Where(name => !string.Equals(name, "Mailer.Domain.Messages.Message", StringComparison.Ordinal))
+            .ToArray();
+        var missingBaselineFailure = Assert.Throws<InvalidOperationException>(() =>
+            AssertAdditiveSnapshot(withoutBaselineType, approvedDomainAdditions, DomainSnapshot, "Mailer.Domain"));
+        Assert.Contains("baseline snapshot changed", missingBaselineFailure.Message, StringComparison.Ordinal);
+
+        // 3. Missing approved addition must be rejected.
+        string[] withoutApprovedAddition = currentDomainTypes
+            .Where(name => !string.Equals(name, "Mailer.Domain.Usage.UsageSummary", StringComparison.Ordinal))
+            .ToArray();
+        var missingApprovedFailure = Assert.Throws<InvalidOperationException>(() =>
+            AssertAdditiveSnapshot(withoutApprovedAddition, approvedDomainAdditions, DomainSnapshot, "Mailer.Domain"));
+        Assert.Contains("Mailer.Domain.Usage.UsageSummary", missingApprovedFailure.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -243,6 +299,35 @@ public sealed class ArchitectureSchemaTests
 
         Assert.Contains(violations, violation => violation.EndsWith("AmazonSesMessageId", StringComparison.Ordinal));
         Assert.NotEmpty(violations);
+    }
+
+    private static void AssertAdditiveSnapshot(
+        IReadOnlyCollection<string> exportedTypes,
+        IReadOnlyCollection<string> approvedAdditions,
+        string expectedBaselineHash,
+        string assemblyName)
+    {
+        HashSet<string> exportedSet = new(exportedTypes, StringComparer.Ordinal);
+        foreach (string approved in approvedAdditions)
+        {
+            if (!exportedSet.Contains(approved))
+            {
+                throw new InvalidOperationException(
+                    $"Approved additive type '{approved}' is missing from {assemblyName}.");
+            }
+        }
+
+        string baselinePayload = string.Join('\n', exportedTypes
+            .Except(approvedAdditions, StringComparer.Ordinal)
+            .OrderBy(name => name, StringComparer.Ordinal));
+        string baselineHash = Convert.ToHexString(SHA256.HashData(
+            Encoding.UTF8.GetBytes(baselinePayload))).ToLowerInvariant();
+
+        if (!string.Equals(baselineHash, expectedBaselineHash, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"{assemblyName} baseline snapshot changed. Expected {expectedBaselineHash}, found {baselineHash}.");
+        }
     }
 
     private static void AssertSnapshot(Assembly assembly, string expectedHash)
