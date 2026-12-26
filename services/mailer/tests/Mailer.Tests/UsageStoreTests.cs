@@ -232,6 +232,60 @@ public sealed class UsageStoreTests : IClassFixture<IntakeMigrationFixture>, IAs
     }
 
     [Fact]
+    public async Task Same_Tenant_And_Stream_With_Different_Applications_Are_Isolated()
+    {
+        await _fixture.ExecuteAsync("""
+            INSERT INTO mailer_applications (tenant_id, app_id, created_at)
+            VALUES ('acme', 'marketing', now()), ('acme', 'alerts', now())
+            ON CONFLICT DO NOTHING;
+            INSERT INTO mailer_streams (tenant_id, app_id, stream_id, created_at)
+            VALUES ('acme', 'marketing', 'transactional', now()), ('acme', 'alerts', 'transactional', now())
+            ON CONFLICT DO NOTHING;
+            """);
+
+        var billingScope = CreateScope("acme", "billing", "transactional");
+        var marketingScope = CreateScope("acme", "marketing", "transactional");
+        var alertsScope = CreateScope("acme", "alerts", "transactional");
+
+        await using var context = _fixture.CreateContext();
+        var store = new UsageStore(context);
+
+        var billingWrite = await store.RecordAsync(
+            UsageFact.Create(Guid.NewGuid(), billingScope, "intake.v1", "evt-app-shared", "rcpt_app", UsageCategory.Accepted, "sha256:app1", BaseTime),
+            BaseTime);
+        var marketingWrite = await store.RecordAsync(
+            UsageFact.Create(Guid.NewGuid(), marketingScope, "intake.v1", "evt-app-shared", "rcpt_app", UsageCategory.Rejected, "sha256:app2", BaseTime),
+            BaseTime);
+
+        Assert.True(billingWrite.IsRecorded);
+        Assert.True(marketingWrite.IsRecorded);
+
+        var billingSummary = await store.GetSummaryAsync(billingScope);
+        Assert.Equal(1, billingSummary.AcceptedEvents);
+        Assert.Equal(0, billingSummary.RejectedEvents);
+        Assert.Equal(0, billingSummary.SuppressedEvents);
+        Assert.Equal(1, billingSummary.TotalEvents);
+        Assert.Equal(1, billingSummary.DistinctRecipients);
+
+        var marketingSummary = await store.GetSummaryAsync(marketingScope);
+        Assert.Equal(0, marketingSummary.AcceptedEvents);
+        Assert.Equal(1, marketingSummary.RejectedEvents);
+        Assert.Equal(0, marketingSummary.SuppressedEvents);
+        Assert.Equal(1, marketingSummary.TotalEvents);
+        Assert.Equal(1, marketingSummary.DistinctRecipients);
+
+        // A wrong-app query under the same tenant and stream must expose zero facts.
+        var alertsSummary = await store.GetSummaryAsync(alertsScope);
+        Assert.Equal(0, alertsSummary.AcceptedEvents);
+        Assert.Equal(0, alertsSummary.RejectedEvents);
+        Assert.Equal(0, alertsSummary.SuppressedEvents);
+        Assert.Equal(0, alertsSummary.TotalEvents);
+        Assert.Equal(0, alertsSummary.DistinctRecipients);
+
+        Assert.Equal(2, await CountAsync("mailer_usage_facts"));
+    }
+
+    [Fact]
     public async Task Bounded_Time_Window_Filters_Summary_Correctly()
     {
         var scope = CreateScope("acme", "billing", "transactional");
