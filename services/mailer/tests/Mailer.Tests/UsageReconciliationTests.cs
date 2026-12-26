@@ -326,11 +326,82 @@ public sealed class UsageReconciliationTests
             summary,
             [new SyntheticBillingLine("a", 10m)]));
 
-        Assert.All(new[] { nonUtcOffset, nonMidnight, partialDay }, result =>
-        {
-            Assert.Equal(UsageReconciliationStatus.InvalidInput, result.Status);
-            Assert.Equal(UsageReconciliationFailureCode.InvalidWindow, result.FailureCode);
-        });
+        var multiDay = UsageReconciler.Reconcile(CreateRequest(
+            DefaultScope,
+            DayStart,
+            DayStart.AddDays(2),
+            UsageMetricBasis.AcceptedEvents,
+            0,
+            summary,
+            [new SyntheticBillingLine("a", 10m)]));
+
+        var reversedWindow = UsageReconciler.Reconcile(CreateRequest(
+            DefaultScope,
+            DayStart,
+            DayStart.AddDays(-1),
+            UsageMetricBasis.AcceptedEvents,
+            0,
+            summary,
+            [new SyntheticBillingLine("a", 10m)]));
+
+        var maxUtcDayStart = new DateTimeOffset(9999, 12, 31, 0, 0, 0, TimeSpan.Zero);
+        var maxDateRequestWindow = UsageReconciler.Reconcile(CreateRequest(
+            DefaultScope,
+            maxUtcDayStart,
+            maxUtcDayStart,
+            UsageMetricBasis.AcceptedEvents,
+            0,
+            summary,
+            [new SyntheticBillingLine("a", 10m)]));
+
+        var maxDateLocalWindow = UsageReconciler.Reconcile(new UsageReconciliationRequest(
+            DefaultScope,
+            DayStart,
+            NextDayStart,
+            UsageMetricBasis.AcceptedEvents,
+            0,
+            new LocalUsageObservation(summary, maxUtcDayStart, maxUtcDayStart, UsageReconciliationCoverage.Complete, DefaultAttribution),
+            new SyntheticBillingFixture(true, DefaultScope, DayStart, NextDayStart, UsageMetricBasis.AcceptedEvents, UsageReconciliationCoverage.Complete, DefaultAttribution, [new SyntheticBillingLine("a", 10m)])));
+
+        var maxDateFixtureWindow = UsageReconciler.Reconcile(new UsageReconciliationRequest(
+            DefaultScope,
+            DayStart,
+            NextDayStart,
+            UsageMetricBasis.AcceptedEvents,
+            0,
+            new LocalUsageObservation(summary, DayStart, NextDayStart, UsageReconciliationCoverage.Complete, DefaultAttribution),
+            new SyntheticBillingFixture(true, DefaultScope, maxUtcDayStart, maxUtcDayStart, UsageMetricBasis.AcceptedEvents, UsageReconciliationCoverage.Complete, DefaultAttribution, [new SyntheticBillingLine("a", 10m)])));
+
+        Assert.All(
+            new[]
+            {
+                nonUtcOffset,
+                nonMidnight,
+                partialDay,
+                multiDay,
+                reversedWindow,
+                maxDateRequestWindow,
+                maxDateLocalWindow,
+                maxDateFixtureWindow
+            },
+            result =>
+            {
+                Assert.Equal(UsageReconciliationStatus.InvalidInput, result.Status);
+                Assert.Equal(UsageReconciliationFailureCode.InvalidWindow, result.FailureCode);
+            });
+
+        var penultDayStart = new DateTimeOffset(9999, 12, 30, 0, 0, 0, TimeSpan.Zero);
+        var validMaxBoundaryWindow = UsageReconciler.Reconcile(CreateRequest(
+            DefaultScope,
+            penultDayStart,
+            maxUtcDayStart,
+            UsageMetricBasis.AcceptedEvents,
+            0,
+            summary,
+            [new SyntheticBillingLine("a", 10m)]));
+
+        Assert.Equal(UsageReconciliationStatus.ReconciledWithinThreshold, validMaxBoundaryWindow.Status);
+        Assert.Equal(0L, validMaxBoundaryWindow.AbsoluteDiscrepancy);
     }
 
     [Fact]

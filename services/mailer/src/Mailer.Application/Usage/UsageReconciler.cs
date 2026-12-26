@@ -648,7 +648,8 @@ public static class UsageReconciler
         && end.Offset == TimeSpan.Zero
         && start.TimeOfDay == TimeSpan.Zero
         && end.TimeOfDay == TimeSpan.Zero
-        && end == start.AddDays(1);
+        && end > start
+        && end - start == TimeSpan.FromDays(1);
 
     private static bool IsDefinedMetricBasis(UsageMetricBasis basis) =>
         basis != UsageMetricBasis.Unknown && Enum.IsDefined(basis);
