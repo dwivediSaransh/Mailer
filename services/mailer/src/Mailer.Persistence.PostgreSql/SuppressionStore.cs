@@ -168,9 +168,9 @@ public sealed class SuppressionStore
     }
 
     /// <summary>
-    /// Lists suppression records visible to <paramref name="scope"/> (global, tenant, app, and
-    /// stream rows), ordered deterministically by creation time and id, bounded by
-    /// <paramref name="limit"/>.
+    /// Lists suppression records visible to <paramref name="scope"/> (tenant, app, and stream
+    /// rows; global enforcement rows are excluded from tenant-scoped inventory), ordered
+    /// deterministically by creation time and id, bounded by <paramref name="limit"/>.
     /// </summary>
     public async Task<IReadOnlyList<SuppressionRecord>> ListAsync(
         Scope scope,
@@ -197,8 +197,7 @@ public sealed class SuppressionStore
             SELECT id, scope_kind, tenant_id, app_id, stream_id, recipient, reason,
                    source_namespace, source_event_id, created_at
             FROM mailer_suppressions
-            WHERE scope_kind = 'global'
-               OR (scope_kind = 'tenant' AND tenant_id = @tenant_id)
+            WHERE (scope_kind = 'tenant' AND tenant_id = @tenant_id)
                OR (scope_kind = 'app' AND tenant_id = @tenant_id AND app_id = @app_id)
                OR (scope_kind = 'stream' AND tenant_id = @tenant_id AND app_id = @app_id AND stream_id = @stream_id)
             ORDER BY created_at, id
@@ -239,8 +238,7 @@ public sealed class SuppressionStore
                    source_namespace, source_event_id, created_at
             FROM mailer_suppressions
             WHERE id = @id
-              AND (scope_kind = 'global'
-                OR (scope_kind = 'tenant' AND tenant_id = @tenant_id)
+              AND ((scope_kind = 'tenant' AND tenant_id = @tenant_id)
                 OR (scope_kind = 'app' AND tenant_id = @tenant_id AND app_id = @app_id)
                 OR (scope_kind = 'stream' AND tenant_id = @tenant_id AND app_id = @app_id AND stream_id = @stream_id))
             LIMIT 1

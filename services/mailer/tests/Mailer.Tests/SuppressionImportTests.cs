@@ -488,11 +488,18 @@ public sealed class PostgresSuppressionImportTests : IClassFixture<IntakeMigrati
                 BaseTime.AddMinutes(1)));
 
             Assert.NotNull(await verifyStore.FindByIdAsync(complaint.Id, AcmeBillingTransactional));
-            Assert.NotNull(await verifyStore.FindByIdAsync(globalHold.Id, AcmeBillingTransactional));
+            Assert.Null(await verifyStore.FindByIdAsync(globalHold.Id, AcmeBillingTransactional));
+            var globalEnforcement = await verifyStore.IsSuppressedAsync(
+                AcmeBillingTransactional,
+                globalHold.Recipient);
+            Assert.True(globalEnforcement.IsSuppressed);
+            Assert.Contains(
+                globalEnforcement.Matches,
+                m => m.Id == globalHold.Id && m.ScopeKind == SuppressionScopeKind.Global);
             Assert.Single(await verifyStore.ListDeletionAuditsAsync(AcmeBillingTransactional));
         }
 
-        // Service-level deletion also refuses complaint and global rows.
+        // Service-level deletion refuses complaint rows and treats hidden global rows as out-of-scope.
         var complaintDelete = await service.DeleteAsync(
             AcmeBillingTransactional,
             complaint.Id,
@@ -505,7 +512,20 @@ public sealed class PostgresSuppressionImportTests : IClassFixture<IntakeMigrati
             globalHold.Id,
             new SuppressionDeletionRequest("op-1", ["suppression_admin"], "Attempting global override"));
         Assert.False(globalDelete.Deleted);
-        Assert.Equal(SuppressionImportService.GlobalDeletionForbiddenCode, globalDelete.Code);
+        Assert.Equal(SuppressionImportService.NotFoundOrOutOfScopeCode, globalDelete.Code);
+
+        await using (var finalContext = _fixture.CreateContext())
+        {
+            var finalStore = new SuppressionStore(finalContext);
+            Assert.Single(await finalStore.ListDeletionAuditsAsync(AcmeBillingTransactional));
+            var enforced = await finalStore.IsSuppressedAsync(
+                GlobexBillingTransactional,
+                globalHold.Recipient);
+            Assert.True(enforced.IsSuppressed);
+            Assert.Contains(
+                enforced.Matches,
+                m => m.Id == globalHold.Id && m.ScopeKind == SuppressionScopeKind.Global);
+        }
     }
 
     private async Task<bool> TableExistsAsync(string tableName)

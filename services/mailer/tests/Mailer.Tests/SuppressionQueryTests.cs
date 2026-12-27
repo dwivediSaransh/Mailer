@@ -556,12 +556,12 @@ public sealed class PostgresSuppressionQueryTests : IClassFixture<IntakeMigratio
 
         var visible = await store.ListAsync(SuppressionQueryTests.AcmeBillingTransactional);
         Assert.Equal(
-            new[] { globalHold.Id, acmeTenantBounce.Id, acmeAppComplaint.Id, acmeStreamBounce.Id },
+            new[] { acmeTenantBounce.Id, acmeAppComplaint.Id, acmeStreamBounce.Id },
             visible.Select(r => r.Id).ToArray());
 
         var bounded = await store.ListAsync(SuppressionQueryTests.AcmeBillingTransactional, limit: 2);
         Assert.Equal(
-            new[] { globalHold.Id, acmeTenantBounce.Id },
+            new[] { acmeTenantBounce.Id, acmeAppComplaint.Id },
             bounded.Select(r => r.Id).ToArray());
 
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
@@ -569,11 +569,25 @@ public sealed class PostgresSuppressionQueryTests : IClassFixture<IntakeMigratio
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
             () => store.ListAsync(SuppressionQueryTests.AcmeBillingTransactional, limit: SuppressionStore.MaxQueryLimit + 1));
 
+        // Global inventory is hidden from tenant/app/stream lookup while global enforcement remains active.
+        Assert.Null(await store.FindByIdAsync(globalHold.Id, SuppressionQueryTests.AcmeBillingTransactional));
         Assert.NotNull(await store.FindByIdAsync(acmeStreamBounce.Id, SuppressionQueryTests.AcmeBillingTransactional));
         Assert.Null(await store.FindByIdAsync(otherStream.Id, SuppressionQueryTests.AcmeBillingTransactional));
         Assert.Null(await store.FindByIdAsync(otherApp.Id, SuppressionQueryTests.AcmeBillingTransactional));
         Assert.Null(await store.FindByIdAsync(otherTenant.Id, SuppressionQueryTests.AcmeBillingTransactional));
         Assert.Null(await store.FindByIdAsync(Guid.Empty, SuppressionQueryTests.AcmeBillingTransactional));
+
+        var acmeEnforcement = await store.IsSuppressedAsync(
+            SuppressionQueryTests.AcmeBillingTransactional,
+            globalHold.Recipient);
+        Assert.True(acmeEnforcement.IsSuppressed);
+        Assert.Contains(acmeEnforcement.Matches, m => m.Id == globalHold.Id && m.ScopeKind == SuppressionScopeKind.Global);
+
+        var globexEnforcement = await store.IsSuppressedAsync(
+            SuppressionQueryTests.GlobexBillingTransactional,
+            globalHold.Recipient);
+        Assert.True(globexEnforcement.IsSuppressed);
+        Assert.Contains(globexEnforcement.Matches, m => m.Id == globalHold.Id && m.ScopeKind == SuppressionScopeKind.Global);
     }
 
     [Fact]
@@ -672,20 +686,42 @@ public sealed class PostgresSuppressionQueryTests : IClassFixture<IntakeMigratio
         var unauthResp = await client.GetAsync("/v1/suppressions");
         Assert.Equal(HttpStatusCode.Unauthorized, unauthResp.StatusCode);
 
-        // 2. Primary caller sees only its 4 visible records (global, tenant, app, stream), masked.
+        // 2. Primary caller sees only its 3 scoped records (tenant, app, stream), masked; global inventory is excluded.
         using var primarySearchReq = new HttpRequestMessage(HttpMethod.Get, "/v1/suppressions");
         primarySearchReq.Headers.Add(ApiKeyAuthenticationOptions.DefaultHeaderName, PrimaryApiKey);
         var primarySearchResp = await client.SendAsync(primarySearchReq);
         Assert.Equal(HttpStatusCode.OK, primarySearchResp.StatusCode);
 
         var primaryBody = await primarySearchResp.Content.ReadAsStringAsync();
+        Assert.DoesNotContain(globalHold.Id.ToString("D"), primaryBody, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("global.hold@example.invalid", primaryBody, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(SuppressionQuery.MaskRecipient(globalHold.Recipient), primaryBody, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("secret.complainer@example.invalid", primaryBody, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("marketing.user@example.invalid", primaryBody, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("reports.user@example.invalid", primaryBody, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("globex.user@example.invalid", primaryBody, StringComparison.OrdinalIgnoreCase);
 
         using var primaryJson = JsonDocument.Parse(primaryBody);
-        Assert.Equal(4, primaryJson.RootElement.GetProperty("totalCount").GetInt32());
+        Assert.Equal(3, primaryJson.RootElement.GetProperty("totalCount").GetInt32());
+
+        // includeGlobal=true and scopeKind=global are filters, not elevated grants; they cannot reveal globals.
+        using var includeGlobalReq = new HttpRequestMessage(HttpMethod.Get, "/v1/suppressions?includeGlobal=true");
+        includeGlobalReq.Headers.Add(ApiKeyAuthenticationOptions.DefaultHeaderName, PrimaryApiKey);
+        var includeGlobalResp = await client.SendAsync(includeGlobalReq);
+        Assert.Equal(HttpStatusCode.OK, includeGlobalResp.StatusCode);
+        var includeGlobalBody = await includeGlobalResp.Content.ReadAsStringAsync();
+        Assert.DoesNotContain(globalHold.Id.ToString("D"), includeGlobalBody, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(SuppressionQuery.MaskRecipient(globalHold.Recipient), includeGlobalBody, StringComparison.OrdinalIgnoreCase);
+        using var includeGlobalJson = JsonDocument.Parse(includeGlobalBody);
+        Assert.Equal(3, includeGlobalJson.RootElement.GetProperty("totalCount").GetInt32());
+
+        using var scopeGlobalReq = new HttpRequestMessage(HttpMethod.Get, "/v1/suppressions?scopeKind=global");
+        scopeGlobalReq.Headers.Add(ApiKeyAuthenticationOptions.DefaultHeaderName, PrimaryApiKey);
+        var scopeGlobalResp = await client.SendAsync(scopeGlobalReq);
+        Assert.Equal(HttpStatusCode.OK, scopeGlobalResp.StatusCode);
+        using var scopeGlobalJson = JsonDocument.Parse(await scopeGlobalResp.Content.ReadAsStringAsync());
+        Assert.Equal(0, scopeGlobalJson.RootElement.GetProperty("totalCount").GetInt32());
+        Assert.Empty(scopeGlobalJson.RootElement.GetProperty("items").EnumerateArray());
 
         // 3. Stream isolation: marketing stream key sees marketing stream row, not transactional stream row.
         using var marketingSearchReq = new HttpRequestMessage(HttpMethod.Get, "/v1/suppressions?scopeKind=stream");
@@ -718,21 +754,25 @@ public sealed class PostgresSuppressionQueryTests : IClassFixture<IntakeMigratio
         var crossStreamResp = await client.SendAsync(crossStreamReq);
         Assert.Equal(HttpStatusCode.Forbidden, crossStreamResp.StatusCode);
 
-        // 6. Masked CSV export with formula neutralization and no foreign rows.
-        using var exportReq = new HttpRequestMessage(HttpMethod.Get, "/v1/suppressions/export");
+        // 6. Masked CSV export with formula neutralization and no global or foreign rows.
+        using var exportReq = new HttpRequestMessage(HttpMethod.Get, "/v1/suppressions/export?includeGlobal=true");
         exportReq.Headers.Add(ApiKeyAuthenticationOptions.DefaultHeaderName, PrimaryApiKey);
         var exportResp = await client.SendAsync(exportReq);
         Assert.Equal(HttpStatusCode.OK, exportResp.StatusCode);
         Assert.Equal("text/csv", exportResp.Content.Headers.ContentType?.MediaType);
 
         var csv = await exportResp.Content.ReadAsStringAsync();
+        Assert.DoesNotContain(globalHold.Id.ToString("D"), csv, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("global.hold@example.invalid", csv, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(SuppressionQuery.MaskRecipient(globalHold.Recipient), csv, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(",global,", csv, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("secret.complainer@example.invalid", csv, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("marketing.user@example.invalid", csv, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("reports.user@example.invalid", csv, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("globex.user@example.invalid", csv, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("'=HYPERLINK(\"\"http://bad.invalid\"\")/pg-http-app-1", csv, StringComparison.Ordinal);
 
-        // 7. Complaint and global guards refuse overrides with 403; foreign rows return 404; in-scope bounce is 200.
+        // 7. Complaint guard refuses override with 403; global and foreign rows return 404 (privacy non-disclosure); in-scope bounce is 200.
         using var complaintReq = new HttpRequestMessage(
             HttpMethod.Post,
             $"/v1/suppressions/{acmeAppComplaint.Id:D}/override");
@@ -749,11 +789,7 @@ public sealed class PostgresSuppressionQueryTests : IClassFixture<IntakeMigratio
             $"/v1/suppressions/{globalHold.Id:D}/override");
         globalReq.Headers.Add(ApiKeyAuthenticationOptions.DefaultHeaderName, PrimaryApiKey);
         var globalResp = await client.SendAsync(globalReq);
-        Assert.Equal(HttpStatusCode.Forbidden, globalResp.StatusCode);
-        Assert.Contains(
-            SuppressionEndpoints.ForbiddenScopeProblemType,
-            await globalResp.Content.ReadAsStringAsync(),
-            StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.NotFound, globalResp.StatusCode);
 
         using var foreignStreamReq = new HttpRequestMessage(
             HttpMethod.Post,
@@ -768,6 +804,119 @@ public sealed class PostgresSuppressionQueryTests : IClassFixture<IntakeMigratio
         bounceReq.Headers.Add(ApiKeyAuthenticationOptions.DefaultHeaderName, PrimaryApiKey);
         var bounceResp = await client.SendAsync(bounceReq);
         Assert.Equal(HttpStatusCode.OK, bounceResp.StatusCode);
+    }
+
+    [Fact]
+    public async Task OptInLocalApiHost_And_ListAsync_Exclude_Global_Prefix_Beyond_DefaultCap_Without_Starving_Scoped_Inventory()
+    {
+        var globalCount = SuppressionStore.DefaultQueryLimit + 5;
+        var globalRecords = Enumerable.Range(0, globalCount)
+            .Select(i => SuppressionRecord.CreateGlobal(
+                $"global.prefix.{i:D4}@example.invalid",
+                SuppressionReason.Complaint,
+                SuppressionQueryTests.BaseTime.AddSeconds(i)))
+            .ToArray();
+
+        var inScopeTenant = SuppressionRecord.CreateTenant(
+            SuppressionQueryTests.AcmeTenant,
+            "scoped.tenant@example.invalid",
+            SuppressionReason.InvalidRecipient,
+            "feedback.local",
+            "pg-prefix-tenant-1",
+            SuppressionQueryTests.BaseTime.AddHours(1));
+        var inScopeStream = SuppressionRecord.Create(
+            SuppressionQueryTests.AcmeBillingTransactional,
+            "scoped.stream@example.invalid",
+            SuppressionReason.InvalidRecipient,
+            "feedback.local",
+            "pg-prefix-stream-1",
+            SuppressionQueryTests.BaseTime.AddHours(1).AddMinutes(1));
+        var wrongApp = SuppressionRecord.Create(
+            SuppressionQueryTests.AcmeReportsTransactional,
+            "wrong.app@example.invalid",
+            SuppressionReason.InvalidRecipient,
+            "feedback.local",
+            "pg-prefix-wrong-app",
+            SuppressionQueryTests.BaseTime.AddHours(1).AddMinutes(2));
+        var wrongTenant = SuppressionRecord.Create(
+            SuppressionQueryTests.GlobexBillingTransactional,
+            "wrong.tenant@example.invalid",
+            SuppressionReason.InvalidRecipient,
+            "feedback.local",
+            "pg-prefix-wrong-tenant",
+            SuppressionQueryTests.BaseTime.AddHours(1).AddMinutes(3));
+
+        await using (var seedContext = _fixture.CreateContext())
+        {
+            var seedStore = new SuppressionStore(seedContext);
+            foreach (var record in globalRecords.Concat(new[] { inScopeTenant, inScopeStream, wrongApp, wrongTenant }))
+            {
+                var write = await seedStore.RecordAsync(record);
+                Assert.Equal(SuppressionWriteStatus.Recorded, write.Status);
+            }
+
+            // Direct store check: small limit returns only authorized rows, never starved by older global prefix.
+            var bounded = await seedStore.ListAsync(SuppressionQueryTests.AcmeBillingTransactional, limit: 2);
+            Assert.Equal(
+                new[] { inScopeTenant.Id, inScopeStream.Id },
+                bounded.Select(r => r.Id).ToArray());
+
+            // Global enforcement remains active across tenants/apps/streams.
+            var enforcedAcme = await seedStore.IsSuppressedAsync(
+                SuppressionQueryTests.AcmeBillingTransactional,
+                globalRecords[0].Recipient);
+            Assert.True(enforcedAcme.IsSuppressed);
+
+            var enforcedGlobex = await seedStore.IsSuppressedAsync(
+                SuppressionQueryTests.GlobexBillingTransactional,
+                globalRecords[0].Recipient);
+            Assert.True(enforcedGlobex.IsSuppressed);
+        }
+
+        using var factory = CreateOptInHostFactory(withReader: true);
+        using var client = factory.CreateClient();
+
+        // JSON search with includeGlobal=true still returns only the 2 in-scope rows.
+        using var searchReq = new HttpRequestMessage(HttpMethod.Get, "/v1/suppressions?includeGlobal=true");
+        searchReq.Headers.Add(ApiKeyAuthenticationOptions.DefaultHeaderName, PrimaryApiKey);
+        var searchResp = await client.SendAsync(searchReq);
+        Assert.Equal(HttpStatusCode.OK, searchResp.StatusCode);
+
+        var searchBody = await searchResp.Content.ReadAsStringAsync();
+        Assert.Contains(inScopeTenant.Id.ToString("D"), searchBody, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(inScopeStream.Id.ToString("D"), searchBody, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(globalRecords[0].Id.ToString("D"), searchBody, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(wrongApp.Id.ToString("D"), searchBody, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(wrongTenant.Id.ToString("D"), searchBody, StringComparison.OrdinalIgnoreCase);
+        using var searchJson = JsonDocument.Parse(searchBody);
+        Assert.Equal(2, searchJson.RootElement.GetProperty("totalCount").GetInt32());
+
+        // scopeKind=global returns 0 rows.
+        using var scopeGlobalReq = new HttpRequestMessage(HttpMethod.Get, "/v1/suppressions?scopeKind=global");
+        scopeGlobalReq.Headers.Add(ApiKeyAuthenticationOptions.DefaultHeaderName, PrimaryApiKey);
+        var scopeGlobalResp = await client.SendAsync(scopeGlobalReq);
+        Assert.Equal(HttpStatusCode.OK, scopeGlobalResp.StatusCode);
+        using var scopeGlobalJson = JsonDocument.Parse(await scopeGlobalResp.Content.ReadAsStringAsync());
+        Assert.Equal(0, scopeGlobalJson.RootElement.GetProperty("totalCount").GetInt32());
+
+        // CSV export with includeGlobal=true contains only the 2 masked in-scope rows and no globals.
+        using var csvReq = new HttpRequestMessage(HttpMethod.Get, "/v1/suppressions/export?includeGlobal=true");
+        csvReq.Headers.Add(ApiKeyAuthenticationOptions.DefaultHeaderName, PrimaryApiKey);
+        var csvResp = await client.SendAsync(csvReq);
+        Assert.Equal(HttpStatusCode.OK, csvResp.StatusCode);
+        var csv = await csvResp.Content.ReadAsStringAsync();
+        Assert.Contains(SuppressionQuery.MaskRecipient(inScopeTenant.Recipient), csv, StringComparison.Ordinal);
+        Assert.Contains(SuppressionQuery.MaskRecipient(inScopeStream.Recipient), csv, StringComparison.Ordinal);
+        Assert.DoesNotContain(",global,", csv, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(globalRecords[0].Id.ToString("D"), csv, StringComparison.OrdinalIgnoreCase);
+
+        // Global ID override returns 404 (privacy non-disclosure).
+        using var globalOverrideReq = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"/v1/suppressions/{globalRecords[0].Id:D}/override");
+        globalOverrideReq.Headers.Add(ApiKeyAuthenticationOptions.DefaultHeaderName, PrimaryApiKey);
+        var globalOverrideResp = await client.SendAsync(globalOverrideReq);
+        Assert.Equal(HttpStatusCode.NotFound, globalOverrideResp.StatusCode);
     }
 
     private WebApplicationFactory<Program> CreateOptInHostFactory(bool withReader) =>
