@@ -170,6 +170,7 @@ public sealed class MessageIntakeService
     private readonly RenderSnapshotService _renderer;
     private readonly IntakeLimits _limits;
     private readonly RecipientValidationMode _recipientMode;
+    private readonly IIntakeTransaction? _transaction;
 
     /// <summary>
     /// Creates the service. The renderer is the pinned-snapshot service so a commit or a retry
@@ -184,7 +185,8 @@ public sealed class MessageIntakeService
         ITemplateVersionReader templates,
         RenderSnapshotService renderer,
         IntakeLimits limits,
-        RecipientValidationMode recipientMode = RecipientValidationMode.Remote)
+        RecipientValidationMode recipientMode = RecipientValidationMode.Remote,
+        IIntakeTransaction? transaction = null)
     {
         _senderLookup = senderLookup ?? throw new ArgumentNullException(nameof(senderLookup));
         _store = store ?? throw new ArgumentNullException(nameof(store));
@@ -193,6 +195,7 @@ public sealed class MessageIntakeService
         _renderer = renderer ?? throw new ArgumentNullException(nameof(renderer));
         _limits = limits ?? throw new ArgumentNullException(nameof(limits));
         _recipientMode = recipientMode;
+        _transaction = transaction;
     }
 
     /// <summary>
@@ -372,11 +375,80 @@ public sealed class MessageIntakeService
                 "The idempotency key is too long to derive a scoped reservation key.");
         }
 
+        if (authorization.Sender is not { } sender)
+        {
+            return Reject(IntakeFailureKind.UnauthenticatedSender, 401,
+                "urn:mailer:problem:unauthenticated", "The authorized sender is missing.");
+        }
+
+        int compiledBodyBytes = CompiledBodyBytes(rendered);
+        if (_transaction is null)
+        {
+            return await ReserveAndCommitAsync(
+                scope.Scope,
+                sender,
+                request,
+                addresses,
+                bodyBytes,
+                compiledBodyBytes,
+                requestedExpiry,
+                reservationKey,
+                idempotencyKey,
+                keyExpiresAt,
+                now,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        try
+        {
+            return await _transaction.ExecuteAsync(
+                ct => ReserveAndCommitAsync(
+                    scope.Scope,
+                    sender,
+                    request,
+                    addresses,
+                    bodyBytes,
+                    compiledBodyBytes,
+                    requestedExpiry,
+                    reservationKey,
+                    idempotencyKey,
+                    keyExpiresAt,
+                    now,
+                    ct),
+                outcome => outcome.IsAccepted,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return Reject(IntakeFailureKind.CommitFailed, 503,
+                "urn:mailer:problem:precommit-unavailable",
+                "The intake commit did not complete; the request was not acknowledged.");
+        }
+    }
+
+    private async Task<IntakeOutcome> ReserveAndCommitAsync(
+        Scope scope,
+        SenderIdentity sender,
+        MessageIntakeDto request,
+        string[] addresses,
+        int bodyBytes,
+        int compiledBodyBytes,
+        DateTimeOffset requestedExpiry,
+        string reservationKey,
+        string idempotencyKey,
+        DateTimeOffset keyExpiresAt,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
         QuotaReservationResult reservation;
         try
         {
             reservation = await _quota
-                .ReserveAsync(scope.Scope, reservationKey, addresses.Length, now, cancellationToken)
+                .ReserveAsync(scope, reservationKey, addresses.Length, now, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
@@ -390,7 +462,7 @@ public sealed class MessageIntakeService
             _limits,
             addresses.Length,
             bodyBytes,
-            CompiledBodyBytes(rendered),
+            compiledBodyBytes,
             now,
             requestedExpiry,
             reservation);
@@ -402,17 +474,11 @@ public sealed class MessageIntakeService
 
         DateTimeOffset expiry = decision.ResolvedExpiry ?? requestedExpiry;
 
-        if (authorization.Sender is not { } sender)
-        {
-            return Reject(IntakeFailureKind.UnauthenticatedSender, 401,
-                "urn:mailer:problem:unauthenticated", "The authorized sender is missing.");
-        }
-
         Message message;
         try
         {
             message = Message.Create(
-                scope.Scope,
+                scope,
                 sender,
                 request.TemplateId,
                 request.TemplateVersion,
