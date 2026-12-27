@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "operation": "blocked-claim-handoff",
+  "authorizedBy": "repository-owner",
+  "authorization": "Saransh Dwivedi explicitly approved exact SES v2 four-file correction integration and blocked-claim handoff for MLR-0076; selection Sentinel_5353d7b079848191a45129be2476350f; local only, no provider calls, no reopening accepted histories, fresh native claim and independent review.",
+  "planPath": "autopilot/projects/mailer/automation/MLR-0076-BLOCKED-HANDOFF-20261222.json",
+  "stories": [
+    {
+      "story": "MLR-0076",
+      "fromStatus": "Blocked",
+      "owner": "hermes:35d1315f4df3:1b4efd60f371414d846a21f8fe451dae",
+      "claimId": "d6c1664edd4741c8afd5ebf2d09f4891",
+      "rowSha256": "c138bbe70ce4692e117f820226239fd521adda8d666af9215e5244a7115609c2"
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "authorizedBy": "repository-owner",
+  "owner": "Saransh Dwivedi",
+  "authorization": "Approve both exact local Mailer stories",
+  "ownerDecisionAt": "2026-12-26T17:26:18+05:30",
+  "decisionReference": "Sentinel_42d4916d280c81918cb812c3a7b0a66f",
+  "replyToCard": "4d632b5ca96081919ccf92106ddb0497",
+  "relaySource": "Authentic exact owner reply explicitly supplied through existing delivery coordinator and this user task; not a direct locally retrieved signed card.",
+  "storyIds": [
+    "MLR-0155",
+    "MLR-0107"
+  ],
+  "plannedFiles": {
+    "MLR-0155": [
+      "services/mailer/src/Mailer.Domain/Usage/UsageFact.cs",
+      "services/mailer/src/Mailer.Persistence.PostgreSql/UsageStore.cs",
+      "services/mailer/src/Mailer.Persistence.PostgreSql/Migrations/012_usage.sql",
+      "services/mailer/tests/Mailer.Tests/UsageStoreTests.cs"
+    ],
+    "MLR-0107": [
+      "autopilot/projects/mailer/backend/integrations/VisionScanEventMap.md"
+    ]
+  },
+  "supersedesOnly": "Existing MLR0155DB and MLR0107/VISION_APP_REPO execution holds for these exact local scopes; no generic gate/all41 authorization.",
+  "implementationOwner": "Existing Gemini Mailer sidecar only; parent is planning operator, not coding claimant.",
+  "fixtureAuthority": "MLR0155 only: existing PostgreSQL server and existing isolated disposable test database fixture. Explicitly apply012_usage.sql via existing ReadMigration/ExecuteAsync in newUsageStoreTests, create/drop onlyownedfixtureDB, independentconnectionsforconcurrency. No sharedfixture/project change or newserver/container/volume.",
+  "sourceOnly0107": "One VisionScanEventMap artifact, actual .NET server SDK artifact/sample/source/event evidence with deployedfactsUnknown; no appcode/route/SDKpackagechange and no inventedTSMailerClientexport.",
+  "unchangedExclusions": [
+    "MLR0008retention/privacy and0009livecanary remainpending;0248specificcard remainsseparate.",
+    "MLR0149marketingcontractgap and0166Programownershipgate remainheld.",
+    "MLR0158original799claim/scope4/Candidate/review/history unchanged; no13path expansion approval or extra0158authority.",
+    "No live/send/provider/credentials/customerdata/production/migrationactivation authority. No newframework/dependency/model/worker/job/Hermesenablement/worktree/container/volume."
+  ],
+  "noHumanGateWaiver": true,
+  "independentCohortQualification": {
+    "path": "C:\\Projects\\Prx.Vision.Backend\\tmp\\admin-takeover-20261225\\mailer-successor-cohort-consolidated-independent-qualification.json",
+    "sha256": "bc8dd3f69b48ba158d455f588d2fc156591bbcdaed18f8c06bbfff96a8ad63f8"
+  },
+  "independentEnrollmentReviewSha256": "60ee8006fed8c31d7cbe7a9ebff7d5bf12846caf7eff38a9bd01def6f393fb99"
+}

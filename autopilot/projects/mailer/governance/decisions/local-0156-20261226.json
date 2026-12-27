@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "authorizedBy": "repository-owner",
+  "owner": "Saransh Dwivedi",
+  "authorization": "Approve local reconciliation and schema test correction",
+  "ownerDecisionAt": "2026-12-26T18:35:05+05:30",
+  "decisionReference": "Sentinel_1966faa720a88191b18927f4273242de",
+  "replyToCard": "2d248f6261fc81919ff5ae68bd1afd3e",
+  "relaySource": "Authentic exact owner selection relayed by the existing delivery coordinator through this user task in the qualified source-thread context 6b1f61cb-8aa0-83ee-9e5e-9579a52c7062; not a direct locally retrieved card, signature or independent signed-record verification.",
+  "storyIds": [
+    "MLR-0156"
+  ],
+  "plannedFiles": {
+    "MLR-0156": [
+      "services/mailer/src/Mailer.Application/Usage/UsageReconciler.cs",
+      "services/mailer/tests/Mailer.Tests/UsageReconciliationTests.cs",
+      "services/mailer/tests/Mailer.Tests/ArchitectureSchemaTests.cs"
+    ]
+  },
+  "implementationOwner": "Existing Gemini Mailer sidecar only; parent is planning operator, not implementation claimant.",
+  "localBoundary": "Caller-specified synthetic units/window/coverage/threshold, typed discrepancy result only; additive literal-name schema test correction. No Application-to-Persistence reference, new ports/project/dependency/migration/provider/live alert/invoice/quota path.",
+  "completionBoundary": "Preserve original full AC and history. Commit checked scoped local code. If actual approved provider fixture/unit basis/coverage and actual required alert qualification remain unmet, record Blocked with exact source/check evidence; do not submit or accept false whole-story Done from local synthetic fixtures.",
+  "policyChange": "121 to 122 only by appending MLR-0156; no other existing ID/control removal or change.",
+  "supersedesOnly": "MLR-0156 local execution hold for the exact three paths and local scope; generic shared gates remain Pending.",
+  "unchangedExclusions": [
+    "MLR-0108 app-side dry run and app source authority",
+    "MLR-0008 privacy/retention and MLR-0009 live/canary gates",
+    "MLR-0248 fixture scope",
+    "MLR-0158 six extra files or any claim/scope/history change",
+    "No billing/quota/refund/invoice mutation, real provider fixture claim, actual sends, secrets/customer data or production",
+    "No new model/job/worker/worktree/container/server/volume or Hermes enablement"
+  ],
+  "noHumanGateWaiver": true,
+  "literalTypePack": {
+    "path": "C:\\Projects\\Prx.Vision.Backend\\tmp\\admin-takeover-20261225\\mlr0155-frozen-schema-additive-amendment-decision-pack.md",
+    "sha256": "9df3da7004a278c3be7ad7d67ec8b4b1b637331a44ea97d1aeccad605b416111",
+    "domainNames": [
+      "Mailer.Domain.Suppression.SuppressionReason",
+      "Mailer.Domain.Suppression.SuppressionRecord",
+      "Mailer.Domain.Suppression.SuppressionScopeKind",
+      "Mailer.Domain.Dispatch.DeadLetterReasonCode",
+      "Mailer.Domain.Dispatch.DeadLetterRecord",
+      "Mailer.Domain.Consent.ConsentRecord",
+      "Mailer.Domain.Consent.ConsentSourceKind",
+      "Mailer.Domain.Consent.ConsentStatus",
+      "Mailer.Domain.Consent.PreferenceVersion",
+      "Mailer.Domain.Usage.UsageCategory",
+      "Mailer.Domain.Usage.UsageFact",
+      "Mailer.Domain.Usage.UsageSummary"
+    ],
+    "contractsNames": [
+      "Mailer.Contracts.BatchContractInvariants",
+      "Mailer.Contracts.BatchItemErrorDto",
+      "Mailer.Contracts.BatchItemOutcomeDto",
+      "Mailer.Contracts.BatchItemStatus",
+      "Mailer.Contracts.BatchLimits",
+      "Mailer.Contracts.BatchMessageIntakeDto",
+      "Mailer.Contracts.BatchMessageItemDto",
+      "Mailer.Contracts.BatchMessageResultDto"
+    ],
+    "unchangedFrozenHashes": {
+      "DomainSnapshot": "cc09d2eda58ea87a2e5a6450f9ef8176875da3cd2c7b9aeeb5f60380373f073d",
+      "ContractsSnapshot": "7fd2aaa55bce8704f4032438a622e9870dd97550926f1ebe1cc5cb70efa2ff03",
+      "PortsSnapshot": "41198fdd783a1beea4c4a0d3e17ebd7c906645a988b053f742576f07263cb8f3"
+    }
+  },
+  "priorQualification": {
+    "path": "C:\\Projects\\Prx.Vision.Backend\\tmp\\admin-takeover-20261225\\mailer-next-0156-0108-exact-local-cohort-qualification.json",
+    "sha256": "2b05fe1856b3b34afb2c2bd8427915114efac0aac054fb06dadbd7e79b219bef"
+  },
+  "independentEnrollmentReviewSha256": "f26726e3507bc0cd354136f627458f2aa400e02ae038c12575eec26e98f1e1b2"
+}

@@ -1,0 +1,202 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Offline CloudFormation draft for the Mailer worker IAM role, dispatch queue permissions, private PostgreSQL secret reference and private database security group. No apply or account call is performed by this artifact.",
+  "Parameters": {
+    "EnvironmentName": {
+      "Type": "String",
+      "AllowedValues": ["sandbox", "staging", "prod"],
+      "Description": "Deployment environment name used in resource names."
+    },
+    "DispatchQueueArn": {
+      "Type": "String",
+      "AllowedPattern": "^arn:aws:sqs:[a-z0-9-]+:[0-9]{12}:[a-zA-Z0-9_+=/@.-]+$",
+      "Description": "ARN of the at-least-once id-only dispatch queue consumed and published by the worker."
+    },
+    "SesIdentityName": {
+      "Type": "String",
+      "MinLength": 1,
+      "Description": "SESv2 verified sender identity (address or domain) permitted for transactional sends."
+    },
+    "SesConfigurationSetName": {
+      "Type": "String",
+      "MinLength": 1,
+      "Description": "SESv2 configuration set name pinned to the route. The runtime Mailer:Ses:ConfigurationSetName validation applies."
+    },
+    "DbConnectionSecretArn": {
+      "Type": "String",
+      "AllowedPattern": "^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[a-zA-Z0-9/_+=.@-]+$",
+      "Description": "Secrets Manager ARN holding the private PostgreSQL connection string. The secret value is referenced, never embedded."
+    },
+    "KmsKeyArn": {
+      "Type": "String",
+      "AllowedPattern": "^arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[a-zA-Z0-9-]+$",
+      "Description": "Customer-managed KMS key ARN used for SQS data keys and the database secret. The key policy must authorize the worker role at deployment."
+    },
+    "VpcId": {
+      "Type": "AWS::EC2::VPC::Id",
+      "Description": "Private VPC ID for the Mailer worker and database security groups."
+    }
+  },
+  "Resources": {
+    "MailerWorkerRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": {
+          "Fn::Sub": "mailer-${EnvironmentName}-worker-role"
+        },
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "AllowEcsTasksAssumeRole",
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ecs-tasks.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "MailerWorkerPolicy": {
+      "Type": "AWS::IAM::Policy",
+      "Properties": {
+        "PolicyName": {
+          "Fn::Sub": "mailer-${EnvironmentName}-worker-policy"
+        },
+        "Roles": [
+          {
+            "Ref": "MailerWorkerRole"
+          }
+        ],
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "AllowScopedSesSend",
+              "Effect": "Allow",
+              "Action": [
+                "ses:SendEmail"
+              ],
+              "Resource": [
+                {
+                  "Fn::Sub": "arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/${SesIdentityName}"
+                },
+                {
+                  "Fn::Sub": "arn:aws:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${SesConfigurationSetName}"
+                }
+              ]
+            },
+            {
+              "Sid": "AllowDispatchQueue",
+              "Effect": "Allow",
+              "Action": [
+                "sqs:SendMessage",
+                "sqs:ReceiveMessage",
+                "sqs:DeleteMessage",
+                "sqs:GetQueueAttributes",
+                "sqs:ChangeMessageVisibility"
+              ],
+              "Resource": {
+                "Ref": "DispatchQueueArn"
+              }
+            },
+            {
+              "Sid": "AllowPrivateDbSecretRead",
+              "Effect": "Allow",
+              "Action": [
+                "secretsmanager:GetSecretValue"
+              ],
+              "Resource": {
+                "Ref": "DbConnectionSecretArn"
+              }
+            },
+            {
+              "Sid": "AllowKmsDataKeyUse",
+              "Effect": "Allow",
+              "Action": [
+                "kms:Decrypt",
+                "kms:GenerateDataKey"
+              ],
+              "Resource": {
+                "Ref": "KmsKeyArn"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "MailerWorkerSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "Mailer worker egress-only security group.",
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "SecurityGroupEgress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "0.0.0.0/0",
+            "Description": "HTTPS to AWS SES/SQS/Secrets Manager APIs"
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 5432,
+            "ToPort": 5432,
+            "DestinationSecurityGroupId": {
+              "Ref": "MailerPrivateDbSecurityGroup"
+            },
+            "Description": "PostgreSQL to the private database security group"
+          }
+        ]
+      }
+    },
+    "MailerPrivateDbSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "Private PostgreSQL security group allowing 5432 only from the Mailer worker security group.",
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "SecurityGroupIngress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 5432,
+            "ToPort": 5432,
+            "SourceSecurityGroupId": {
+              "Ref": "MailerWorkerSecurityGroup"
+            },
+            "Description": "PostgreSQL access restricted to the Mailer worker security group only"
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "MailerWorkerRoleArn": {
+      "Value": {
+        "Fn::GetAtt": ["MailerWorkerRole", "Arn"]
+      }
+    },
+    "MailerWorkerSecurityGroupId": {
+      "Value": {
+        "Ref": "MailerWorkerSecurityGroup"
+      }
+    },
+    "MailerPrivateDbSecurityGroupId": {
+      "Value": {
+        "Ref": "MailerPrivateDbSecurityGroup"
+      }
+    }
+  }
+}

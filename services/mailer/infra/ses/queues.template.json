@@ -1,0 +1,206 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Offline CloudFormation draft for the Mailer SES feedback pipeline: SNS event topic, SQS feedback queue, its DLQ, least-privilege source policies and encrypted queues. No apply or account call is performed by this artifact.",
+  "Parameters": {
+    "EnvironmentName": {
+      "Type": "String",
+      "AllowedValues": ["sandbox", "staging", "prod"],
+      "Description": "Deployment environment name used in resource names."
+    },
+    "SesConfigurationSetName": {
+      "Type": "String",
+      "MinLength": 1,
+      "Description": "SESv2 configuration set name permitted to publish feedback events. The runtime Mailer:Ses:ConfigurationSetName validation applies."
+    },
+    "KmsKeyArn": {
+      "Type": "String",
+      "AllowedPattern": "^arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[a-zA-Z0-9-]+$",
+      "Description": "Customer-managed KMS key ARN for SNS and SQS encryption at rest. The key policy must authorize the consumer/producer identities at deployment."
+    }
+  },
+  "Resources": {
+    "SesFeedbackTopic": {
+      "Type": "AWS::SNS::Topic",
+      "Properties": {
+        "TopicName": {
+          "Fn::Sub": "mailer-${EnvironmentName}-ses-feedback"
+        },
+        "KmsMasterKeyId": {
+          "Ref": "KmsKeyArn"
+        },
+        "Tags": [
+          {
+            "Key": "Purpose",
+            "Value": "mailer-feedback"
+          },
+          {
+            "Key": "Environment",
+            "Value": {
+              "Ref": "EnvironmentName"
+            }
+          }
+        ]
+      }
+    },
+    "SesFeedbackDlq": {
+      "Type": "AWS::SQS::Queue",
+      "Properties": {
+        "QueueName": {
+          "Fn::Sub": "mailer-${EnvironmentName}-ses-feedback-dlq"
+        },
+        "KmsMasterKeyId": {
+          "Ref": "KmsKeyArn"
+        },
+        "MessageRetentionPeriod": 1209600
+      }
+    },
+    "SesFeedbackQueue": {
+      "Type": "AWS::SQS::Queue",
+      "Properties": {
+        "QueueName": {
+          "Fn::Sub": "mailer-${EnvironmentName}-ses-feedback-q"
+        },
+        "KmsMasterKeyId": {
+          "Ref": "KmsKeyArn"
+        },
+        "VisibilityTimeout": 120,
+        "MessageRetentionPeriod": 345600,
+        "RedrivePolicy": {
+          "deadLetterTargetArn": {
+            "Fn::GetAtt": ["SesFeedbackDlq", "Arn"]
+          },
+          "maxReceiveCount": 5
+        }
+      }
+    },
+    "SesFeedbackTopicSubscription": {
+      "Type": "AWS::SNS::Subscription",
+      "Properties": {
+        "TopicArn": {
+          "Ref": "SesFeedbackTopic"
+        },
+        "Protocol": "sqs",
+        "Endpoint": {
+          "Fn::GetAtt": ["SesFeedbackQueue", "Arn"]
+        },
+        "RawMessageDelivery": true
+      }
+    },
+    "SesFeedbackTopicPolicy": {
+      "Type": "AWS::SNS::TopicPolicy",
+      "Properties": {
+        "Topics": [
+          {
+            "Ref": "SesFeedbackTopic"
+          }
+        ],
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "AllowSesConfigurationSetPublish",
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ses.amazonaws.com"
+              },
+              "Action": "sns:Publish",
+              "Resource": {
+                "Ref": "SesFeedbackTopic"
+              },
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                },
+                "ArnEquals": {
+                  "aws:SourceArn": {
+                    "Fn::Sub": "arn:aws:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${SesConfigurationSetName}"
+                  }
+                }
+              }
+            },
+            {
+              "Sid": "DenyInsecureTransport",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "sns:*",
+              "Resource": {
+                "Ref": "SesFeedbackTopic"
+              },
+              "Condition": {
+                "Bool": {
+                  "aws:SecureTransport": "false"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "SesFeedbackQueuePolicy": {
+      "Type": "AWS::SQS::QueuePolicy",
+      "Properties": {
+        "Queues": [
+          {
+            "Ref": "SesFeedbackQueue"
+          }
+        ],
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "AllowSnsTopicSendMessage",
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "sns.amazonaws.com"
+              },
+              "Action": "sqs:SendMessage",
+              "Resource": {
+                "Fn::GetAtt": ["SesFeedbackQueue", "Arn"]
+              },
+              "Condition": {
+                "ArnEquals": {
+                  "aws:SourceArn": {
+                    "Ref": "SesFeedbackTopic"
+                  }
+                }
+              }
+            },
+            {
+              "Sid": "DenyInsecureTransport",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "sqs:*",
+              "Resource": {
+                "Fn::GetAtt": ["SesFeedbackQueue", "Arn"]
+              },
+              "Condition": {
+                "Bool": {
+                  "aws:SecureTransport": "false"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "FeedbackTopicArn": {
+      "Value": {
+        "Ref": "SesFeedbackTopic"
+      }
+    },
+    "FeedbackQueueArn": {
+      "Value": {
+        "Fn::GetAtt": ["SesFeedbackQueue", "Arn"]
+      }
+    },
+    "FeedbackDlqArn": {
+      "Value": {
+        "Fn::GetAtt": ["SesFeedbackDlq", "Arn"]
+      }
+    }
+  }
+}

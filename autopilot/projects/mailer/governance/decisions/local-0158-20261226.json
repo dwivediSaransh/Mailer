@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "storyIds": [
+    "MLR-0158"
+  ],
+  "authorizedBy": "Saransh Dwivedi / repository owner",
+  "authorization": "Approve exact local batch endpoint and tests",
+  "ownerDecisionAt": "2026-12-26T15:56:57+05:30",
+  "decisionReference": "Sentinel_1e196e1aa1788191adb1358abcc81ef7",
+  "replyToCard": "Sentinel_8c5f98a3887881919506bcb53e265032",
+  "evidenceSource": "Exact owner selection relayed by the existing delivery coordinator in thread6b1f61cb-8aa0-83ee-9e5e-9579a52c7062; not represented as a locally read signed card",
+  "plannedFiles": {
+    "MLR-0158": [
+      "services/mailer/src/Mailer.Application/Intake/BatchIntakeService.cs",
+      "services/mailer/src/Mailer.Api/Endpoints/BatchEndpoints.cs",
+      "services/mailer/tests/Mailer.Tests/BatchIntakeTests.cs",
+      "services/mailer/src/Mailer.Api/Program.cs"
+    ]
+  },
+  "implementationOwner": "existing Gemini Mailer sidecar only",
+  "isolatedFixtureAuthority": "Synthetic tests on the existing PostgreSQL test server using its isolated disposable test database; create/drop and synthetic data only inside that owned test database. No other database, server, container or volume.",
+  "acceptance": "Actual per-item atomicity and no duplicate quota on retry; if existing persistence/port correction is required outside these4paths, report exact smallest separate scope, do not expand silently.",
+  "unchangedExclusions": [
+    "other story IDs and shared INTERNAL_HARDENING_SCOPE gate",
+    "MLR0008 retention/privacy",
+    "MLR0009 canary/live safety",
+    "MLR0248 fixture change",
+    "provider calls",
+    "real sends",
+    "production changes",
+    "new dependency/framework",
+    "persistence or migration path expansion"
+  ],
+  "noHumanGateWaiver": true,
+  "independentEnrollmentReviewSha256": "c74595a139cd59650370a6c2f6021b07d3e44aa7f15a697451e7b1f196f12fdc"
+}

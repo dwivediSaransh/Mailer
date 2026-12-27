@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "operation": "blocked-claim-handoff",
+  "authorizedBy": "repository-owner",
+  "authorization": "Saransh Dwivedi explicitly approved exact MLR-0091 blocked-claim handoff, local checkpoint and one-file plan commit, fresh native scoped retest/commit/submission; selection Sentinel_342c30d3d3808191bc4bb359b223b543. No other claim or remote actions.",
+  "planPath": "autopilot/projects/mailer/automation/MLR-0091-BLOCKED-HANDOFF-20261222.json",
+  "stories": [
+    {
+      "story": "MLR-0091",
+      "fromStatus": "Blocked",
+      "owner": "hermes:35d1315f4df3:34918e5b05ff4625bcac9671c049bbfe",
+      "claimId": "62380fd7674843cd9c8599a6e1b7f2c5",
+      "rowSha256": "ca87cd1204b472f9099c91e1e32d9f6a455e63dc1fda8ab1d8d39eb0613e6ae4"
+    }
+  ]
+}

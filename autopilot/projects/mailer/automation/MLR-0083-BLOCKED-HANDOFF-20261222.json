@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "operation": "blocked-claim-handoff",
+  "authorizedBy": "repository-owner",
+  "authorization": "Saransh Dwivedi explicitly approved exact MLR-0083 blocked-claim handoff, preservation of all three original tracked dirty files and tested candidate, plan-only local commit, replacement of only verified scoped paths with committed baseline bytes, fresh native scoped retest/commit/submission and independent review; selection Sentinel_c2278c4af4f08191aeac605a7d110f6f. No other claim or remote actions.",
+  "planPath": "autopilot/projects/mailer/automation/MLR-0083-BLOCKED-HANDOFF-20261222.json",
+  "stories": [
+    {
+      "story": "MLR-0083",
+      "fromStatus": "Blocked",
+      "owner": "hermes:35d1315f4df3:2d635726ef6646fdb779f75a578ad0b2",
+      "claimId": "4375900da67a4978a0cd01c09778e282",
+      "rowSha256": "44ee61a755b967c9320f1390282ef91f4c8827c657a4afc497b4ee280b5ce314",
+      "checkpointManifest": "autopilot/.state/mailer/recovery-checkpoints/mlr-0083-20261222T1555/checkpoint.json"
+    }
+  ]
+}

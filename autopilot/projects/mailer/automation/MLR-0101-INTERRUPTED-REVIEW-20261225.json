@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "story": "MLR-0101",
+  "claimId": "f976608d7dfb463eb9e87a9a43d79fbd",
+  "implementationOwner": "hermes:35d1315f4df3:5de22bc158f54d12b3a12c958b36bc27",
+  "approval": "The repository owner approved one continuation of this interrupted independent review for commit 704411b. Keep the original claim, reviewer and review history. Run the actual focused verification and record the verdict through the native workflow.",
+  "reviewer": "hermes:35d1315f4df3:3ca8a230f11e47ef926048fc3dabdc65",
+  "revision": "704411b2990067edcd598263816d0af488967e7a",
+  "priorReceiptSha256": "8ab93bb5c5b494737ae41a3c3cc11526405b57c2ae5d8fd4bcca3ba8a66155a0",
+  "storyRowSha256": "eeeae8eb7ece1e21296ae84d9339a96c3a02b65575f4cc5f8c34341466f4bf7c",
+  "execution": {
+    "id": "3ca8a230f11e47ef926048fc3dabdc65",
+    "job_id": "35d1315f4df3",
+    "source": "builtin",
+    "status": "unknown",
+    "finished_at": "2026-12-25T16:33:08.693240+05:30",
+    "error": "Scheduler restarted after this execution's owner exited before a durable terminal state; whether side effects ran is unknown."
+  },
+  "approvedAt": "2026-12-25T12:34:45.644942+00:00"
+}

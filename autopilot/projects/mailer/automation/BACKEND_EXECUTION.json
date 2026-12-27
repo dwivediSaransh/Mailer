@@ -118,14 +118,20 @@
     "MLR-0133",
     "MLR-0134",
     "MLR-0135",
-    "MLR-0136"
+    "MLR-0136",
+    "MLR-0157",
+    "MLR-0148",
+    "MLR-0158",
+    "MLR-0155",
+    "MLR-0107",
+    "MLR-0156"
   ],
   "allowed_roots": [
     "services/mailer/",
     "autopilot/projects/mailer/backend/"
   ],
   "allowed_files": [],
-  "authorization": "Owner approval: Saransh Dwivedi local-only Mailer autopilot authorization, 2026-12-19; branch: feature/mailer-core; baseline: 2af5199b804b492a51582c30f41bedbd14fdc6b8; local fake/mock-only; no external authorization.",
+  "authorization": "Owner approval: Saransh Dwivedi local-only Mailer autopilot authorization, 2026-12-19; branch: feature/mailer-core; baseline: 2af5199b804b492a51582c30f41bedbd14fdc6b8; local fake/mock-only; no external authorization. Additional exact local-only MLR0157/0148 scope: 26 December 2026 13:20 owner directive Sentinel_13c45dfae56c819196bf9783ab5bc621; independently qualified contextual authority, not a card selection. Evidence autopilot/projects/mailer/governance/decisions/local-0148-0157-20261226.json @ ead555337296939ba87f4186373bafebefb5df5c. All other gates and original116 scope unchanged. Exact owner-selected local MLR0158 four-path batch endpoint/tests scope, including existing isolated PostgreSQL fixture only, 2026-12-26T15:56:57+05:30 Sentinel_1e196e1aa1788191adb1358abcc81ef7; evidence autopilot/projects/mailer/governance/decisions/local-0158-20261226.json @ 3e5e26ee49294f269ca034ed01684a40871079a0. No other gate/ID/live/persistence-scope waiver. Owner exact two-local-story approval 2026-12-26T17:26:18+05:30 Sentinel_42d4916d280c81918cb812c3a7b0a66f; only MLR0155 four usage files/existing isolated fixture and MLR0107 one source-map artifact. Evidence autopilot/projects/mailer/governance/decisions/local-0107-0155-20261226.json @ 0cbe48bde3815c00064d8c126d3795663c2718cd. All other ID/gate/live/source-scope holds unchanged. Exact local MLR0156 three-path approval 2026-12-26T18:35:05+05:30 Sentinel_1966faa720a88191b18927f4273242de; synthetic comparison and unchanged-baseline additive test only. Real provider bill/unit/coverage acceptance remains unmet. Evidence autopilot/projects/mailer/governance/decisions/local-0156-20261226.json @ 8d2d441a0105caa211663781b7620d32fc1c14cb.",
   "noHumanGateWaiver": true,
   "allow_same_job_continuation": true,
   "allow_same_job_candidate_rework": false,
