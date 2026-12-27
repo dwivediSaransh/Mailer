@@ -255,18 +255,193 @@ public sealed class RetentionPolicyTests
             CreateCandidate(renderedAt: pastCutoff, artifactKind: RetentionArtifactKind.AuditFact),
             policy,
             clock);
+        RetentionDecision eventFact = RetentionPolicy.Evaluate(
+            CreateCandidate(renderedAt: pastCutoff, artifactKind: RetentionArtifactKind.EventFact),
+            policy,
+            clock);
+        RetentionDecision dedupeFact = RetentionPolicy.Evaluate(
+            CreateCandidate(renderedAt: pastCutoff, artifactKind: RetentionArtifactKind.DedupeFact),
+            policy,
+            clock);
 
         Assert.False(suppression.IsEligible);
         Assert.False(suppression.ExpireRenderedContent);
         Assert.Equal(RetentionBlockReason.PreservedSuppressionFact, suppression.Reason);
         Assert.True(suppression.PreserveMinimalSuppressionFacts);
+        Assert.True(suppression.PreserveEventFacts);
+        Assert.True(suppression.PreserveDedupeFacts);
         Assert.True(suppression.PreserveAuditFacts);
 
         Assert.False(audit.IsEligible);
         Assert.False(audit.ExpireRenderedContent);
         Assert.Equal(RetentionBlockReason.PreservedAuditFact, audit.Reason);
         Assert.True(audit.PreserveMinimalSuppressionFacts);
+        Assert.True(audit.PreserveEventFacts);
+        Assert.True(audit.PreserveDedupeFacts);
         Assert.True(audit.PreserveAuditFacts);
+
+        Assert.False(eventFact.IsEligible);
+        Assert.False(eventFact.ExpireRenderedContent);
+        Assert.Equal(RetentionBlockReason.PreservedEventFact, eventFact.Reason);
+        Assert.True(eventFact.PreserveEventFacts);
+
+        Assert.False(dedupeFact.IsEligible);
+        Assert.False(dedupeFact.ExpireRenderedContent);
+        Assert.Equal(RetentionBlockReason.PreservedDedupeFact, dedupeFact.Reason);
+        Assert.True(dedupeFact.PreserveDedupeFacts);
+    }
+
+    [Fact]
+    public void Multi_Recipient_Uses_Last_Settled_Terminal_Timestamp_Under_Seven_Day_Fixture_Policy()
+    {
+        var clock = new FixedTimeProvider(Now);
+        var policy = new RetentionPolicyInput(ExplicitTtl);
+        var renderedAt = Now.AddDays(-10);
+        var firstSettled = Now.AddDays(-9);
+        var lastSettledBeforeCutoff = Now.Subtract(ExplicitTtl).AddMinutes(1);
+        var lastSettledAtCutoff = Now.Subtract(ExplicitTtl);
+
+        var retainedCandidate = new RetentionContentCandidate(
+            MessageId: Guid.NewGuid(),
+            Scope: TestScope(),
+            ArtifactKind: RetentionArtifactKind.RenderedContent,
+            DispatchState: OutboxState.Sent,
+            RenderedAt: renderedAt,
+            TerminalAt: null,
+            IsHeld: false,
+            Recipients: new[]
+            {
+                new RetentionRecipientSettlement(Guid.NewGuid(), OutboxState.Sent, firstSettled),
+                new RetentionRecipientSettlement(Guid.NewGuid(), OutboxState.Failed, lastSettledBeforeCutoff)
+            });
+
+        var eligibleCandidate = retainedCandidate with
+        {
+            Recipients = new[]
+            {
+                new RetentionRecipientSettlement(Guid.NewGuid(), OutboxState.Sent, firstSettled),
+                new RetentionRecipientSettlement(Guid.NewGuid(), OutboxState.Failed, lastSettledAtCutoff)
+            }
+        };
+
+        RetentionDecision retained = RetentionPolicy.Evaluate(retainedCandidate, policy, clock);
+        RetentionDecision eligible = RetentionPolicy.Evaluate(eligibleCandidate, policy, clock);
+
+        Assert.False(retained.IsEligible);
+        Assert.Equal(RetentionEligibilityOutcome.Retained, retained.Outcome);
+        Assert.Equal(RetentionBlockReason.NotYetExpired, retained.Reason);
+        Assert.Equal(lastSettledBeforeCutoff, retained.AnchorTimestamp);
+
+        Assert.True(eligible.IsEligible);
+        Assert.True(eligible.ExpireRenderedContent);
+        Assert.Equal(RetentionEligibilityOutcome.EligibleForExpiry, eligible.Outcome);
+        Assert.Equal(lastSettledAtCutoff, eligible.AnchorTimestamp);
+        Assert.True(eligible.PreserveMinimalSuppressionFacts);
+        Assert.True(eligible.PreserveEventFacts);
+        Assert.True(eligible.PreserveDedupeFacts);
+        Assert.True(eligible.PreserveAuditFacts);
+    }
+
+    [Fact]
+    public void Active_Lease_Or_Retryable_Or_Unsettled_Recipient_Fails_Closed()
+    {
+        var clock = new FixedTimeProvider(Now);
+        var policy = new RetentionPolicyInput(ExplicitTtl);
+        var renderedAt = Now.AddDays(-10);
+        var settledAt = Now.AddDays(-8);
+
+        var activeCandidateLease = new RetentionContentCandidate(
+            MessageId: Guid.NewGuid(),
+            Scope: TestScope(),
+            ArtifactKind: RetentionArtifactKind.RenderedContent,
+            DispatchState: OutboxState.Sent,
+            RenderedAt: renderedAt,
+            TerminalAt: settledAt,
+            IsHeld: false,
+            HasActiveLease: true);
+
+        var activeRecipientLease = new RetentionContentCandidate(
+            MessageId: Guid.NewGuid(),
+            Scope: TestScope(),
+            ArtifactKind: RetentionArtifactKind.RenderedContent,
+            DispatchState: OutboxState.Sent,
+            RenderedAt: renderedAt,
+            TerminalAt: null,
+            IsHeld: false,
+            Recipients: new[]
+            {
+                new RetentionRecipientSettlement(Guid.NewGuid(), OutboxState.Sent, settledAt),
+                new RetentionRecipientSettlement(Guid.NewGuid(), OutboxState.Sent, settledAt, HasActiveLease: true)
+            });
+
+        var retryableRecipient = activeRecipientLease with
+        {
+            Recipients = new[]
+            {
+                new RetentionRecipientSettlement(Guid.NewGuid(), OutboxState.Sent, settledAt),
+                new RetentionRecipientSettlement(Guid.NewGuid(), OutboxState.Failed, settledAt, IsRetryable: true)
+            }
+        };
+
+        var unsettledRecipient = activeRecipientLease with
+        {
+            Recipients = new[]
+            {
+                new RetentionRecipientSettlement(Guid.NewGuid(), OutboxState.Sent, settledAt),
+                new RetentionRecipientSettlement(Guid.NewGuid(), OutboxState.Unknown, settledAt)
+            }
+        };
+
+        var emptyRecipients = activeRecipientLease with { Recipients = Array.Empty<RetentionRecipientSettlement>() };
+
+        Assert.Equal(RetentionBlockReason.ActiveLease, RetentionPolicy.Evaluate(activeCandidateLease, policy, clock).Reason);
+        Assert.Equal(RetentionBlockReason.ActiveLease, RetentionPolicy.Evaluate(activeRecipientLease, policy, clock).Reason);
+        Assert.Equal(RetentionBlockReason.InFlightOrUnsettled, RetentionPolicy.Evaluate(retryableRecipient, policy, clock).Reason);
+        Assert.Equal(RetentionBlockReason.InFlightOrUnsettled, RetentionPolicy.Evaluate(unsettledRecipient, policy, clock).Reason);
+        Assert.Equal(RetentionBlockReason.InFlightOrUnsettled, RetentionPolicy.Evaluate(emptyRecipients, policy, clock).Reason);
+    }
+
+    [Fact]
+    public void Non_Utc_Or_Missing_Recipient_Terminal_Timestamps_Fail_Closed()
+    {
+        var nonUtcOffset = TimeSpan.FromHours(5.5);
+        var utcClock = new FixedTimeProvider(Now);
+        var nonUtcClock = new FixedTimeProvider(new DateTimeOffset(2026, 12, 27, 17, 30, 0, nonUtcOffset));
+        var policy = new RetentionPolicyInput(ExplicitTtl);
+        var pastCutoff = Now.AddDays(-9);
+
+        RetentionDecision nonUtcClockDecision = RetentionPolicy.Evaluate(
+            CreateCandidate(renderedAt: pastCutoff),
+            policy,
+            nonUtcClock);
+        RetentionDecision nonUtcRenderedDecision = RetentionPolicy.Evaluate(
+            CreateCandidate(renderedAt: new DateTimeOffset(2026, 12, 18, 12, 0, 0, nonUtcOffset)),
+            policy,
+            utcClock);
+        RetentionDecision missingRecipientTerminalDecision = RetentionPolicy.Evaluate(
+            new RetentionContentCandidate(
+                MessageId: Guid.NewGuid(),
+                Scope: TestScope(),
+                ArtifactKind: RetentionArtifactKind.RenderedContent,
+                DispatchState: OutboxState.Sent,
+                RenderedAt: pastCutoff,
+                TerminalAt: null,
+                IsHeld: false,
+                Recipients: new[]
+                {
+                    new RetentionRecipientSettlement(Guid.NewGuid(), OutboxState.Sent, TerminalAt: null)
+                }),
+            policy,
+            utcClock);
+
+        Assert.All(
+            new[] { nonUtcClockDecision, nonUtcRenderedDecision, missingRecipientTerminalDecision },
+            decision =>
+            {
+                Assert.False(decision.IsEligible);
+                Assert.Equal(RetentionEligibilityOutcome.Blocked, decision.Outcome);
+                Assert.Equal(RetentionBlockReason.InsufficientTimestampEvidence, decision.Reason);
+            });
     }
 
     [Fact]
