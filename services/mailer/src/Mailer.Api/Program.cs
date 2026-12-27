@@ -84,6 +84,11 @@ if (builder.Configuration.GetValue<bool>("Mailer:Endpoints:UnsubscribeEnabled"))
     app.MapUnsubscribeEndpoints();
 }
 
+if (builder.Configuration.GetValue<bool>("Mailer:Endpoints:SuppressionsEnabled"))
+{
+    app.MapSuppressionEndpoints();
+}
+
 app.Logger.LogInformation(
     "Mailer API host started; GET /health is available. Local transport: SMTP {SmtpHost}, " +
     "{RecipientCount} synthetic recipient(s), sender {SenderAddress}.",

@@ -13,11 +13,16 @@ using Mailer.Application.Suppression;
 using Mailer.Domain.Security;
 using Mailer.Domain.Suppression;
 using Mailer.Domain.Tenancy;
+using Mailer.Persistence.PostgreSql;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Npgsql;
 using Xunit;
 
 namespace Mailer.Tests;
@@ -31,20 +36,22 @@ public sealed class SuppressionQueryTests
 {
     private const string PrimaryApiKey = "test_key_suppression_primary_01J8Z3K4Q5R6S7T8";
     private const string ForeignApiKey = "test_key_suppression_foreign_01J8Z3K4Q5R6S7T9";
+    internal const string MarketingApiKey = "test_key_suppression_marketing_01J8Z3K4Q5R6S7U0";
+    internal const string ReportsApiKey = "test_key_suppression_reports_01J8Z3K4Q5R6S7U1";
 
-    private static readonly DateTimeOffset BaseTime = new(2026, 12, 27, 9, 0, 0, TimeSpan.Zero);
+    internal static readonly DateTimeOffset BaseTime = new(2026, 12, 27, 9, 0, 0, TimeSpan.Zero);
 
-    private static readonly TenantId AcmeTenant = TenantId.Create("acme");
-    private static readonly TenantId GlobexTenant = TenantId.Create("globex");
-    private static readonly AppId BillingApp = AppId.Create("billing");
-    private static readonly AppId ReportsApp = AppId.Create("reports");
-    private static readonly StreamId TransactionalStream = StreamId.Create("transactional");
-    private static readonly StreamId MarketingStream = StreamId.Create("marketing");
+    internal static readonly TenantId AcmeTenant = TenantId.Create("acme");
+    internal static readonly TenantId GlobexTenant = TenantId.Create("globex");
+    internal static readonly AppId BillingApp = AppId.Create("billing");
+    internal static readonly AppId ReportsApp = AppId.Create("reports");
+    internal static readonly StreamId TransactionalStream = StreamId.Create("transactional");
+    internal static readonly StreamId MarketingStream = StreamId.Create("marketing");
 
-    private static readonly Scope AcmeBillingTransactional = Scope.Create(AcmeTenant, BillingApp, TransactionalStream);
-    private static readonly Scope AcmeBillingMarketing = Scope.Create(AcmeTenant, BillingApp, MarketingStream);
-    private static readonly Scope AcmeReportsTransactional = Scope.Create(AcmeTenant, ReportsApp, TransactionalStream);
-    private static readonly Scope GlobexBillingTransactional = Scope.Create(GlobexTenant, BillingApp, TransactionalStream);
+    internal static readonly Scope AcmeBillingTransactional = Scope.Create(AcmeTenant, BillingApp, TransactionalStream);
+    internal static readonly Scope AcmeBillingMarketing = Scope.Create(AcmeTenant, BillingApp, MarketingStream);
+    internal static readonly Scope AcmeReportsTransactional = Scope.Create(AcmeTenant, ReportsApp, TransactionalStream);
+    internal static readonly Scope GlobexBillingTransactional = Scope.Create(GlobexTenant, BillingApp, TransactionalStream);
 
     [Fact]
     public void Search_Enforces_Scope_Boundaries_And_Applies_Filters()
@@ -370,7 +377,7 @@ public sealed class SuppressionQueryTests
             Task.FromResult(_records.FirstOrDefault(r => r.Id == id && r.AppliesTo(scope)));
     }
 
-    private sealed class FixedCredentialLookup : IApiCredentialLookup
+    internal sealed class FixedCredentialLookup : IApiCredentialLookup
     {
         private readonly Dictionary<string, ApiCredential> _credentials;
 
@@ -437,5 +444,397 @@ public sealed class SuppressionQueryTests
         public HttpClient CreateClient() => new() { BaseAddress = new Uri(_baseUrl) };
 
         public async ValueTask DisposeAsync() => await _app.DisposeAsync();
+    }
+}
+
+/// <summary>
+/// PostgreSQL-backed integration tests for <see cref="SuppressionStore"/> bounded reads and
+/// opt-in <see cref="Program"/> hosting of <see cref="SuppressionEndpoints"/> with a
+/// test-composed <see cref="ISuppressionQueryReader"/> adapter.
+/// </summary>
+public sealed class PostgresSuppressionQueryTests : IClassFixture<IntakeMigrationFixture>, IAsyncLifetime
+{
+    private const string PrimaryApiKey = "test_key_pg_suppression_primary_01J8Z3K4Q5R6S7T8";
+    private const string MarketingApiKey = SuppressionQueryTests.MarketingApiKey;
+    private const string ReportsApiKey = SuppressionQueryTests.ReportsApiKey;
+    private const string ForeignApiKey = "test_key_pg_suppression_foreign_01J8Z3K4Q5R6S7T9";
+
+    private readonly IntakeMigrationFixture _fixture;
+
+    public PostgresSuppressionQueryTests(IntakeMigrationFixture fixture) => _fixture = fixture;
+
+    public async Task InitializeAsync()
+    {
+        await _fixture.ResetAsync();
+        if (!await TableExistsAsync("mailer_suppressions"))
+        {
+            await _fixture.ExecuteAsync(_fixture.ReadMigration("008_suppression.sql"));
+        }
+
+        await _fixture.ExecuteAsync(
+            """
+            INSERT INTO mailer_applications (tenant_id, app_id, created_at)
+            VALUES ('acme', 'reports', now())
+            ON CONFLICT DO NOTHING;
+
+            INSERT INTO mailer_streams (tenant_id, app_id, stream_id, created_at) VALUES
+                ('acme', 'billing', 'marketing', now()),
+                ('acme', 'reports', 'transactional', now())
+            ON CONFLICT DO NOTHING;
+            """);
+    }
+
+    public Task DisposeAsync() => Task.CompletedTask;
+
+    [Fact]
+    public async Task SuppressionStore_ListAsync_And_FindByIdAsync_Enforce_Scope_And_Bounds()
+    {
+        var globalHold = SuppressionRecord.CreateGlobal(
+            "global.abuse@example.invalid",
+            SuppressionReason.Complaint,
+            SuppressionQueryTests.BaseTime);
+        var acmeTenantBounce = SuppressionRecord.CreateTenant(
+            SuppressionQueryTests.AcmeTenant,
+            "tenant.bounce@example.invalid",
+            SuppressionReason.InvalidRecipient,
+            "feedback.local",
+            "pg-evt-tenant-1",
+            SuppressionQueryTests.BaseTime.AddMinutes(1));
+        var acmeAppComplaint = SuppressionRecord.CreateApp(
+            SuppressionQueryTests.AcmeTenant,
+            SuppressionQueryTests.BillingApp,
+            "app.complaint@example.invalid",
+            SuppressionReason.Complaint,
+            "feedback.local",
+            "pg-evt-app-1",
+            SuppressionQueryTests.BaseTime.AddMinutes(2));
+        var acmeStreamBounce = SuppressionRecord.Create(
+            SuppressionQueryTests.AcmeBillingTransactional,
+            "stream.bounce@example.invalid",
+            SuppressionReason.InvalidRecipient,
+            "feedback.local",
+            "pg-evt-stream-1",
+            SuppressionQueryTests.BaseTime.AddMinutes(3));
+        var otherStream = SuppressionRecord.Create(
+            SuppressionQueryTests.AcmeBillingMarketing,
+            "other.stream@example.invalid",
+            SuppressionReason.InvalidRecipient,
+            "feedback.local",
+            "pg-evt-other-stream",
+            SuppressionQueryTests.BaseTime.AddMinutes(4));
+        var otherApp = SuppressionRecord.Create(
+            SuppressionQueryTests.AcmeReportsTransactional,
+            "other.app@example.invalid",
+            SuppressionReason.Complaint,
+            "feedback.local",
+            "pg-evt-other-app",
+            SuppressionQueryTests.BaseTime.AddMinutes(5));
+        var otherTenant = SuppressionRecord.Create(
+            SuppressionQueryTests.GlobexBillingTransactional,
+            "other.tenant@example.invalid",
+            SuppressionReason.Complaint,
+            "feedback.local",
+            "pg-evt-other-tenant",
+            SuppressionQueryTests.BaseTime.AddMinutes(6));
+
+        await using var context = _fixture.CreateContext();
+        var store = new SuppressionStore(context);
+        foreach (var record in new[]
+        {
+            globalHold,
+            acmeTenantBounce,
+            acmeAppComplaint,
+            acmeStreamBounce,
+            otherStream,
+            otherApp,
+            otherTenant
+        })
+        {
+            var write = await store.RecordAsync(record);
+            Assert.Equal(SuppressionWriteStatus.Recorded, write.Status);
+        }
+
+        var visible = await store.ListAsync(SuppressionQueryTests.AcmeBillingTransactional);
+        Assert.Equal(
+            new[] { globalHold.Id, acmeTenantBounce.Id, acmeAppComplaint.Id, acmeStreamBounce.Id },
+            visible.Select(r => r.Id).ToArray());
+
+        var bounded = await store.ListAsync(SuppressionQueryTests.AcmeBillingTransactional, limit: 2);
+        Assert.Equal(
+            new[] { globalHold.Id, acmeTenantBounce.Id },
+            bounded.Select(r => r.Id).ToArray());
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+            () => store.ListAsync(SuppressionQueryTests.AcmeBillingTransactional, limit: 0));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+            () => store.ListAsync(SuppressionQueryTests.AcmeBillingTransactional, limit: SuppressionStore.MaxQueryLimit + 1));
+
+        Assert.NotNull(await store.FindByIdAsync(acmeStreamBounce.Id, SuppressionQueryTests.AcmeBillingTransactional));
+        Assert.Null(await store.FindByIdAsync(otherStream.Id, SuppressionQueryTests.AcmeBillingTransactional));
+        Assert.Null(await store.FindByIdAsync(otherApp.Id, SuppressionQueryTests.AcmeBillingTransactional));
+        Assert.Null(await store.FindByIdAsync(otherTenant.Id, SuppressionQueryTests.AcmeBillingTransactional));
+        Assert.Null(await store.FindByIdAsync(Guid.Empty, SuppressionQueryTests.AcmeBillingTransactional));
+    }
+
+    [Fact]
+    public async Task OptInLocalApiHost_BackedByPostgres_Enforces_Auth_Isolation_Masking_CsvExport_And_Guards()
+    {
+        var globalHold = SuppressionRecord.CreateGlobal(
+            "global.hold@example.invalid",
+            SuppressionReason.InvalidRecipient,
+            SuppressionQueryTests.BaseTime);
+        var acmeTenantBounce = SuppressionRecord.CreateTenant(
+            SuppressionQueryTests.AcmeTenant,
+            "tenant.user@example.invalid",
+            SuppressionReason.InvalidRecipient,
+            "feedback.local",
+            "pg-http-tenant-1",
+            SuppressionQueryTests.BaseTime.AddMinutes(1));
+        var acmeAppComplaint = SuppressionRecord.CreateApp(
+            SuppressionQueryTests.AcmeTenant,
+            SuppressionQueryTests.BillingApp,
+            "secret.complainer@example.invalid",
+            SuppressionReason.Complaint,
+            "=HYPERLINK(\"http://bad.invalid\")",
+            "pg-http-app-1",
+            SuppressionQueryTests.BaseTime.AddMinutes(2));
+        var acmeStreamBounce = SuppressionRecord.Create(
+            SuppressionQueryTests.AcmeBillingTransactional,
+            "secret.bounce@example.invalid",
+            SuppressionReason.InvalidRecipient,
+            "feedback.local",
+            "pg-http-stream-1",
+            SuppressionQueryTests.BaseTime.AddMinutes(3));
+        var marketingStreamBounce = SuppressionRecord.Create(
+            SuppressionQueryTests.AcmeBillingMarketing,
+            "marketing.user@example.invalid",
+            SuppressionReason.InvalidRecipient,
+            "feedback.local",
+            "pg-http-marketing-1",
+            SuppressionQueryTests.BaseTime.AddMinutes(4));
+        var reportsAppComplaint = SuppressionRecord.Create(
+            SuppressionQueryTests.AcmeReportsTransactional,
+            "reports.user@example.invalid",
+            SuppressionReason.Complaint,
+            "feedback.local",
+            "pg-http-reports-1",
+            SuppressionQueryTests.BaseTime.AddMinutes(5));
+        var globexTenantBounce = SuppressionRecord.Create(
+            SuppressionQueryTests.GlobexBillingTransactional,
+            "globex.user@example.invalid",
+            SuppressionReason.InvalidRecipient,
+            "feedback.local",
+            "pg-http-globex-1",
+            SuppressionQueryTests.BaseTime.AddMinutes(6));
+
+        await using (var seedContext = _fixture.CreateContext())
+        {
+            var seedStore = new SuppressionStore(seedContext);
+            foreach (var record in new[]
+            {
+                globalHold,
+                acmeTenantBounce,
+                acmeAppComplaint,
+                acmeStreamBounce,
+                marketingStreamBounce,
+                reportsAppComplaint,
+                globexTenantBounce
+            })
+            {
+                var write = await seedStore.RecordAsync(record);
+                Assert.Equal(SuppressionWriteStatus.Recorded, write.Status);
+            }
+        }
+
+        // Default host leaves suppression endpoints unmapped (opt-in).
+        using (var defaultFactory = new WebApplicationFactory<Program>())
+        using (var defaultClient = defaultFactory.CreateClient())
+        {
+            var defaultResp = await defaultClient.GetAsync("/v1/suppressions");
+            Assert.Equal(HttpStatusCode.NotFound, defaultResp.StatusCode);
+        }
+
+        // Opt-in host without ISuppressionQueryReader fails closed with 503.
+        using (var unconfiguredFactory = CreateOptInHostFactory(withReader: false))
+        using (var unconfiguredClient = unconfiguredFactory.CreateClient())
+        {
+            using var unconfiguredReq = new HttpRequestMessage(HttpMethod.Get, "/v1/suppressions");
+            unconfiguredReq.Headers.Add(ApiKeyAuthenticationOptions.DefaultHeaderName, PrimaryApiKey);
+            var unconfiguredResp = await unconfiguredClient.SendAsync(unconfiguredReq);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, unconfiguredResp.StatusCode);
+        }
+
+        // Opt-in host with test-composed Postgres ISuppressionQueryReader.
+        using var factory = CreateOptInHostFactory(withReader: true);
+        using var client = factory.CreateClient();
+
+        // 1. Unauthenticated request fails with 401.
+        var unauthResp = await client.GetAsync("/v1/suppressions");
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthResp.StatusCode);
+
+        // 2. Primary caller sees only its 4 visible records (global, tenant, app, stream), masked.
+        using var primarySearchReq = new HttpRequestMessage(HttpMethod.Get, "/v1/suppressions");
+        primarySearchReq.Headers.Add(ApiKeyAuthenticationOptions.DefaultHeaderName, PrimaryApiKey);
+        var primarySearchResp = await client.SendAsync(primarySearchReq);
+        Assert.Equal(HttpStatusCode.OK, primarySearchResp.StatusCode);
+
+        var primaryBody = await primarySearchResp.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("secret.complainer@example.invalid", primaryBody, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("marketing.user@example.invalid", primaryBody, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("reports.user@example.invalid", primaryBody, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("globex.user@example.invalid", primaryBody, StringComparison.OrdinalIgnoreCase);
+
+        using var primaryJson = JsonDocument.Parse(primaryBody);
+        Assert.Equal(4, primaryJson.RootElement.GetProperty("totalCount").GetInt32());
+
+        // 3. Stream isolation: marketing stream key sees marketing stream row, not transactional stream row.
+        using var marketingSearchReq = new HttpRequestMessage(HttpMethod.Get, "/v1/suppressions?scopeKind=stream");
+        marketingSearchReq.Headers.Add(ApiKeyAuthenticationOptions.DefaultHeaderName, MarketingApiKey);
+        var marketingSearchResp = await client.SendAsync(marketingSearchReq);
+        Assert.Equal(HttpStatusCode.OK, marketingSearchResp.StatusCode);
+        using var marketingJson = JsonDocument.Parse(await marketingSearchResp.Content.ReadAsStringAsync());
+        Assert.Equal(1, marketingJson.RootElement.GetProperty("totalCount").GetInt32());
+        Assert.Equal(
+            marketingStreamBounce.Id,
+            marketingJson.RootElement.GetProperty("items")[0].GetProperty("id").GetGuid());
+
+        // 4. App isolation: reports app key sees reports app row, not billing app rows.
+        using var reportsSearchReq = new HttpRequestMessage(HttpMethod.Get, "/v1/suppressions?includeGlobal=false");
+        reportsSearchReq.Headers.Add(ApiKeyAuthenticationOptions.DefaultHeaderName, ReportsApiKey);
+        var reportsSearchResp = await client.SendAsync(reportsSearchReq);
+        Assert.Equal(HttpStatusCode.OK, reportsSearchResp.StatusCode);
+        var reportsBody = await reportsSearchResp.Content.ReadAsStringAsync();
+        Assert.DoesNotContain(acmeAppComplaint.Id.ToString("D"), reportsBody, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(reportsAppComplaint.Id.ToString("D"), reportsBody, StringComparison.OrdinalIgnoreCase);
+
+        // 5. Cross-app or cross-stream query parameters fail with 403.
+        using var crossAppReq = new HttpRequestMessage(HttpMethod.Get, "/v1/suppressions?appId=reports");
+        crossAppReq.Headers.Add(ApiKeyAuthenticationOptions.DefaultHeaderName, PrimaryApiKey);
+        var crossAppResp = await client.SendAsync(crossAppReq);
+        Assert.Equal(HttpStatusCode.Forbidden, crossAppResp.StatusCode);
+
+        using var crossStreamReq = new HttpRequestMessage(HttpMethod.Get, "/v1/suppressions?streamId=marketing");
+        crossStreamReq.Headers.Add(ApiKeyAuthenticationOptions.DefaultHeaderName, PrimaryApiKey);
+        var crossStreamResp = await client.SendAsync(crossStreamReq);
+        Assert.Equal(HttpStatusCode.Forbidden, crossStreamResp.StatusCode);
+
+        // 6. Masked CSV export with formula neutralization and no foreign rows.
+        using var exportReq = new HttpRequestMessage(HttpMethod.Get, "/v1/suppressions/export");
+        exportReq.Headers.Add(ApiKeyAuthenticationOptions.DefaultHeaderName, PrimaryApiKey);
+        var exportResp = await client.SendAsync(exportReq);
+        Assert.Equal(HttpStatusCode.OK, exportResp.StatusCode);
+        Assert.Equal("text/csv", exportResp.Content.Headers.ContentType?.MediaType);
+
+        var csv = await exportResp.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("secret.complainer@example.invalid", csv, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("marketing.user@example.invalid", csv, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("reports.user@example.invalid", csv, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("globex.user@example.invalid", csv, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("'=HYPERLINK(\"\"http://bad.invalid\"\")/pg-http-app-1", csv, StringComparison.Ordinal);
+
+        // 7. Complaint and global guards refuse overrides with 403; foreign rows return 404; in-scope bounce is 200.
+        using var complaintReq = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"/v1/suppressions/{acmeAppComplaint.Id:D}/override");
+        complaintReq.Headers.Add(ApiKeyAuthenticationOptions.DefaultHeaderName, PrimaryApiKey);
+        var complaintResp = await client.SendAsync(complaintReq);
+        Assert.Equal(HttpStatusCode.Forbidden, complaintResp.StatusCode);
+        Assert.Contains(
+            SuppressionEndpoints.ComplaintOverrideForbiddenProblemType,
+            await complaintResp.Content.ReadAsStringAsync(),
+            StringComparison.Ordinal);
+
+        using var globalReq = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"/v1/suppressions/{globalHold.Id:D}/override");
+        globalReq.Headers.Add(ApiKeyAuthenticationOptions.DefaultHeaderName, PrimaryApiKey);
+        var globalResp = await client.SendAsync(globalReq);
+        Assert.Equal(HttpStatusCode.Forbidden, globalResp.StatusCode);
+        Assert.Contains(
+            SuppressionEndpoints.ForbiddenScopeProblemType,
+            await globalResp.Content.ReadAsStringAsync(),
+            StringComparison.Ordinal);
+
+        using var foreignStreamReq = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"/v1/suppressions/{marketingStreamBounce.Id:D}/override");
+        foreignStreamReq.Headers.Add(ApiKeyAuthenticationOptions.DefaultHeaderName, PrimaryApiKey);
+        var foreignStreamResp = await client.SendAsync(foreignStreamReq);
+        Assert.Equal(HttpStatusCode.NotFound, foreignStreamResp.StatusCode);
+
+        using var bounceReq = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"/v1/suppressions/{acmeStreamBounce.Id:D}/override");
+        bounceReq.Headers.Add(ApiKeyAuthenticationOptions.DefaultHeaderName, PrimaryApiKey);
+        var bounceResp = await client.SendAsync(bounceReq);
+        Assert.Equal(HttpStatusCode.OK, bounceResp.StatusCode);
+    }
+
+    private WebApplicationFactory<Program> CreateOptInHostFactory(bool withReader) =>
+        new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("Mailer:Endpoints:SuppressionsEnabled", "true");
+            builder.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<IApiCredentialLookup>();
+                services.RemoveAll<ISuppressionQueryReader>();
+                services.AddSingleton<IApiCredentialLookup>(new SuppressionQueryTests.FixedCredentialLookup(
+                    ApiCredential.Create(
+                        Guid.Parse("11111111-1111-1111-1111-111111111111"),
+                        SuppressionQueryTests.AcmeBillingTransactional,
+                        PrimaryApiKey),
+                    ApiCredential.Create(
+                        Guid.Parse("22222222-2222-2222-2222-222222222222"),
+                        SuppressionQueryTests.AcmeBillingMarketing,
+                        MarketingApiKey),
+                    ApiCredential.Create(
+                        Guid.Parse("33333333-3333-3333-3333-333333333333"),
+                        SuppressionQueryTests.AcmeReportsTransactional,
+                        ReportsApiKey),
+                    ApiCredential.Create(
+                        Guid.Parse("44444444-4444-4444-4444-444444444444"),
+                        SuppressionQueryTests.GlobexBillingTransactional,
+                        ForeignApiKey)));
+
+                if (withReader)
+                {
+                    services.AddSingleton<ISuppressionQueryReader>(new PostgresSuppressionQueryReader(_fixture));
+                }
+            });
+        });
+
+    private async Task<bool> TableExistsAsync(string table)
+    {
+        await using var connection = new NpgsqlConnection(_fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT to_regclass(@name) IS NOT NULL", connection);
+        command.Parameters.AddWithValue("name", table);
+        return (bool)(await command.ExecuteScalarAsync())!;
+    }
+
+    private sealed class PostgresSuppressionQueryReader : ISuppressionQueryReader
+    {
+        private readonly IntakeMigrationFixture _fixture;
+
+        public PostgresSuppressionQueryReader(IntakeMigrationFixture fixture) => _fixture = fixture;
+
+        public async Task<IReadOnlyList<SuppressionRecord>> ListAsync(
+            Scope scope,
+            CancellationToken cancellationToken = default)
+        {
+            await using var context = _fixture.CreateContext();
+            var store = new SuppressionStore(context);
+            return await store.ListAsync(scope, SuppressionStore.DefaultQueryLimit, cancellationToken);
+        }
+
+        public async Task<SuppressionRecord?> FindByIdAsync(
+            Guid id,
+            Scope scope,
+            CancellationToken cancellationToken = default)
+        {
+            await using var context = _fixture.CreateContext();
+            var store = new SuppressionStore(context);
+            return await store.FindByIdAsync(id, scope, cancellationToken);
+        }
     }
 }

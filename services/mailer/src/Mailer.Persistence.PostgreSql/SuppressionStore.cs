@@ -43,6 +43,9 @@ public sealed record SuppressionDecision(bool IsSuppressed, IReadOnlyList<Suppre
 /// </summary>
 public sealed class SuppressionStore
 {
+    public const int DefaultQueryLimit = 500;
+    public const int MaxQueryLimit = 1000;
+
     private readonly MailerDbContext _context;
 
     public SuppressionStore(MailerDbContext context)
@@ -75,11 +78,7 @@ public sealed class SuppressionStore
             return new SuppressionWriteResult(SuppressionWriteStatus.Rejected, Guid.Empty, exception.Message);
         }
 
-        var database = (NpgsqlConnection)_context.Database.GetDbConnection();
-        if (database.State != ConnectionState.Open)
-        {
-            await database.OpenAsync(cancellationToken).ConfigureAwait(false);
-        }
+        var database = await GetOpenConnectionAsync(cancellationToken).ConfigureAwait(false);
 
         await using var command = new NpgsqlCommand(
             """
@@ -128,11 +127,7 @@ public sealed class SuppressionStore
 
         var normalized = NormalizeRecipient(recipient);
 
-        var database = (NpgsqlConnection)_context.Database.GetDbConnection();
-        if (database.State != ConnectionState.Open)
-        {
-            await database.OpenAsync(cancellationToken).ConfigureAwait(false);
-        }
+        var database = await GetOpenConnectionAsync(cancellationToken).ConfigureAwait(false);
 
         await using var command = new NpgsqlCommand(
             """
@@ -149,10 +144,121 @@ public sealed class SuppressionStore
             database);
 
         command.Parameters.Add("@recipient", NpgsqlDbType.Text).Value = normalized;
+        AddScopeParameters(command, scope);
+
+        var matches = await ReadRecordsAsync(command, cancellationToken).ConfigureAwait(false);
+        return new SuppressionDecision(matches.Count > 0, matches);
+    }
+
+    /// <summary>
+    /// Lists suppression records visible to <paramref name="scope"/> (global, tenant, app, and
+    /// stream rows), ordered deterministically by creation time and id, bounded by
+    /// <paramref name="limit"/>.
+    /// </summary>
+    public async Task<IReadOnlyList<SuppressionRecord>> ListAsync(
+        Scope scope,
+        int limit = DefaultQueryLimit,
+        CancellationToken cancellationToken = default)
+    {
+        if (scope == default)
+        {
+            throw new ArgumentException("A suppression list query requires a non-default tenancy grant.", nameof(scope));
+        }
+
+        if (limit < 1 || limit > MaxQueryLimit)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(limit),
+                limit,
+                $"Query limit must be between 1 and {MaxQueryLimit}.");
+        }
+
+        var database = await GetOpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT id, scope_kind, tenant_id, app_id, stream_id, recipient, reason,
+                   source_namespace, source_event_id, created_at
+            FROM mailer_suppressions
+            WHERE scope_kind = 'global'
+               OR (scope_kind = 'tenant' AND tenant_id = @tenant_id)
+               OR (scope_kind = 'app' AND tenant_id = @tenant_id AND app_id = @app_id)
+               OR (scope_kind = 'stream' AND tenant_id = @tenant_id AND app_id = @app_id AND stream_id = @stream_id)
+            ORDER BY created_at, id
+            LIMIT @limit
+            """,
+            database);
+
+        AddScopeParameters(command, scope);
+        command.Parameters.Add("@limit", NpgsqlDbType.Integer).Value = limit;
+
+        return await ReadRecordsAsync(command, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Finds a single suppression record by <paramref name="id"/> only if it is visible to
+    /// <paramref name="scope"/>. Out-of-scope records return <c>null</c>.
+    /// </summary>
+    public async Task<SuppressionRecord?> FindByIdAsync(
+        Guid id,
+        Scope scope,
+        CancellationToken cancellationToken = default)
+    {
+        if (scope == default)
+        {
+            throw new ArgumentException("A suppression lookup requires a non-default tenancy grant.", nameof(scope));
+        }
+
+        if (id == Guid.Empty)
+        {
+            return null;
+        }
+
+        var database = await GetOpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT id, scope_kind, tenant_id, app_id, stream_id, recipient, reason,
+                   source_namespace, source_event_id, created_at
+            FROM mailer_suppressions
+            WHERE id = @id
+              AND (scope_kind = 'global'
+                OR (scope_kind = 'tenant' AND tenant_id = @tenant_id)
+                OR (scope_kind = 'app' AND tenant_id = @tenant_id AND app_id = @app_id)
+                OR (scope_kind = 'stream' AND tenant_id = @tenant_id AND app_id = @app_id AND stream_id = @stream_id))
+            LIMIT 1
+            """,
+            database);
+
+        command.Parameters.Add("@id", NpgsqlDbType.Uuid).Value = id;
+        AddScopeParameters(command, scope);
+
+        var matches = await ReadRecordsAsync(command, cancellationToken).ConfigureAwait(false);
+        return matches.Count > 0 ? matches[0] : null;
+    }
+
+    private async Task<NpgsqlConnection> GetOpenConnectionAsync(CancellationToken cancellationToken)
+    {
+        var database = (NpgsqlConnection)_context.Database.GetDbConnection();
+        if (database.State != ConnectionState.Open)
+        {
+            await database.OpenAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        return database;
+    }
+
+    private static void AddScopeParameters(NpgsqlCommand command, Scope scope)
+    {
         command.Parameters.Add("@tenant_id", NpgsqlDbType.Text).Value = scope.Tenant.Value;
         command.Parameters.Add("@app_id", NpgsqlDbType.Text).Value = scope.App.Value;
         command.Parameters.Add("@stream_id", NpgsqlDbType.Text).Value = scope.Stream.Value;
+    }
 
+    private static async Task<List<SuppressionRecord>> ReadRecordsAsync(
+        NpgsqlCommand command,
+        CancellationToken cancellationToken)
+    {
         var matches = new List<SuppressionRecord>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -160,7 +266,7 @@ public sealed class SuppressionStore
             matches.Add(Map(reader));
         }
 
-        return new SuppressionDecision(matches.Count > 0, matches);
+        return matches;
     }
 
     private static void Validate(SuppressionRecord record)
