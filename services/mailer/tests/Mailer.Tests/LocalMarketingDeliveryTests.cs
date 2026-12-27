@@ -302,7 +302,7 @@ public sealed class LocalMarketingDeliveryTests : IClassFixture<IntakeMigrationF
             ContentRef = $"content-{messageId}",
             ContentHash = composed.ContentHash,
             RenderedMime = composed.Bytes,
-            ExpiresAt = BaseTime.AddHours(1),
+            ExpiresAt = DateTimeOffset.UtcNow.AddHours(1),
             Metadata = new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 [TransportSubmission.TransportMetadataKeys.CorrelationId] = $"corr-{attemptId}"
