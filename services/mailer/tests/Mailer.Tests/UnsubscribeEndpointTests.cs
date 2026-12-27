@@ -18,7 +18,10 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Xunit;
 
 namespace Mailer.Tests;
@@ -214,6 +217,131 @@ public sealed class UnsubscribeEndpointTests : IClassFixture<IntakeMigrationFixt
         var postResponse = await client.PostAsJsonAsync("/v1/unsubscribe", new { token = issued.Token });
         Assert.Equal(HttpStatusCode.ServiceUnavailable, postResponse.StatusCode);
     }
+
+    [Fact]
+    public async Task Real_Local_Api_Host_Leaves_Unsubscribe_Disabled_By_Default()
+    {
+        using var factory = new WebApplicationFactory<Program>();
+        using var client = factory.CreateClient();
+
+        var getResponse = await client.GetAsync("/v1/unsubscribe?token=anything");
+        Assert.Equal(HttpStatusCode.NotFound, getResponse.StatusCode);
+
+        var postResponse = await client.PostAsJsonAsync("/v1/unsubscribe", new { token = "anything" });
+        Assert.Equal(HttpStatusCode.NotFound, postResponse.StatusCode);
+    }
+
+    [Fact]
+    public async Task Real_Local_Api_Host_OptIn_Get_Intact_Post_Idempotent_And_Denies_Marketing_In_ConsentPolicy()
+    {
+        var scope = CreateScope("acme", "billing", "transactional");
+        await SeedGrantedConsentAsync(scope, Recipient, Purpose);
+
+        var clock = new MutableTimeProvider(BaseTime);
+        var tokenService = new UnsubscribeTokenService(CreateTokenOptions(), clock);
+        var issued = tokenService.Issue(new UnsubscribeTokenRequest(
+            scope,
+            Recipient,
+            Purpose,
+            UnsubscribeTokenAction.OneClickUnsubscribe));
+
+        using var factory = CreateRealApiHostFactory(tokenService, clock, withConsentWriter: true);
+        using var client = factory.CreateClient();
+
+        // 1. GET leaves stored consent intact.
+        var getBefore = await client.GetAsync($"/v1/unsubscribe?token={Uri.EscapeDataString(issued.Token)}");
+        Assert.Equal(HttpStatusCode.OK, getBefore.StatusCode);
+
+        var getBeforeBody = await getBefore.Content.ReadFromJsonAsync<UnsubscribeEndpoints.UnsubscribeConfirmationResponse>();
+        Assert.NotNull(getBeforeBody);
+        Assert.Equal("valid", getBeforeBody!.Status);
+        Assert.Equal(Purpose, getBeforeBody.Purpose);
+        Assert.False(getBeforeBody.AlreadyUnsubscribed);
+
+        var policyAfterGet = await EvaluateConsentAsync(scope, Recipient, Purpose);
+        Assert.True(policyAfterGet.IsAllowed);
+
+        // 2. First POST withdraws consent.
+        clock.Advance(TimeSpan.FromMinutes(5));
+        using var postForm = new HttpRequestMessage(HttpMethod.Post, $"/v1/unsubscribe?token={Uri.EscapeDataString(issued.Token)}")
+        {
+            Content = new StringContent("List-Unsubscribe=One-Click", Encoding.UTF8, "application/x-www-form-urlencoded")
+        };
+        var firstPost = await client.SendAsync(postForm);
+        Assert.Equal(HttpStatusCode.OK, firstPost.StatusCode);
+
+        var firstPostBody = await firstPost.Content.ReadFromJsonAsync<UnsubscribeEndpoints.UnsubscribeActionResponse>();
+        Assert.NotNull(firstPostBody);
+        Assert.Equal("unsubscribed", firstPostBody!.Status);
+        Assert.False(firstPostBody.IdempotentReplay);
+
+        // 3. Retry POST with same token is idempotent and withdraws only once.
+        clock.Advance(TimeSpan.FromMinutes(1));
+        var retryPost = await client.PostAsJsonAsync("/v1/unsubscribe", new { token = issued.Token, reason = "Retry" });
+        Assert.Equal(HttpStatusCode.OK, retryPost.StatusCode);
+
+        var retryPostBody = await retryPost.Content.ReadFromJsonAsync<UnsubscribeEndpoints.UnsubscribeActionResponse>();
+        Assert.NotNull(retryPostBody);
+        Assert.Equal("unsubscribed", retryPostBody!.Status);
+        Assert.True(retryPostBody.IdempotentReplay);
+
+        await using var verifyCtx = _fixture.CreateContext();
+        var store = new ConsentStore(verifyCtx);
+        var history = await store.GetConsentHistoryAsync(scope, Recipient, Purpose);
+        Assert.Equal(2, history.Count);
+        Assert.Equal(ConsentStatus.Granted, history[0].Status);
+        Assert.Equal(ConsentStatus.Withdrawn, history[1].Status);
+
+        // 4. Persisted withdrawal denies marketing in ConsentPolicy.
+        var policyAfterPost = await EvaluateConsentAsync(scope, Recipient, Purpose);
+        Assert.True(policyAfterPost.IsBlocked);
+        Assert.StartsWith(ConsentPolicy.AuditConsentWithdrawn, policyAfterPost.AuditReason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Real_Local_Api_Host_OptIn_Fails_Closed_With_503_When_Writer_Missing()
+    {
+        var scope = CreateScope("acme", "billing", "transactional");
+        await SeedGrantedConsentAsync(scope, Recipient, Purpose);
+
+        var clock = new MutableTimeProvider(BaseTime);
+        var tokenService = new UnsubscribeTokenService(CreateTokenOptions(), clock);
+        var issued = tokenService.Issue(new UnsubscribeTokenRequest(
+            scope,
+            Recipient,
+            Purpose,
+            UnsubscribeTokenAction.PreferenceCenter));
+
+        using var factory = CreateRealApiHostFactory(tokenService, clock, withConsentWriter: false);
+        using var client = factory.CreateClient();
+
+        var postResponse = await client.PostAsJsonAsync("/v1/unsubscribe", new { token = issued.Token });
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, postResponse.StatusCode);
+        Assert.Equal("application/problem+json", postResponse.Content.Headers.ContentType?.MediaType);
+
+        var policy = await EvaluateConsentAsync(scope, Recipient, Purpose);
+        Assert.True(policy.IsAllowed);
+    }
+
+    private WebApplicationFactory<Program> CreateRealApiHostFactory(
+        UnsubscribeTokenService tokenService,
+        TimeProvider clock,
+        bool withConsentWriter) =>
+        new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("Mailer:Endpoints:UnsubscribeEnabled", "true");
+            builder.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<UnsubscribeTokenService>();
+                services.RemoveAll<UnsubscribeEndpoints.IUnsubscribeConsentWriter>();
+                services.AddSingleton(tokenService);
+                if (withConsentWriter)
+                {
+                    services.AddSingleton<UnsubscribeEndpoints.IUnsubscribeConsentWriter>(
+                        new PostgresUnsubscribeConsentWriter(_fixture, clock));
+                }
+            });
+        });
 
     private async Task SeedGrantedConsentAsync(Scope scope, string recipient, string purpose)
     {

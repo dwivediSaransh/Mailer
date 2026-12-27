@@ -79,6 +79,10 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapMessageIntakeEndpoints();
 app.MapBatchEndpoints();
 app.MapMessageStatusEndpoints();
+if (builder.Configuration.GetValue<bool>("Mailer:Endpoints:UnsubscribeEnabled"))
+{
+    app.MapUnsubscribeEndpoints();
+}
 
 app.Logger.LogInformation(
     "Mailer API host started; GET /health is available. Local transport: SMTP {SmtpHost}, " +
