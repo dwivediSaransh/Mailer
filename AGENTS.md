@@ -4,8 +4,8 @@ Follow the workspace [owner rules](../AGENTS.md) and the story's declared scope.
 
 ## Repository boundaries
 
-- Keep service source under services/mailer and the canonical planning ledger and runtime state under autopilot. The Coefficiant adapter delegates to the existing shared workflow. The existing Hermes schedule handles admission, so a scheduled session must consume its actual receipt without admitting again.
-- The Mailer completion watchdog follows the shared backend observer and reports progress, failures, and recovery evidence through the existing Hermes scheduler. The delivery runner and independently admitted reviewer own workflow transitions. See the [Hermes runbook](docs/operations/hermes.md).
+- Keep service source under services/mailer and the canonical planning ledger and runtime state under autopilot. The Coefficiant adapter delegates to the existing shared workflow. The existing Gemini Mailer scheduler runs the local backend lane. Use the adapter path in the scheduler prompt and get exactly one role-bound receipt. If the scheduler supplied a receipt, use it directly.
+- The Gemini scheduler owns local delivery and dispatches separate implementation and independent review conversations. The native workflow owns state transitions. Use its observer for progress and recovery evidence.
 - Use the globally installed .NET SDK 11.0.101 for local builds and target net10.0. Keep changes on the approved local feature branch and preserve unrelated work.
 - Use the existing Mailer checkout. Preserve source files and pending changes. Never create, remove, or prune worktrees, switch branches, stash, reset, or clean the checkout during a story.
 - The approved backend lane uses fake or mocked delivery. Keep secrets, real recipients, customer content, and tokens out of source and logs. Changes to other apps, shared packages, remotes, or external systems require separate approval.
@@ -17,6 +17,13 @@ Follow the workspace [owner rules](../AGENTS.md) and the story's declared scope.
 3. Aim to finish the assigned implementation or independent review in one 15-minute slot. Use the brief's timebox when focused checks require longer. Run the matching focused test or the explicit checks for an evidence-only story. Verify applicable error and boundary behavior and record actual results.
 4. Commit only the declared changes locally and include the story ID. Pass the exact HEAD revision to `submit --revision` with the original owner and claim IDs, verification results and limitations. The adapter checks the Git commit and records its revision with native evidence. An independently admitted reviewer verifies that exact commit before Done.
 5. Use the adapter for story reads, scope, submission, blocks and review. The receipt supplies the story brief, exact scope and direct predecessor references. The shared Python workflow owns the CSV and runtime receipts. Preserve claim history through failures and record the actual blocker.
+
+## Continuous Gemini delivery
+
+- The existing 15-minute scheduler aims for six independently reviewed completions per run. Finish the role from the receipt and return control to the scheduler. It can dispatch the next independent review or eligible story in the same batch. Leave held stories for their named owner or prerequisite.
+- Implementation runs the brief's focused positive and negative checks and relevant regressions, fixes in-scope failures, then runs the scoped staged secret scan and diff check. Report actual test counts and the exact submitted commit. Mailer tests use synthetic data, the fake transport and the existing isolated PostgreSQL fixture when the brief requires it.
+- Independent review uses a different native conversation owner. Verify the admitted commit and test evidence, exercise the relevant behavior, and record review or request-changes on that revision. For changes requested, specify the failing check, file, and expected behavior. The original implementer resumes that claim through the adapter, fixes in-scope findings and submits a new revision for a fresh independent review.
+- Record any genuine scope, dependency, provider evidence or owner gate once with the exact action or decision needed. Leave historical claims and reviews intact. Keep working through other eligible stories via the scheduler. Owner-authorized local stories enter through the backend policy and exact story brief. Only the project owner or their explicitly authorized queue operator records approvals in the planning metadata. Use the native readiness, scope and review checks for every story.
 
 ## Gates
 
