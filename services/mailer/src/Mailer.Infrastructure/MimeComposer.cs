@@ -49,6 +49,12 @@ public sealed record MimeComposerRequest
     /// rather than silently dropped; the composer never emits a Bcc header.
     /// </summary>
     public IReadOnlyList<string> Bcc { get; init; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Optional RFC 8058 unsubscribe classification and endpoint/token inputs.
+    /// When null or <see cref="UnsubscribeMailClass.Transactional"/>, no unsubscribe headers are emitted.
+    /// </summary>
+    public UnsubscribeHeaderRequest? Unsubscribe { get; init; }
 }
 
 /// <summary>
@@ -97,6 +103,8 @@ public sealed class MimeComposer
 
     // Headroom for headers, boundaries and MIME framing around the raw UTF-8 body bytes.
     private const int OverheadAllowance = 8192;
+
+    private static readonly UnsubscribeHeaderComposer UnsubscribeComposer = new();
 
     private readonly int _maxMimeBytes;
 
@@ -222,6 +230,11 @@ public sealed class MimeComposer
         message.Subject = request.Subject;
         message.Date = request.Date;
         message.MessageId = request.MessageId;
+
+        if (request.Unsubscribe is not null)
+        {
+            UnsubscribeComposer.ApplyTo(message, request.Unsubscribe);
+        }
 
         message.Body = multipart;
         return message;
