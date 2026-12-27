@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "storyIds": [
+    "MLR-0260"
+  ],
+  "authorizedBy": "repository-owner",
+  "authorization": "Owner requested continuous local Gemini delivery and fixing the remaining issues. This is the one-file synthetic fixture cleanup identified by the staged scan.",
+  "recordedAtUtc": "2026-12-27T14:21:18.865955+00:00",
+  "gate": "INTERNAL_HARDENING_SCOPE_MLR_0260",
+  "plannedFiles": [
+    "services/mailer/tests/Mailer.Tests/SuppressionQueryTests.cs"
+  ],
+  "prerequisite": {
+    "story": "MLR-0254",
+    "revision": "a1b82efdef77d271169595950c3905b96d6050fa"
+  },
+  "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0260.md",
+  "briefSha256": "b0a4b5d0d96fded27a34dbbff63f7d2620201f46214390246857c55891d35ea0",
+  "noHumanGateWaiver": true
+}

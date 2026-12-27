@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "authorizedBy": "repository-owner",
+  "recordedAtUtc": "2026-12-27T14:12:51.242864+00:00",
+  "authorization": "Owner instructed this local queue operator to update Gemini for continuous coding, testing, fixing and independent review and to unblock local work.",
+  "gate": "INTERNAL_HARDENING_SCOPE_LOCAL_CONTINUOUS_20261227",
+  "approvalScope": "Exact local files and checks for these preparatory stories. Synthetic fixture and fake delivery only. Every original story keeps its own dependency and acceptance. Separate authority remains required for any human, external, live, provider, app, publication, retention policy or production decision.",
+  "storyIds": [
+    "MLR-0255",
+    "MLR-0256",
+    "MLR-0257",
+    "MLR-0258",
+    "MLR-0259"
+  ],
+  "noHumanGateWaiver": true,
+  "stories": {
+    "MLR-0255": {
+      "relatedHeldStory": "MLR-0133",
+      "hardDependencies": [
+        "MLR-0086",
+        "MLR-0119"
+      ],
+      "plannedFiles": [
+        "services/mailer/src/Mailer.Application/Privacy/RetentionPolicy.cs",
+        "services/mailer/tests/Mailer.Tests/RetentionPolicyTests.cs"
+      ],
+      "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0255.md",
+      "briefSha256": "e0ffe8d4e9ea700bdf28515cad1f1329f37a77ea905125373fc218770f5dac87"
+    },
+    "MLR-0256": {
+      "relatedHeldStory": "MLR-0153",
+      "hardDependencies": [
+        "MLR-0090"
+      ],
+      "plannedFiles": [
+        "services/mailer/samples/dotnet/SourceOutboxSample.cs",
+        "services/mailer/samples/dotnet/SourceOutbox.md",
+        "services/mailer/tests/Mailer.Tests/SourceOutboxSampleTests.cs",
+        "services/mailer/tests/Mailer.Tests/Mailer.Tests.csproj"
+      ],
+      "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0256.md",
+      "briefSha256": "ca57dba764069ebd36dbfdb39be1f3c2505882b45b0e6ac94d7513d32a90e1a9"
+    },
+    "MLR-0257": {
+      "relatedHeldStory": "MLR-0154",
+      "hardDependencies": [
+        "MLR-0094",
+        "MLR-0256"
+      ],
+      "plannedFiles": [
+        "services/mailer/clients/typescript/samples/source-outbox.ts",
+        "services/mailer/clients/typescript/test/source-outbox.test.ts"
+      ],
+      "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0257.md",
+      "briefSha256": "17adfd934e7a58b69c202cbcec25c6092d0501b14b0cbd5324a93fb7027cd8e5"
+    },
+    "MLR-0258": {
+      "relatedHeldStory": "MLR-0159",
+      "hardDependencies": [
+        "MLR-0084"
+      ],
+      "plannedFiles": [
+        "services/mailer/src/Mailer.Application/Status/EventPageCursor.cs",
+        "services/mailer/tests/Mailer.Tests/EventPageCursorTests.cs"
+      ],
+      "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0258.md",
+      "briefSha256": "71df879db045ba0d93fefeabe95b16cb205754d9cc5d0c811641c2775cf6d024"
+    },
+    "MLR-0259": {
+      "relatedHeldStory": "MLR-0170",
+      "hardDependencies": [
+        "MLR-0084",
+        "MLR-0253"
+      ],
+      "plannedFiles": [
+        "services/mailer/tests/Mailer.Tests/LocalCallbackRestartTests.cs"
+      ],
+      "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0259.md",
+      "briefSha256": "444be80028c56bbb8a665aa87fe436dde3bc8449407215478b63f1a76efcc367"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "storyIds": [
+    "MLR-0261"
+  ],
+  "authorizedBy": "repository-owner",
+  "authorization": "Owner requested continuous local Gemini delivery and fixing the remaining issues. This is the exact one-file local fixture repair observed in the full Mailer suite and required before PR #15 can merge.",
+  "recordedAtUtc": "2026-12-27T15:02:51.863530+00:00",
+  "gate": "INTERNAL_HARDENING_SCOPE_MLR_0261",
+  "plannedFiles": [
+    "services/mailer/tests/Mailer.Tests/LocalMarketingDeliveryTests.cs"
+  ],
+  "prerequisite": {
+    "story": "MLR-0253",
+    "revision": "db0bb23722fe85c72ccbc36b3f7fce3d24e26330"
+  },
+  "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0261.md",
+  "briefSha256": "5de92a2668335e9c152fd3ab740f87b2d0e1ee7114c3360d15e19ee121e5e104",
+  "noHumanGateWaiver": true
+}
