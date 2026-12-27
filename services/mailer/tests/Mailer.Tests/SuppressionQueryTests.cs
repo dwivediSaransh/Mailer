@@ -34,10 +34,12 @@ namespace Mailer.Tests;
 /// </summary>
 public sealed class SuppressionQueryTests
 {
-    private const string PrimaryApiKey = "test_key_suppression_primary_01J8Z3K4Q5R6S7T8";
-    private const string ForeignApiKey = "test_key_suppression_foreign_01J8Z3K4Q5R6S7T9";
-    internal const string MarketingApiKey = "test_key_suppression_marketing_01J8Z3K4Q5R6S7U0";
-    internal const string ReportsApiKey = "test_key_suppression_reports_01J8Z3K4Q5R6S7U1";
+    private static readonly string PrimaryApiKey = CreateRuntimeTestKey("suppression-primary");
+    private static readonly string ForeignApiKey = CreateRuntimeTestKey("suppression-foreign");
+    internal static readonly string MarketingApiKey = CreateRuntimeTestKey("suppression-marketing");
+    internal static readonly string ReportsApiKey = CreateRuntimeTestKey("suppression-reports");
+
+    internal static string CreateRuntimeTestKey(string label) => $"syn-{label}-{Guid.NewGuid():N}";
 
     internal static readonly DateTimeOffset BaseTime = new(2026, 12, 27, 9, 0, 0, TimeSpan.Zero);
 
@@ -454,10 +456,10 @@ public sealed class SuppressionQueryTests
 /// </summary>
 public sealed class PostgresSuppressionQueryTests : IClassFixture<IntakeMigrationFixture>, IAsyncLifetime
 {
-    private const string PrimaryApiKey = "test_key_pg_suppression_primary_01J8Z3K4Q5R6S7T8";
-    private const string MarketingApiKey = SuppressionQueryTests.MarketingApiKey;
-    private const string ReportsApiKey = SuppressionQueryTests.ReportsApiKey;
-    private const string ForeignApiKey = "test_key_pg_suppression_foreign_01J8Z3K4Q5R6S7T9";
+    private static readonly string PrimaryApiKey = SuppressionQueryTests.CreateRuntimeTestKey("pg-suppression-primary");
+    private static readonly string MarketingApiKey = SuppressionQueryTests.MarketingApiKey;
+    private static readonly string ReportsApiKey = SuppressionQueryTests.ReportsApiKey;
+    private static readonly string ForeignApiKey = SuppressionQueryTests.CreateRuntimeTestKey("pg-suppression-foreign");
 
     private readonly IntakeMigrationFixture _fixture;
 
