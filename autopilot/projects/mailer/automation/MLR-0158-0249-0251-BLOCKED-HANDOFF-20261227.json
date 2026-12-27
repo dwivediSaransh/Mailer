@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "operation": "blocked-claim-handoff",
+  "authorizedBy": "repository-owner",
+  "authorization": "Approve parking and requeueing. Owner approved a one-time archive and release of the exact MLR-0158 reservations, a hold outside scheduler admission for that story, and fresh native claims for MLR-0249 and MLR-0251 under their existing approved scopes.",
+  "recordedAtUtc": "2026-12-27T11:47:50.877183+00:00",
+  "planPath": "autopilot/projects/mailer/automation/MLR-0158-0249-0251-BLOCKED-HANDOFF-20261227.json",
+  "priorRunEndedEvidence": "The existing Gemini Mailer scheduler completed the batch after MLR-0249 and MLR-0251 recorded the Program.cs scope conflict without declaring scope. MLR-0158 is review-blocked at its separately retained original revision. No Mailer claim is In Progress or awaiting review.",
+  "holdOutsideAdmission": [
+    "MLR-0158"
+  ],
+  "releaseAndRequeue": [
+    "MLR-0249",
+    "MLR-0251"
+  ],
+  "parkedSourceSnapshot": {
+    "services/mailer/src/Mailer.Application/Intake/BatchIntakeService.cs": {
+      "gitBlob": "9ef5eaad155591c1599a53c72a7d502d27c61362",
+      "committedSha256": "ec3af03482b2452d278411216dec2b841602944cfa67fb728488aa9beb7269e6",
+      "workingSha256": "fef3a8f7e49f66ea66ea6a55ea3c3d006db1b37852ca37fca4e75a91e2df4a87"
+    },
+    "services/mailer/src/Mailer.Api/Endpoints/BatchEndpoints.cs": {
+      "gitBlob": "929989455a66bdfdcd14b4eb96b8c310a359a422",
+      "committedSha256": "66b8023c97c333832970a32f3c2efbdb203c5d2122805c7ce36d222b10fa0c8c",
+      "workingSha256": "7af0a84b4fd5e2c5484492204f00a105dbdf02855a4d1a664b1c85a7a3cad1ff"
+    },
+    "services/mailer/tests/Mailer.Tests/BatchIntakeTests.cs": {
+      "gitBlob": "65fadaa3935fe91af0c26763f480b3cbd88c38c5",
+      "committedSha256": "b12181798f4dbcbdbd3488e34b5c5e97fe7d5d48a22b792360b103e0e93a687c",
+      "workingSha256": "1757fc55966e7c5347a599f8acc78888a063160496ae1374ede67c82ec4aea3d"
+    },
+    "services/mailer/src/Mailer.Api/Program.cs": {
+      "gitBlob": "aed415d3495af67c5a7e02062d81fe5c7dda18bc",
+      "committedSha256": "b496e4206d0f6f77ddb5b74997bf9f03a254c0b92002edba03c0c4ac9ac41033",
+      "workingSha256": "0e443ac30ea76f2d8337a8f8afb1a5e9ac160edb684b0cb754ef50b93a66a6f7"
+    }
+  },
+  "stories": [
+    {
+      "story": "MLR-0158",
+      "fromStatus": "Blocked",
+      "owner": "7db9a28c-6ceb-491f-9c28-bfb3e2c9de8b",
+      "claimId": "799cbbd3a2e24985bb454ae1708723c4",
+      "rowSha256": "1e12b0b617d6665aeb73d5a86975ef2d12d3eec8c0f27711dc04478986054096",
+      "sourceRevision": "fd882d83d1960575e93a2f95f937bdd6e0a0f332",
+      "priorScope": [
+        "services/mailer/src/Mailer.Application/Intake/BatchIntakeService.cs",
+        "services/mailer/src/Mailer.Api/Endpoints/BatchEndpoints.cs",
+        "services/mailer/tests/Mailer.Tests/BatchIntakeTests.cs",
+        "services/mailer/src/Mailer.Api/Program.cs"
+      ],
+      "sourceHashes": {
+        "services/mailer/src/Mailer.Application/Intake/BatchIntakeService.cs": "ec3af03482b2452d278411216dec2b841602944cfa67fb728488aa9beb7269e6",
+        "services/mailer/src/Mailer.Api/Endpoints/BatchEndpoints.cs": "66b8023c97c333832970a32f3c2efbdb203c5d2122805c7ce36d222b10fa0c8c",
+        "services/mailer/tests/Mailer.Tests/BatchIntakeTests.cs": "b12181798f4dbcbdbd3488e34b5c5e97fe7d5d48a22b792360b103e0e93a687c",
+        "services/mailer/src/Mailer.Api/Program.cs": "0e443ac30ea76f2d8337a8f8afb1a5e9ac160edb684b0cb754ef50b93a66a6f7"
+      }
+    },
+    {
+      "story": "MLR-0249",
+      "fromStatus": "Blocked",
+      "owner": "antigravity:9087314d-393f-4927-b266-ac6de3cf02d1",
+      "claimId": "d8ca5eca6b91444b97c3174704aaf7fc",
+      "rowSha256": "7f2c73a56fb041d59bb68454a74c5f9e04cc1812188af186dde8888198481032",
+      "sourceRevision": null,
+      "priorScope": [],
+      "sourceHashes": {}
+    },
+    {
+      "story": "MLR-0251",
+      "fromStatus": "Blocked",
+      "owner": "dcfbb576-60e6-44de-80d7-7e9ecb9f0220",
+      "claimId": "c062678519274778a3c9fb860adb8272",
+      "rowSha256": "9cda2e8ea3cecf092ac1b54b8188e6998b3cdf7201ef6fa68814a5e41b1024bc",
+      "sourceRevision": null,
+      "priorScope": [],
+      "sourceHashes": {}
+    }
+  ]
+}
