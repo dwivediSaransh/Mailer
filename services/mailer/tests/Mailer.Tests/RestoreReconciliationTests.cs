@@ -142,7 +142,11 @@ public sealed class RestoreClaimPersistenceTests : IClassFixture<IntakeMigration
 
     public RestoreClaimPersistenceTests(IntakeMigrationFixture fixture) => _fixture = fixture;
 
-    public Task InitializeAsync() => _fixture.ResetAsync();
+    public async Task InitializeAsync()
+    {
+        await _fixture.ResetAsync();
+        await _fixture.ExecuteAsync(_fixture.ReadMigration("007_outbox_claim_fence.sql"));
+    }
 
     public Task DisposeAsync() => Task.CompletedTask;
 
