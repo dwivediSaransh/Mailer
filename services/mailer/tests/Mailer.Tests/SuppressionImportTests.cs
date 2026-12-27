@@ -6,6 +6,8 @@ using System.Threading.Tasks;
 using Mailer.Application.Suppression;
 using Mailer.Domain.Suppression;
 using Mailer.Domain.Tenancy;
+using Mailer.Persistence.PostgreSql;
+using Npgsql;
 using Xunit;
 
 namespace Mailer.Tests;
@@ -295,6 +297,284 @@ public sealed class SuppressionImportTests
             _records.RemoveAt(index);
             Audits.Add(audit);
             return Task.FromResult(true);
+        }
+    }
+}
+
+/// <summary>
+/// PostgreSQL fixture-backed integration tests for <see cref="SuppressionStore"/> import
+/// deduplication, atomic deletion with audit, and complaint/global retention using
+/// test-composed <see cref="ISuppressionImportStore"/>.
+/// </summary>
+public sealed class PostgresSuppressionImportTests : IClassFixture<IntakeMigrationFixture>, IAsyncLifetime
+{
+    private static readonly DateTimeOffset BaseTime = new(2026, 12, 27, 11, 0, 0, TimeSpan.Zero);
+
+    private static readonly TenantId AcmeTenant = TenantId.Create("acme");
+    private static readonly TenantId GlobexTenant = TenantId.Create("globex");
+    private static readonly AppId BillingApp = AppId.Create("billing");
+    private static readonly StreamId TransactionalStream = StreamId.Create("transactional");
+    private static readonly StreamId MarketingStream = StreamId.Create("marketing");
+
+    private static readonly Scope AcmeBillingTransactional = Scope.Create(AcmeTenant, BillingApp, TransactionalStream);
+    private static readonly Scope AcmeBillingMarketing = Scope.Create(AcmeTenant, BillingApp, MarketingStream);
+    private static readonly Scope GlobexBillingTransactional = Scope.Create(GlobexTenant, BillingApp, TransactionalStream);
+
+    private readonly IntakeMigrationFixture _fixture;
+
+    public PostgresSuppressionImportTests(IntakeMigrationFixture fixture) => _fixture = fixture;
+
+    public async Task InitializeAsync()
+    {
+        await _fixture.ResetAsync();
+        if (!await TableExistsAsync("mailer_suppressions"))
+        {
+            await _fixture.ExecuteAsync(_fixture.ReadMigration("008_suppression.sql"));
+        }
+
+        if (!await TableExistsAsync("mailer_suppression_import_dedupe")
+            || !await TableExistsAsync("mailer_suppression_deletion_audits"))
+        {
+            await _fixture.ExecuteAsync(_fixture.ReadMigration("017_suppression_mutations.sql"));
+        }
+
+        await _fixture.ExecuteAsync(
+            """
+            INSERT INTO mailer_streams (tenant_id, app_id, stream_id, created_at) VALUES
+                ('acme', 'billing', 'marketing', now())
+            ON CONFLICT DO NOTHING;
+            """);
+    }
+
+    public Task DisposeAsync() => Task.CompletedTask;
+
+    [Fact]
+    public async Task ImportCsvAsync_Deduplicates_Same_Scope_Retries_And_Isolates_Distinct_Scopes()
+    {
+        var storeAdapter = new PostgresSuppressionImportStore(_fixture);
+        var service = new SuppressionImportService(storeAdapter, new FixedTimeProvider(BaseTime));
+
+        var initialCsv = string.Join("\n",
+        [
+            "recipient,reason,scope_kind",
+            "retry.user@example.invalid,invalid_recipient,stream",
+            "tenant.user@example.invalid,invalid_recipient,tenant"
+        ]);
+
+        var first = await service.ImportCsvAsync(AcmeBillingTransactional, initialCsv);
+        Assert.Equal(2, first.InsertedCount);
+        Assert.Equal(0, first.DeduplicatedCount);
+        Assert.Equal(0, first.ErrorCount);
+
+        // Exact retry in the same scope is deduplicated.
+        var exactRetry = await service.ImportCsvAsync(AcmeBillingTransactional, initialCsv);
+        Assert.Equal(0, exactRetry.InsertedCount);
+        Assert.Equal(2, exactRetry.DeduplicatedCount);
+
+        // Different CSV payload (different importHash/source_event_id) for the same scope+recipient
+        // is still deduplicated both by service and by the persistent dedupe table.
+        var differentPayloadRetry = "recipient,reason,scope_kind\nRETRY.USER@example.invalid,invalid_recipient,stream\n";
+        var secondRetry = await service.ImportCsvAsync(AcmeBillingTransactional, differentPayloadRetry);
+        Assert.Equal(0, secondRetry.InsertedCount);
+        Assert.Equal(1, secondRetry.DeduplicatedCount);
+
+        // Direct store retry with a fresh source_event_id is also blocked by ux_mailer_suppression_import_dedupe_hash.
+        await using (var context = _fixture.CreateContext())
+        {
+            var store = new SuppressionStore(context);
+            var duplicateRecord = SuppressionRecord.Create(
+                AcmeBillingTransactional,
+                "retry.user@example.invalid",
+                SuppressionReason.InvalidRecipient,
+                "manual_retry",
+                "evt-manual-retry-1",
+                BaseTime.AddMinutes(1));
+            var directInserted = await store.AddImportRangeAsync([duplicateRecord]);
+            Assert.Equal(0, directInserted);
+        }
+
+        // Distinct stream and distinct tenant scopes may each import the same recipient.
+        var marketingImport = await service.ImportCsvAsync(
+            AcmeBillingMarketing,
+            "recipient,reason,scope_kind\nretry.user@example.invalid,invalid_recipient,stream\n");
+        Assert.Equal(1, marketingImport.InsertedCount);
+        Assert.Equal(0, marketingImport.DeduplicatedCount);
+
+        var globexImport = await service.ImportCsvAsync(
+            GlobexBillingTransactional,
+            "recipient,reason,scope_kind\nretry.user@example.invalid,invalid_recipient,stream\n");
+        Assert.Equal(1, globexImport.InsertedCount);
+        Assert.Equal(0, globexImport.DeduplicatedCount);
+
+        var dedupeRowCount = await _fixture.ScalarAsync<long>("SELECT count(*) FROM mailer_suppression_import_dedupe;");
+        Assert.Equal(4L, dedupeRowCount);
+    }
+
+    [Fact]
+    public async Task DeleteAsync_Atomically_Deletes_With_Audit_And_Retains_Complaint_And_Global_Rows()
+    {
+        var storeAdapter = new PostgresSuppressionImportStore(_fixture);
+        var service = new SuppressionImportService(storeAdapter, new FixedTimeProvider(BaseTime));
+
+        var import = await service.ImportCsvAsync(
+            AcmeBillingTransactional,
+            string.Join("\n",
+            [
+                "recipient,reason,scope_kind",
+                "deletable.bounce@example.invalid,invalid_recipient,stream",
+                "retained.complaint@example.invalid,complaint,stream"
+            ]));
+        Assert.Equal(2, import.InsertedCount);
+
+        var bounce = Assert.Single(import.InsertedRecords, r => r.Reason == SuppressionReason.InvalidRecipient);
+        var complaint = Assert.Single(import.InsertedRecords, r => r.Reason == SuppressionReason.Complaint);
+
+        var globalHold = SuppressionRecord.CreateGlobal(
+            "retained.global@example.invalid",
+            SuppressionReason.InvalidRecipient,
+            BaseTime.AddMinutes(-5));
+        await using (var seedContext = _fixture.CreateContext())
+        {
+            var seedStore = new SuppressionStore(seedContext);
+            var write = await seedStore.RecordAsync(globalHold);
+            Assert.Equal(SuppressionWriteStatus.Recorded, write.Status);
+        }
+
+        // Foreign scope and unauthorized actor cannot delete.
+        var foreignAttempt = await service.DeleteAsync(
+            GlobexBillingTransactional,
+            bounce.Id,
+            new SuppressionDeletionRequest("op-1", ["suppression_admin"], "Valid bounce override reason"));
+        Assert.False(foreignAttempt.Deleted);
+        Assert.Equal(SuppressionImportService.NotFoundOrOutOfScopeCode, foreignAttempt.Code);
+
+        // Authorized deletion removes suppression, cascades dedupe row, and writes audit atomically.
+        var deleted = await service.DeleteAsync(
+            AcmeBillingTransactional,
+            bounce.Id,
+            new SuppressionDeletionRequest("op-1", ["suppression_admin"], "Customer verified mailbox recovery"));
+        Assert.True(deleted.Allowed);
+        Assert.True(deleted.Deleted);
+        Assert.Equal(SuppressionImportService.DeletedCode, deleted.Code);
+        Assert.Null(await storeAdapter.FindByIdAsync(bounce.Id, AcmeBillingTransactional));
+
+        var dedupeRemaining = await _fixture.ScalarAsync<long>(
+            $"SELECT count(*) FROM mailer_suppression_import_dedupe WHERE suppression_id = '{bounce.Id}';");
+        Assert.Equal(0L, dedupeRemaining);
+
+        await using (var verifyContext = _fixture.CreateContext())
+        {
+            var verifyStore = new SuppressionStore(verifyContext);
+            var audits = await verifyStore.ListDeletionAuditsAsync(AcmeBillingTransactional);
+            var audit = Assert.Single(audits);
+            Assert.Equal(bounce.Id, audit.SuppressionId);
+            Assert.Equal("op-1", audit.ActorId);
+            Assert.Equal("Customer verified mailbox recovery", audit.DeletionReason);
+            Assert.Equal(BaseTime, audit.DeletedAt);
+            Assert.Equal(64, audit.RecipientHash.Length);
+
+            // Direct store deletion must also retain complaint and global rows without writing audits.
+            Assert.False(await verifyStore.DeleteAsync(
+                complaint.Id,
+                AcmeBillingTransactional,
+                "op-1",
+                "Direct store attempt on complaint",
+                BaseTime.AddMinutes(1)));
+            Assert.False(await verifyStore.DeleteAsync(
+                globalHold.Id,
+                AcmeBillingTransactional,
+                "op-1",
+                "Direct store attempt on global hold",
+                BaseTime.AddMinutes(1)));
+
+            Assert.NotNull(await verifyStore.FindByIdAsync(complaint.Id, AcmeBillingTransactional));
+            Assert.NotNull(await verifyStore.FindByIdAsync(globalHold.Id, AcmeBillingTransactional));
+            Assert.Single(await verifyStore.ListDeletionAuditsAsync(AcmeBillingTransactional));
+        }
+
+        // Service-level deletion also refuses complaint and global rows.
+        var complaintDelete = await service.DeleteAsync(
+            AcmeBillingTransactional,
+            complaint.Id,
+            new SuppressionDeletionRequest("op-1", ["compliance_admin"], "Attempting complaint override"));
+        Assert.False(complaintDelete.Deleted);
+        Assert.Equal(SuppressionImportService.ComplaintDeletionForbiddenCode, complaintDelete.Code);
+
+        var globalDelete = await service.DeleteAsync(
+            AcmeBillingTransactional,
+            globalHold.Id,
+            new SuppressionDeletionRequest("op-1", ["suppression_admin"], "Attempting global override"));
+        Assert.False(globalDelete.Deleted);
+        Assert.Equal(SuppressionImportService.GlobalDeletionForbiddenCode, globalDelete.Code);
+    }
+
+    private async Task<bool> TableExistsAsync(string tableName)
+    {
+        await using var connection = new NpgsqlConnection(_fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT to_regclass(@name) IS NOT NULL", connection);
+        command.Parameters.AddWithValue("@name", tableName);
+        return (bool)(await command.ExecuteScalarAsync())!;
+    }
+
+    private sealed class FixedTimeProvider : TimeProvider
+    {
+        private readonly DateTimeOffset _utcNow;
+
+        public FixedTimeProvider(DateTimeOffset utcNow) => _utcNow = utcNow;
+
+        public override DateTimeOffset GetUtcNow() => _utcNow;
+    }
+
+    private sealed class PostgresSuppressionImportStore : ISuppressionImportStore
+    {
+        private readonly IntakeMigrationFixture _fixture;
+
+        public PostgresSuppressionImportStore(IntakeMigrationFixture fixture) => _fixture = fixture;
+
+        public async Task<IReadOnlyList<SuppressionRecord>> ListAsync(
+            Scope scope,
+            CancellationToken cancellationToken = default)
+        {
+            await using var context = _fixture.CreateContext();
+            var store = new SuppressionStore(context);
+            return await store.ListAsync(scope, SuppressionStore.DefaultQueryLimit, cancellationToken);
+        }
+
+        public async Task<SuppressionRecord?> FindByIdAsync(
+            Guid id,
+            Scope scope,
+            CancellationToken cancellationToken = default)
+        {
+            await using var context = _fixture.CreateContext();
+            var store = new SuppressionStore(context);
+            return await store.FindByIdAsync(id, scope, cancellationToken);
+        }
+
+        public async Task AddRangeAsync(
+            IReadOnlyList<SuppressionRecord> records,
+            CancellationToken cancellationToken = default)
+        {
+            await using var context = _fixture.CreateContext();
+            var store = new SuppressionStore(context);
+            await store.AddImportRangeAsync(records, cancellationToken);
+        }
+
+        public async Task<bool> DeleteAsync(
+            Guid id,
+            Scope scope,
+            SuppressionDeletionAudit audit,
+            CancellationToken cancellationToken = default)
+        {
+            await using var context = _fixture.CreateContext();
+            var store = new SuppressionStore(context);
+            return await store.DeleteAsync(
+                id,
+                scope,
+                audit.ActorId,
+                audit.Reason,
+                audit.DeletedAt,
+                cancellationToken);
         }
     }
 }

@@ -2,6 +2,8 @@ using System;
 using System.Linq;
 using System.Collections.Generic;
 using System.Data;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Mailer.Domain.Suppression;
@@ -34,6 +36,21 @@ public sealed record SuppressionWriteResult(SuppressionWriteStatus Status, Guid 
 
 /// <summary>Read-back evidence for a recipient at a scope: whether any row blocks it and which.</summary>
 public sealed record SuppressionDecision(bool IsSuppressed, IReadOnlyList<SuppressionRecord> Matches);
+
+/// <summary>Persisted audit entry for an authorized non-complaint, non-global suppression deletion.</summary>
+public sealed record SuppressionDeletionAuditEntry(
+    Guid Id,
+    Guid SuppressionId,
+    SuppressionScopeKind ScopeKind,
+    string TenantId,
+    string? AppId,
+    string? StreamId,
+    Scope CallerScope,
+    string RecipientHash,
+    SuppressionReason Reason,
+    string ActorId,
+    string DeletionReason,
+    DateTimeOffset DeletedAt);
 
 /// <summary>
 /// Atomic suppression ledger: idempotent insertion of confirmed blocks and scoped lookups.
@@ -237,6 +254,238 @@ public sealed class SuppressionStore
         return matches.Count > 0 ? matches[0] : null;
     }
 
+    /// <summary>
+    /// Persists a batch of suppression records atomically while enforcing scope + recipient hash
+    /// deduplication via <c>mailer_suppression_import_dedupe</c> and source-event idempotency.
+    /// Returns the number of newly inserted suppression rows.
+    /// </summary>
+    public async Task<int> AddImportRangeAsync(
+        IReadOnlyList<SuppressionRecord> records,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(records);
+        if (records.Count == 0)
+        {
+            return 0;
+        }
+
+        foreach (var record in records)
+        {
+            if (record is null)
+            {
+                throw new ArgumentException("Import records cannot contain null entries.", nameof(records));
+            }
+
+            Validate(record);
+        }
+
+        var database = await GetOpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+
+        var insertedCount = 0;
+        foreach (var record in records)
+        {
+            var normalizedRecipient = record.Recipient.Trim().ToLowerInvariant();
+            var recipientHash = ComputeSha256Hex(normalizedRecipient);
+            var dedupeHash = ComputeImportDedupeHash(
+                record.ScopeKind,
+                record.TenantId,
+                record.AppId,
+                record.StreamId,
+                normalizedRecipient);
+
+            await using var command = new NpgsqlCommand(
+                """
+                WITH ins_suppression AS (
+                    INSERT INTO mailer_suppressions
+                        (id, scope_kind, tenant_id, app_id, stream_id, recipient, reason,
+                         source_namespace, source_event_id, created_at)
+                    SELECT @id, @scope_kind, @tenant_id, @app_id, @stream_id, @recipient, @reason,
+                           @source_namespace, @source_event_id, @created_at
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM mailer_suppression_import_dedupe WHERE dedupe_hash = @dedupe_hash
+                    )
+                    ON CONFLICT (source_namespace, source_event_id) WHERE source_event_id IS NOT NULL DO NOTHING
+                    RETURNING id
+                )
+                INSERT INTO mailer_suppression_import_dedupe
+                    (id, suppression_id, scope_kind, tenant_id, app_id, stream_id,
+                     recipient_hash, dedupe_hash, source_namespace, source_event_id, created_at)
+                SELECT @dedupe_id, ins_suppression.id, @scope_kind, @tenant_id, @app_id, @stream_id,
+                       @recipient_hash, @dedupe_hash, @source_namespace, @source_event_id, @created_at
+                FROM ins_suppression
+                ON CONFLICT (dedupe_hash) DO NOTHING
+                RETURNING suppression_id
+                """,
+                database,
+                transaction);
+
+            command.Parameters.Add("@id", NpgsqlDbType.Uuid).Value = record.Id;
+            command.Parameters.Add("@dedupe_id", NpgsqlDbType.Uuid).Value = Guid.NewGuid();
+            command.Parameters.Add("@scope_kind", NpgsqlDbType.Text).Value = record.ScopeKind.ToString().ToLowerInvariant();
+            command.Parameters.Add("@tenant_id", NpgsqlDbType.Text).Value = Text(record.TenantId);
+            command.Parameters.Add("@app_id", NpgsqlDbType.Text).Value = Text(record.AppId);
+            command.Parameters.Add("@stream_id", NpgsqlDbType.Text).Value = Text(record.StreamId);
+            command.Parameters.Add("@recipient", NpgsqlDbType.Text).Value = record.Recipient;
+            command.Parameters.Add("@reason", NpgsqlDbType.Text).Value = ReasonText(record.Reason);
+            command.Parameters.Add("@source_namespace", NpgsqlDbType.Text).Value = Text(record.SourceNamespace);
+            command.Parameters.Add("@source_event_id", NpgsqlDbType.Text).Value = Text(record.SourceEventId);
+            command.Parameters.Add("@created_at", NpgsqlDbType.TimestampTz).Value = record.CreatedAt;
+            command.Parameters.Add("@recipient_hash", NpgsqlDbType.Text).Value = recipientHash;
+            command.Parameters.Add("@dedupe_hash", NpgsqlDbType.Text).Value = dedupeHash;
+
+            var inserted = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            if (inserted is Guid)
+            {
+                insertedCount++;
+            }
+        }
+
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return insertedCount;
+    }
+
+    /// <summary>
+    /// Atomically deletes a non-complaint, non-global suppression visible to <paramref name="scope"/>
+    /// and writes its immutable audit entry in <c>mailer_suppression_deletion_audits</c>.
+    /// Confirmed complaints and global rows are never deleted.
+    /// </summary>
+    public async Task<bool> DeleteAsync(
+        Guid id,
+        Scope scope,
+        string actorId,
+        string deletionReason,
+        DateTimeOffset deletedAt,
+        CancellationToken cancellationToken = default)
+    {
+        if (scope == default)
+        {
+            throw new ArgumentException("A suppression deletion requires a non-default tenancy grant.", nameof(scope));
+        }
+
+        var trimmedActor = actorId?.Trim() ?? string.Empty;
+        if (trimmedActor.Length is 0 or > 200)
+        {
+            throw new ArgumentException("ActorId must be between 1 and 200 characters.", nameof(actorId));
+        }
+
+        var trimmedReason = deletionReason?.Trim() ?? string.Empty;
+        if (trimmedReason.Length is < 5 or > 500)
+        {
+            throw new ArgumentException("DeletionReason must be between 5 and 500 characters.", nameof(deletionReason));
+        }
+
+        if (id == Guid.Empty)
+        {
+            return false;
+        }
+
+        var database = await GetOpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+
+        await using var command = new NpgsqlCommand(
+            """
+            WITH deleted AS (
+                DELETE FROM mailer_suppressions
+                WHERE id = @id
+                  AND scope_kind <> 'global'
+                  AND reason <> 'complaint'
+                  AND (
+                      (scope_kind = 'tenant' AND tenant_id = @tenant_id)
+                      OR (scope_kind = 'app' AND tenant_id = @tenant_id AND app_id = @app_id)
+                      OR (scope_kind = 'stream' AND tenant_id = @tenant_id AND app_id = @app_id AND stream_id = @stream_id)
+                  )
+                RETURNING id, scope_kind, tenant_id, app_id, stream_id, recipient, reason
+            )
+            INSERT INTO mailer_suppression_deletion_audits
+                (id, suppression_id, scope_kind, tenant_id, app_id, stream_id,
+                 caller_tenant_id, caller_app_id, caller_stream_id,
+                 recipient_hash, reason, actor_id, deletion_reason, deleted_at)
+            SELECT @audit_id, d.id, d.scope_kind, d.tenant_id, d.app_id, d.stream_id,
+                   @tenant_id, @app_id, @stream_id,
+                   encode(sha256(convert_to(lower(btrim(d.recipient)), 'UTF8')), 'hex'),
+                   d.reason, @actor_id, @deletion_reason, @deleted_at
+            FROM deleted d
+            RETURNING suppression_id
+            """,
+            database);
+
+        command.Parameters.Add("@id", NpgsqlDbType.Uuid).Value = id;
+        command.Parameters.Add("@audit_id", NpgsqlDbType.Uuid).Value = Guid.NewGuid();
+        AddScopeParameters(command, scope);
+        command.Parameters.Add("@actor_id", NpgsqlDbType.Text).Value = trimmedActor;
+        command.Parameters.Add("@deletion_reason", NpgsqlDbType.Text).Value = trimmedReason;
+        command.Parameters.Add("@deleted_at", NpgsqlDbType.TimestampTz).Value = deletedAt;
+
+        var deletedId = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        return deletedId is Guid;
+    }
+
+    /// <summary>
+    /// Lists deletion audit entries visible to <paramref name="scope"/>, ordered by deletion time
+    /// and audit id.
+    /// </summary>
+    public async Task<IReadOnlyList<SuppressionDeletionAuditEntry>> ListDeletionAuditsAsync(
+        Scope scope,
+        int limit = DefaultQueryLimit,
+        CancellationToken cancellationToken = default)
+    {
+        if (scope == default)
+        {
+            throw new ArgumentException("A deletion audit query requires a non-default tenancy grant.", nameof(scope));
+        }
+
+        if (limit < 1 || limit > MaxQueryLimit)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(limit),
+                limit,
+                $"Query limit must be between 1 and {MaxQueryLimit}.");
+        }
+
+        var database = await GetOpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT id, suppression_id, scope_kind, tenant_id, app_id, stream_id,
+                   caller_tenant_id, caller_app_id, caller_stream_id,
+                   recipient_hash, reason, actor_id, deletion_reason, deleted_at
+            FROM mailer_suppression_deletion_audits
+            WHERE (scope_kind = 'tenant' AND tenant_id = @tenant_id)
+               OR (scope_kind = 'app' AND tenant_id = @tenant_id AND app_id = @app_id)
+               OR (scope_kind = 'stream' AND tenant_id = @tenant_id AND app_id = @app_id AND stream_id = @stream_id)
+            ORDER BY deleted_at, id
+            LIMIT @limit
+            """,
+            database);
+
+        AddScopeParameters(command, scope);
+        command.Parameters.Add("@limit", NpgsqlDbType.Integer).Value = limit;
+
+        var audits = new List<SuppressionDeletionAuditEntry>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            audits.Add(new SuppressionDeletionAuditEntry(
+                reader.GetGuid(0),
+                reader.GetGuid(1),
+                ParseScope(reader.GetString(2)),
+                reader.GetString(3),
+                reader.IsDBNull(4) ? null : reader.GetString(4),
+                reader.IsDBNull(5) ? null : reader.GetString(5),
+                Scope.Create(
+                    TenantId.Create(reader.GetString(6)),
+                    AppId.Create(reader.GetString(7)),
+                    StreamId.Create(reader.GetString(8))),
+                reader.GetString(9),
+                ParseReason(reader.GetString(10)),
+                reader.GetString(11),
+                reader.GetString(12),
+                reader.GetFieldValue<DateTimeOffset>(13)));
+        }
+
+        return audits;
+    }
+
     private async Task<NpgsqlConnection> GetOpenConnectionAsync(CancellationToken cancellationToken)
     {
         var database = (NpgsqlConnection)_context.Database.GetDbConnection();
@@ -388,4 +637,21 @@ public sealed class SuppressionStore
     };
 
     private static object? Text(string? value) => value is null ? DBNull.Value : (object)value;
+
+    private static string ComputeImportDedupeHash(
+        SuppressionScopeKind scopeKind,
+        string? tenantId,
+        string? appId,
+        string? streamId,
+        string normalizedRecipient)
+    {
+        var canonical = $"{scopeKind}|{tenantId ?? string.Empty}|{appId ?? string.Empty}|{streamId ?? string.Empty}|{normalizedRecipient}";
+        return ComputeSha256Hex(canonical);
+    }
+
+    private static string ComputeSha256Hex(string input)
+    {
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(input));
+        return Convert.ToHexStringLower(bytes);
+    }
 }
