@@ -33,20 +33,19 @@
         "MLR-0188"
       ],
       "plannedFiles": [
-        "services/mailer/src/Mailer.Ports/IAttachmentStore.cs",
         "services/mailer/src/Mailer.Infrastructure/AttachmentMimeComposer.cs",
         "services/mailer/tests/Mailer.Tests/AttachmentComposerTests.cs",
-        "services/mailer/src/Mailer.Infrastructure/Mailer.Infrastructure.csproj",
-        "services/mailer/tests/Mailer.Tests/ArchitectureSchemaTests.cs"
+        "services/mailer/src/Mailer.Infrastructure/Mailer.Infrastructure.csproj"
       ],
       "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0189.md",
-      "briefSha256": "62615941ede6cc47d8ae66234c2fe2e3c123e423e3a8791a6edd08590a4aab26",
-      "assignment": "Reuse the bounded content-store types, the validation policy and the existing MIME library. Exercise private encrypted references with a fixture-backed store and matching clean fixture scan evidence. Limit the fixture to three attachments, 3 MiB of decoded attachment data and 5 MiB for the complete encoded MIME. Verify successful composition and fail-closed behavior for expired, oversized or unavailable content and invalid metadata. Keep attachment composition isolated from the API, worker and canary.",
+      "briefSha256": "b9527dc6e66d3af15fb823c9ab0361d21fc8d4e8188234be3b6abf9f9fc5d406",
+      "assignment": "Use the existing IContentStore interface for bounded reads and content-integrity verification. Reuse the validation policy and the existing MIME library. Keep scan and expiry metadata with the attachment policy and its fixture. Exercise private encrypted references with a fixture-backed store and matching clean fixture scan evidence. Limit the fixture to three attachments, 3 MiB of decoded attachment data and 5 MiB for the complete encoded MIME. Verify successful composition and fail-closed behavior for expired, oversized or unavailable content and invalid metadata. Keep attachment composition isolated from the API, worker and canary.",
       "testCommand": "From services/mailer run dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~AttachmentComposerTests|FullyQualifiedName~ArchitectureSchemaTests|FullyQualifiedName~ArchitectureDependencyTests\" and dotnet build Mailer.sln.",
       "epic": "06 Content & SDK",
       "wave": "W4b",
       "role": "A05",
-      "minutes": 90
+      "minutes": 90,
+      "scopeAdjustment": "Reuse IContentStore. No new public port or change to ArchitectureSchemaTests is required. MLR-0156 retains its claim and all reservations."
     },
     "MLR-0262": {
       "title": "Require matching terminal evidence before payload expiry",
