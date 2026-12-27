@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Mailer.Domain.Usage;
 using Mailer.Domain.Tenancy;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 
 namespace Mailer.Persistence.PostgreSql;
@@ -57,14 +58,19 @@ public sealed class QuotaReservationStore
 
         var reservation = QuotaReservation.Create(Guid.NewGuid(), scope, reservationKey, units, now);
 
+        var activeTransaction = _context.Database.CurrentTransaction;
+        var ownsTransaction = activeTransaction is null;
+
         var database = (NpgsqlConnection)_context.Database.GetDbConnection();
         if (database.State != ConnectionState.Open)
         {
             await database.OpenAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        await using var transaction = await database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        var scopeTransaction = (NpgsqlTransaction)transaction;
+        NpgsqlTransaction? ownedTransaction = ownsTransaction
+            ? (NpgsqlTransaction)await database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false)
+            : null;
+        var scopeTransaction = ownedTransaction ?? (NpgsqlTransaction)activeTransaction!.GetDbTransaction();
         var finished = false;
 
         try
@@ -88,14 +94,24 @@ public sealed class QuotaReservationStore
 
             if (claimed == 0)
             {
-                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
-                finished = true;
+                NpgsqlTransaction? readTransaction;
+                if (ownsTransaction)
+                {
+                    await ownedTransaction!.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                    finished = true;
+                    readTransaction = null;
+                }
+                else
+                {
+                    // ON CONFLICT DO NOTHING leaves the outer transaction healthy; read within it.
+                    readTransaction = scopeTransaction;
+                }
 
-                var existing = await ReadReservationAsync(scope, reservationKey, cancellationToken).ConfigureAwait(false)
+                var existing = await ReadReservationAsync(scope, reservationKey, readTransaction, cancellationToken).ConfigureAwait(false)
                     ?? throw new InvalidOperationException(
-                        "The quota reservation key conflicted but no row is visible after the rollback.");
+                        "The quota reservation key conflicted but no row is visible.");
 
-                var (duplicateUsed, duplicateLimit) = await ReadCounterAsync(scope, transaction: null, cancellationToken)
+                var (duplicateUsed, duplicateLimit) = await ReadCounterAsync(scope, readTransaction, cancellationToken)
                     .ConfigureAwait(false);
 
                 return new QuotaReservationResult(
@@ -133,8 +149,11 @@ public sealed class QuotaReservationStore
 
             if (storedLimit != quotaLimit)
             {
-                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
-                finished = true;
+                if (ownsTransaction)
+                {
+                    await ownedTransaction!.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                    finished = true;
+                }
 
                 throw new InvalidOperationException(
                     $"The quota limit for scope {scope.Tenant.Value}/{scope.App.Value}/{scope.Stream.Value} is fixed at {storedLimit}, not {quotaLimit}.");
@@ -157,10 +176,19 @@ public sealed class QuotaReservationStore
 
             if (updated == 0)
             {
-                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
-                finished = true;
+                NpgsqlTransaction? readTransaction;
+                if (ownsTransaction)
+                {
+                    await ownedTransaction!.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                    finished = true;
+                    readTransaction = null;
+                }
+                else
+                {
+                    readTransaction = scopeTransaction;
+                }
 
-                var (deniedUsed, deniedLimit) = await ReadCounterAsync(scope, transaction: null, cancellationToken)
+                var (deniedUsed, deniedLimit) = await ReadCounterAsync(scope, readTransaction, cancellationToken)
                     .ConfigureAwait(false);
 
                 return new QuotaReservationResult(
@@ -175,8 +203,11 @@ public sealed class QuotaReservationStore
             var (usedUnits, limit) = await ReadCounterAsync(scope, scopeTransaction, cancellationToken)
                 .ConfigureAwait(false);
 
-            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-            finished = true;
+            if (ownsTransaction)
+            {
+                await ownedTransaction!.CommitAsync(cancellationToken).ConfigureAwait(false);
+                finished = true;
+            }
 
             return new QuotaReservationResult(
                 reservation.Id,
@@ -188,11 +219,11 @@ public sealed class QuotaReservationStore
         }
         catch
         {
-            if (!finished)
+            if (ownsTransaction && !finished && ownedTransaction is not null)
             {
                 try
                 {
-                    await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                    await ownedTransaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
                 }
                 catch (InvalidOperationException)
                 {
@@ -201,6 +232,13 @@ public sealed class QuotaReservationStore
             }
 
             throw;
+        }
+        finally
+        {
+            if (ownedTransaction is not null)
+            {
+                await ownedTransaction.DisposeAsync().ConfigureAwait(false);
+            }
         }
     }
 
@@ -278,6 +316,7 @@ public sealed class QuotaReservationStore
     private async Task<Scalar?> ReadReservationAsync(
         Scope scope,
         string reservationKey,
+        NpgsqlTransaction? transaction,
         CancellationToken cancellationToken)
     {
         await using var command = CreateCommand(
@@ -288,7 +327,7 @@ public sealed class QuotaReservationStore
               AND reservation_key = @reservation_key
             """,
             scope,
-            transaction: null,
+            transaction,
             cancellationToken);
 
         command.Parameters.AddWithValue("reservation_key", reservationKey);

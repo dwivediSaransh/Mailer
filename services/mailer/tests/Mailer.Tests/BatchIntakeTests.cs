@@ -172,13 +172,14 @@ public sealed class BatchIntakeTests : IAsyncLifetime
         ProblemDto problem = await ReadBodyAsync<ProblemDto>(interruptedResponse);
         Assert.Equal("urn:mailer:problem:precommit-unavailable", problem.Type);
 
-        // A is already committed (1 message), B charged nothing, C is unprocessed.
-        // Note: because existing QuotaReservationStore and IntakeStore use separate transactions,
-        // a failure inside IntakeStore.SubmitAsync after ReserveAsync leaves C's 1-unit reservation
-        // in mailer_quota_reservations (used_units == 2), which same-key retry reuses without
-        // charging a third unit.
+        // A is already committed (1 message), B charged nothing, C is unprocessed and rolled back
+        // atomically (neither message/outbox/idempotency nor quota reservation/counter for C).
         Assert.Equal(1, await CountAsync("mailer_messages"));
-        Assert.Equal(2, await _fixture.ScalarAsync<int>("SELECT used_units FROM mailer_quota_counters"));
+        Assert.Equal(1, await CountAsync("mailer_recipients"));
+        Assert.Equal(1, await CountAsync("mailer_outbox"));
+        Assert.Equal(1, await CountAsync("mailer_idempotency"));
+        Assert.Equal(1, await CountAsync("mailer_quota_reservations"));
+        Assert.Equal(1, await _fixture.ScalarAsync<int>("SELECT used_units FROM mailer_quota_counters"));
 
         string persistedMessageIdA = (await _fixture.ScalarAsync<Guid>("SELECT id FROM mailer_messages LIMIT 1")).ToString("D");
         string persistedRecipientIdA = (await _fixture.ScalarAsync<Guid>("SELECT id FROM mailer_recipients LIMIT 1")).ToString("D");
@@ -462,6 +463,8 @@ public sealed class BatchIntakeTests : IAsyncLifetime
                 services.AddScoped<IIntakeQuota>(serviceProvider => new QuotaAdapter(
                     new QuotaReservationStore(serviceProvider.GetRequiredService<MailerDbContext>()),
                     1000));
+                services.AddScoped<IIntakeTransaction>(serviceProvider => new IntakeTransactionAdapter(
+                    new IntakeStore(serviceProvider.GetRequiredService<MailerDbContext>())));
                 services.AddScoped<ITemplateVersionReader>(_ => new FakeTemplateReader(
                     PublishTemplate("welcome", 1, "Hello {{name}}"),
                     TemplateVariableSchema.Create(
@@ -684,6 +687,19 @@ public sealed class BatchIntakeTests : IAsyncLifetime
                     _ => IntakeDecision.Conflict
                 });
         }
+    }
+
+    private sealed class IntakeTransactionAdapter : IIntakeTransaction
+    {
+        private readonly IntakeStore _store;
+
+        public IntakeTransactionAdapter(IntakeStore store) => _store = store;
+
+        public Task<T> ExecuteAsync<T>(
+            Func<CancellationToken, Task<T>> action,
+            Func<T, bool> shouldCommit,
+            CancellationToken cancellationToken = default) =>
+            _store.ExecuteInTransactionAsync(action, shouldCommit, cancellationToken);
     }
 
     private sealed class QuotaAdapter : IIntakeQuota

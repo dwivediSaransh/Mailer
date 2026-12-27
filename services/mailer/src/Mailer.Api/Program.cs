@@ -57,7 +57,8 @@ builder.Services.AddScoped<MessageIntakeService>(serviceProvider => new MessageI
     serviceProvider.GetRequiredService<ITemplateVersionReader>(),
     serviceProvider.GetRequiredService<RenderSnapshotService>(),
     IntakeLimits.Default,
-    RecipientValidationMode.Local));
+    RecipientValidationMode.Local,
+    serviceProvider.GetService<IIntakeTransaction>()));
 builder.Services.AddScoped<BatchIntakeService>(serviceProvider => new BatchIntakeService(
     serviceProvider.GetRequiredService<MessageIntakeService>(),
     serviceProvider.GetRequiredService<IMessageStatusReader>(),

@@ -238,9 +238,8 @@ public sealed class IntakeHostTests : IAsyncLifetime
 
                         Assert.Equal(0, await CountAsync("mailer_messages"));
                         Assert.Equal(0, await CountAsync("mailer_idempotency"));
-                        // The quota reservation is a separate pre-commit port with no shared transaction
-                        // (the MLR-0072 limitation), so a 503 may leave its reservation behind; no message
-                        // or idempotency row is acknowledged.
+                        Assert.Equal(0, await CountAsync("mailer_quota_reservations"));
+                        Assert.Equal(0, await CountAsync("mailer_quota_counters"));
                     }
 
     private WebApplicationFactory<Program> CreateFactory() =>
@@ -260,6 +259,8 @@ public sealed class IntakeHostTests : IAsyncLifetime
                 services.AddScoped<IIntakeQuota>(serviceProvider => new QuotaAdapter(
                     new QuotaReservationStore(serviceProvider.GetRequiredService<MailerDbContext>()),
                     1000));
+                services.AddScoped<IIntakeTransaction>(serviceProvider => new IntakeTransactionAdapter(
+                    new IntakeStore(serviceProvider.GetRequiredService<MailerDbContext>())));
                 services.AddScoped<ITemplateVersionReader>(_ => new FakeTemplateReader(
                     PublishTemplate("welcome", 1, "Hello {{name}}"),
                     TemplateVariableSchema.Create(
@@ -441,6 +442,19 @@ public sealed class IntakeHostTests : IAsyncLifetime
                     _ => IntakeDecision.Conflict
                 });
         }
+    }
+
+    private sealed class IntakeTransactionAdapter : IIntakeTransaction
+    {
+        private readonly IntakeStore _store;
+
+        public IntakeTransactionAdapter(IntakeStore store) => _store = store;
+
+        public Task<T> ExecuteAsync<T>(
+            Func<CancellationToken, Task<T>> action,
+            Func<T, bool> shouldCommit,
+            CancellationToken cancellationToken = default) =>
+            _store.ExecuteInTransactionAsync(action, shouldCommit, cancellationToken);
     }
 
     private sealed class QuotaAdapter : IIntakeQuota

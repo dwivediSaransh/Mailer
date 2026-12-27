@@ -60,6 +60,64 @@ public sealed class IntakeStore
     }
 
     /// <summary>
+    /// Executes <paramref name="action"/> inside a single PostgreSQL transaction on the shared
+    /// <see cref="MailerDbContext"/>, committing only when <paramref name="shouldCommit"/> returns
+    /// <c>true</c> and rolling back on rejection or exception. If a transaction is already active,
+    /// participates in it without starting a nested transaction.
+    /// </summary>
+    public async Task<T> ExecuteInTransactionAsync<T>(
+        Func<CancellationToken, Task<T>> action,
+        Func<T, bool> shouldCommit,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        ArgumentNullException.ThrowIfNull(shouldCommit);
+
+        if (_context.Database.CurrentTransaction is not null)
+        {
+            return await action(cancellationToken).ConfigureAwait(false);
+        }
+
+        await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            T result = await action(cancellationToken).ConfigureAwait(false);
+
+            if (_context.Database.CurrentTransaction is not null)
+            {
+                if (shouldCommit(result))
+                {
+                    await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                    _context.ChangeTracker.Clear();
+                }
+            }
+
+            return result;
+        }
+        catch
+        {
+            if (_context.Database.CurrentTransaction is not null)
+            {
+                try
+                {
+                    await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (InvalidOperationException)
+                {
+                    // The transaction already completed or rolled back.
+                }
+            }
+
+            _context.ChangeTracker.Clear();
+            throw;
+        }
+    }
+
+    /// <summary>
     /// Submits one intake atomically. The message must not be expired, the key retention must be
     /// strictly in the future, and the key must be a single opaque token of at most 255 characters
     /// with no whitespace or control characters. On success the returned id is the newly committed
@@ -99,6 +157,9 @@ public sealed class IntakeStore
 
         ValidateKey(idempotencyKey);
 
+        var activeTransaction = _context.Database.CurrentTransaction;
+        var ownsTransaction = activeTransaction is null;
+
         var existing = await FindKeyAsync(message, idempotencyKey, cancellationToken).ConfigureAwait(false);
         if (existing is not null)
         {
@@ -110,13 +171,52 @@ public sealed class IntakeStore
             // Retention window closed: the key may be reused. The delete happens inside the same
             // transaction as the new rows, so a crash before commit leaves the old key and message
             // intact and nothing half-written.
-            await using var expiryTransaction =
-                await _context.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-            _context.IdempotencyKeys.Remove(existing);
-            await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-            await InsertNewIntakeAsync(message, idempotencyKey, keyExpiresAt, now, cancellationToken)
-                .ConfigureAwait(false);
-            await expiryTransaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            if (ownsTransaction)
+            {
+                await using var expiryTransaction =
+                    await _context.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+                _context.IdempotencyKeys.Remove(existing);
+                await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                await InsertNewIntakeAsync(message, idempotencyKey, keyExpiresAt, now, cancellationToken)
+                    .ConfigureAwait(false);
+                await expiryTransaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                _context.IdempotencyKeys.Remove(existing);
+                await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                await InsertNewIntakeAsync(message, idempotencyKey, keyExpiresAt, now, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            return new IntakeStoreResult(
+                message.Id,
+                message.ContentHash,
+                now,
+                IntakeStoreDecision.Accepted);
+        }
+
+        if (!ownsTransaction)
+        {
+            try
+            {
+                await InsertNewIntakeAsync(message, idempotencyKey, keyExpiresAt, now, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (DbUpdateException exception) when (IsIdempotencyKeyConflict(exception))
+            {
+                await activeTransaction!.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                await activeTransaction.DisposeAsync().ConfigureAwait(false);
+                _context.ChangeTracker.Clear();
+
+                var winner = await FindKeyAsync(message, idempotencyKey, CancellationToken.None).ConfigureAwait(false);
+                if (winner is null)
+                {
+                    throw;
+                }
+
+                return Classify(message, idempotencyKey, winner, now);
+            }
 
             return new IntakeStoreResult(
                 message.Id,
