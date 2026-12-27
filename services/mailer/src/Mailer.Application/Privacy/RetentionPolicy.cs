@@ -14,7 +14,9 @@ public enum RetentionArtifactKind
 {
     RenderedContent = 0,
     SuppressionFact = 1,
-    AuditFact = 2
+    AuditFact = 2,
+    EventFact = 3,
+    DedupeFact = 4
 }
 
 /// <summary>
@@ -46,7 +48,10 @@ public enum RetentionBlockReason
     InsufficientTimestampEvidence = 6,
     PreservedSuppressionFact = 7,
     PreservedAuditFact = 8,
-    InvalidArtifactKind = 9
+    InvalidArtifactKind = 9,
+    PreservedEventFact = 10,
+    PreservedDedupeFact = 11,
+    ActiveLease = 12
 }
 
 /// <summary>
@@ -54,6 +59,18 @@ public enum RetentionBlockReason
 /// callers must provide a positive, finite <see cref="RenderedContentTtl"/>.
 /// </summary>
 public sealed record RetentionPolicyInput(TimeSpan? RenderedContentTtl);
+
+/// <summary>
+/// Immutable per-recipient settlement evidence for multi-recipient rendered-content retention evaluation.
+/// Every recipient must be in a settled terminal state with a trustworthy UTC <see cref="TerminalAt"/>
+/// timestamp, no active lease, and no retryable state.
+/// </summary>
+public sealed record RetentionRecipientSettlement(
+    Guid RecipientId,
+    OutboxState? DispatchState,
+    DateTimeOffset? TerminalAt,
+    bool HasActiveLease = false,
+    bool IsRetryable = false);
 
 /// <summary>
 /// Immutable candidate record for pure rendered-content retention evaluation.
@@ -66,11 +83,14 @@ public sealed record RetentionContentCandidate(
     DateTimeOffset? RenderedAt,
     DateTimeOffset? TerminalAt,
     bool IsHeld,
-    string? HoldReason = null);
+    string? HoldReason = null,
+    bool HasActiveLease = false,
+    bool IsRetryable = false,
+    IReadOnlyList<RetentionRecipientSettlement>? Recipients = null);
 
 /// <summary>
 /// Pure, side-effect-free retention eligibility decision.
-/// Minimal suppression and audit facts are always marked for preservation.
+/// Minimal suppression, event, dedupe, and audit facts are always marked for preservation.
 /// </summary>
 public sealed record RetentionDecision(
     Guid MessageId,
@@ -84,7 +104,9 @@ public sealed record RetentionDecision(
     DateTimeOffset EvaluatedAt,
     DateTimeOffset? AnchorTimestamp,
     DateTimeOffset? CutoffTimestamp,
-    string AuditReason);
+    string AuditReason,
+    bool PreserveEventFacts = true,
+    bool PreserveDedupeFacts = true);
 
 /// <summary>
 /// Pure retention selection policy for expiring rendered content using an explicit caller-supplied
@@ -109,7 +131,7 @@ public static class RetentionPolicy
         ArgumentNullException.ThrowIfNull(clock);
 
         DateTimeOffset now = clock.GetUtcNow();
-        if (now == default)
+        if (now == default || now.Offset != TimeSpan.Zero)
         {
             return Block(
                 candidate,
@@ -117,7 +139,7 @@ public static class RetentionPolicy
                 now,
                 anchorTimestamp: null,
                 cutoffTimestamp: null,
-                "retention_blocked reason=invalid_clock_timestamp: supplied clock returned default timestamp.");
+                "retention_blocked reason=invalid_clock_timestamp: supplied clock must return a non-default UTC timestamp.");
         }
 
         if (policy is null || policy.RenderedContentTtl is null)
@@ -178,6 +200,28 @@ public static class RetentionPolicy
                 "retention_blocked reason=preserved_audit_fact: minimal audit facts are preserved and never expired.");
         }
 
+        if (candidate.ArtifactKind == RetentionArtifactKind.EventFact)
+        {
+            return Block(
+                candidate,
+                RetentionBlockReason.PreservedEventFact,
+                now,
+                anchorTimestamp: null,
+                cutoffTimestamp: cutoff,
+                "retention_blocked reason=preserved_event_fact: minimal message and delivery event facts are preserved and never expired.");
+        }
+
+        if (candidate.ArtifactKind == RetentionArtifactKind.DedupeFact)
+        {
+            return Block(
+                candidate,
+                RetentionBlockReason.PreservedDedupeFact,
+                now,
+                anchorTimestamp: null,
+                cutoffTimestamp: cutoff,
+                "retention_blocked reason=preserved_dedupe_fact: idempotency, replay, and dedupe facts are preserved and never expired.");
+        }
+
         if (candidate.IsHeld || !string.IsNullOrWhiteSpace(candidate.HoldReason))
         {
             return Block(
@@ -189,9 +233,29 @@ public static class RetentionPolicy
                 $"retention_blocked reason=held_record message_id={candidate.MessageId}: record is under an active hold.");
         }
 
-        if (candidate.DispatchState is not OutboxState state
-            || !Enum.IsDefined(state)
-            || state is OutboxState.Pending or OutboxState.InProgress or OutboxState.Unknown)
+        if (candidate.HasActiveLease)
+        {
+            return Block(
+                candidate,
+                RetentionBlockReason.ActiveLease,
+                now,
+                anchorTimestamp: null,
+                cutoffTimestamp: cutoff,
+                $"retention_blocked reason=active_lease message_id={candidate.MessageId}: record has an active dispatch lease.");
+        }
+
+        if (candidate.IsRetryable)
+        {
+            return Block(
+                candidate,
+                RetentionBlockReason.InFlightOrUnsettled,
+                now,
+                anchorTimestamp: null,
+                cutoffTimestamp: cutoff,
+                $"retention_blocked reason=retryable_attempt message_id={candidate.MessageId}: retryable records remain ineligible.");
+        }
+
+        if (!IsSettledTerminalState(candidate.DispatchState))
         {
             return Block(
                 candidate,
@@ -202,7 +266,7 @@ public static class RetentionPolicy
                 $"retention_blocked reason=in_flight_or_unsettled state={candidate.DispatchState?.ToString() ?? "missing"}: only settled terminal records are eligible.");
         }
 
-        if (candidate.RenderedAt is not DateTimeOffset renderedAt || renderedAt == default)
+        if (candidate.RenderedAt is not DateTimeOffset renderedAt || renderedAt == default || renderedAt.Offset != TimeSpan.Zero)
         {
             return Block(
                 candidate,
@@ -210,7 +274,7 @@ public static class RetentionPolicy
                 now,
                 anchorTimestamp: null,
                 cutoffTimestamp: cutoff,
-                "retention_blocked reason=missing_rendered_at: rendered timestamp is required.");
+                "retention_blocked reason=invalid_rendered_at: trustworthy UTC rendered timestamp is required.");
         }
 
         if (renderedAt > now)
@@ -227,40 +291,112 @@ public static class RetentionPolicy
         DateTimeOffset anchor = renderedAt;
         if (candidate.TerminalAt is DateTimeOffset terminalAt)
         {
-            if (terminalAt == default)
+            RetentionDecision? blocked = ValidateTerminalTimestamp(
+                terminalAt, renderedAt, now, candidate, cutoff, "terminal_at");
+            if (blocked is not null)
+            {
+                return blocked;
+            }
+
+            if (terminalAt > anchor)
+            {
+                anchor = terminalAt;
+            }
+        }
+
+        if (candidate.Recipients is not null)
+        {
+            if (candidate.Recipients.Count == 0)
             {
                 return Block(
                     candidate,
-                    RetentionBlockReason.InsufficientTimestampEvidence,
+                    RetentionBlockReason.InFlightOrUnsettled,
                     now,
                     anchorTimestamp: null,
                     cutoffTimestamp: cutoff,
-                    "retention_blocked reason=default_terminal_at: terminal timestamp cannot be default when supplied.");
+                    $"retention_blocked reason=missing_recipient_settlement message_id={candidate.MessageId}: settled status is required for every recipient.");
             }
 
-            if (terminalAt < renderedAt)
+            foreach (RetentionRecipientSettlement? recipient in candidate.Recipients)
             {
-                return Block(
-                    candidate,
-                    RetentionBlockReason.InsufficientTimestampEvidence,
-                    now,
-                    anchorTimestamp: terminalAt,
-                    cutoffTimestamp: cutoff,
-                    $"retention_blocked reason=contradictory_timestamps rendered_at={renderedAt:O} terminal_at={terminalAt:O}: terminal timestamp precedes render timestamp.");
-            }
+                if (recipient is null)
+                {
+                    return Block(
+                        candidate,
+                        RetentionBlockReason.InFlightOrUnsettled,
+                        now,
+                        anchorTimestamp: null,
+                        cutoffTimestamp: cutoff,
+                        $"retention_blocked reason=null_recipient_settlement message_id={candidate.MessageId}: recipient settlement evidence cannot be null.");
+                }
 
-            if (terminalAt > now)
-            {
-                return Block(
-                    candidate,
-                    RetentionBlockReason.InsufficientTimestampEvidence,
-                    now,
-                    anchorTimestamp: terminalAt,
-                    cutoffTimestamp: cutoff,
-                    $"retention_blocked reason=future_terminal_at terminal_at={terminalAt:O} now={now:O}: terminal timestamp cannot be in the future.");
-            }
+                if (recipient.RecipientId == Guid.Empty)
+                {
+                    return Block(
+                        candidate,
+                        RetentionBlockReason.InsufficientTimestampEvidence,
+                        now,
+                        anchorTimestamp: null,
+                        cutoffTimestamp: cutoff,
+                        $"retention_blocked reason=missing_recipient_id message_id={candidate.MessageId}: recipient identifier is required.");
+                }
 
-            anchor = terminalAt;
+                if (recipient.HasActiveLease)
+                {
+                    return Block(
+                        candidate,
+                        RetentionBlockReason.ActiveLease,
+                        now,
+                        anchorTimestamp: null,
+                        cutoffTimestamp: cutoff,
+                        $"retention_blocked reason=active_recipient_lease message_id={candidate.MessageId} recipient_id={recipient.RecipientId}: recipient has an active lease.");
+                }
+
+                if (recipient.IsRetryable)
+                {
+                    return Block(
+                        candidate,
+                        RetentionBlockReason.InFlightOrUnsettled,
+                        now,
+                        anchorTimestamp: null,
+                        cutoffTimestamp: cutoff,
+                        $"retention_blocked reason=retryable_recipient message_id={candidate.MessageId} recipient_id={recipient.RecipientId}: retryable recipient keeps payload ineligible.");
+                }
+
+                if (!IsSettledTerminalState(recipient.DispatchState))
+                {
+                    return Block(
+                        candidate,
+                        RetentionBlockReason.InFlightOrUnsettled,
+                        now,
+                        anchorTimestamp: null,
+                        cutoffTimestamp: cutoff,
+                        $"retention_blocked reason=unsettled_recipient message_id={candidate.MessageId} recipient_id={recipient.RecipientId} state={recipient.DispatchState?.ToString() ?? "missing"}: every recipient must be settled.");
+                }
+
+                if (recipient.TerminalAt is not DateTimeOffset recipientTerminalAt)
+                {
+                    return Block(
+                        candidate,
+                        RetentionBlockReason.InsufficientTimestampEvidence,
+                        now,
+                        anchorTimestamp: null,
+                        cutoffTimestamp: cutoff,
+                        $"retention_blocked reason=missing_recipient_terminal_at message_id={candidate.MessageId} recipient_id={recipient.RecipientId}: settled terminal timestamp is required for every recipient.");
+                }
+
+                RetentionDecision? blocked = ValidateTerminalTimestamp(
+                    recipientTerminalAt, renderedAt, now, candidate, cutoff, $"recipient_terminal_at({recipient.RecipientId})");
+                if (blocked is not null)
+                {
+                    return blocked;
+                }
+
+                if (recipientTerminalAt > anchor)
+                {
+                    anchor = recipientTerminalAt;
+                }
+            }
         }
 
         if (anchor <= cutoff)
@@ -277,7 +413,9 @@ public static class RetentionPolicy
                 EvaluatedAt: now,
                 AnchorTimestamp: anchor,
                 CutoffTimestamp: cutoff,
-                AuditReason: $"retention_eligible message_id={candidate.MessageId} anchor={anchor:O} cutoff={cutoff:O} ttl={ttl}: rendered content reached explicit TTL cutoff; suppression and audit facts preserved.");
+                AuditReason: $"retention_eligible message_id={candidate.MessageId} anchor={anchor:O} cutoff={cutoff:O} ttl={ttl}: rendered content reached explicit TTL cutoff; suppression, event, dedupe, and audit facts preserved.",
+                PreserveEventFacts: true,
+                PreserveDedupeFacts: true);
         }
 
         return new RetentionDecision(
@@ -292,7 +430,58 @@ public static class RetentionPolicy
             EvaluatedAt: now,
             AnchorTimestamp: anchor,
             CutoffTimestamp: cutoff,
-            AuditReason: $"retention_retained message_id={candidate.MessageId} anchor={anchor:O} cutoff={cutoff:O} ttl={ttl}: rendered content is still within explicit TTL window.");
+            AuditReason: $"retention_retained message_id={candidate.MessageId} anchor={anchor:O} cutoff={cutoff:O} ttl={ttl}: rendered content is still within explicit TTL window.",
+            PreserveEventFacts: true,
+            PreserveDedupeFacts: true);
+    }
+
+    private static bool IsSettledTerminalState(OutboxState? dispatchState) =>
+        dispatchState is OutboxState state
+        && Enum.IsDefined(state)
+        && state is OutboxState.Sent or OutboxState.Failed;
+
+    private static RetentionDecision? ValidateTerminalTimestamp(
+        DateTimeOffset terminalAt,
+        DateTimeOffset renderedAt,
+        DateTimeOffset now,
+        RetentionContentCandidate candidate,
+        DateTimeOffset cutoff,
+        string label)
+    {
+        if (terminalAt == default || terminalAt.Offset != TimeSpan.Zero)
+        {
+            return Block(
+                candidate,
+                RetentionBlockReason.InsufficientTimestampEvidence,
+                now,
+                anchorTimestamp: null,
+                cutoffTimestamp: cutoff,
+                $"retention_blocked reason=invalid_{label}: trustworthy UTC terminal timestamp is required.");
+        }
+
+        if (terminalAt < renderedAt)
+        {
+            return Block(
+                candidate,
+                RetentionBlockReason.InsufficientTimestampEvidence,
+                now,
+                anchorTimestamp: terminalAt,
+                cutoffTimestamp: cutoff,
+                $"retention_blocked reason=contradictory_timestamps field={label} rendered_at={renderedAt:O} terminal_at={terminalAt:O}: terminal timestamp precedes render timestamp.");
+        }
+
+        if (terminalAt > now)
+        {
+            return Block(
+                candidate,
+                RetentionBlockReason.InsufficientTimestampEvidence,
+                now,
+                anchorTimestamp: terminalAt,
+                cutoffTimestamp: cutoff,
+                $"retention_blocked reason=future_terminal_at field={label} terminal_at={terminalAt:O} now={now:O}: terminal timestamp cannot be in the future.");
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -341,5 +530,7 @@ public static class RetentionPolicy
             EvaluatedAt: evaluatedAt,
             AnchorTimestamp: anchorTimestamp,
             CutoffTimestamp: cutoffTimestamp,
-            AuditReason: auditReason);
+            AuditReason: auditReason,
+            PreserveEventFacts: true,
+            PreserveDedupeFacts: true);
 }
