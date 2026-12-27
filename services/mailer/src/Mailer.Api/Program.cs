@@ -57,7 +57,8 @@ builder.Services.AddScoped<MessageIntakeService>(serviceProvider => new MessageI
     serviceProvider.GetRequiredService<ITemplateVersionReader>(),
     serviceProvider.GetRequiredService<RenderSnapshotService>(),
     IntakeLimits.Default,
-    RecipientValidationMode.Local));
+    RecipientValidationMode.Local,
+    serviceProvider.GetService<IIntakeTransaction>()));
 builder.Services.AddScoped<BatchIntakeService>(serviceProvider => new BatchIntakeService(
     serviceProvider.GetRequiredService<MessageIntakeService>(),
     serviceProvider.GetRequiredService<IMessageStatusReader>(),
@@ -79,6 +80,15 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapMessageIntakeEndpoints();
 app.MapBatchEndpoints();
 app.MapMessageStatusEndpoints();
+if (builder.Configuration.GetValue<bool>("Mailer:Endpoints:UnsubscribeEnabled"))
+{
+    app.MapUnsubscribeEndpoints();
+}
+
+if (builder.Configuration.GetValue<bool>("Mailer:Endpoints:SuppressionsEnabled"))
+{
+    app.MapSuppressionEndpoints();
+}
 
 app.Logger.LogInformation(
     "Mailer API host started; GET /health is available. Local transport: SMTP {SmtpHost}, " +

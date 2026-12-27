@@ -27,7 +27,8 @@ public sealed class MimeComposerTests
         string from = From,
         string to = To,
         string envelopeFrom = EnvelopeFrom,
-        DateTimeOffset? date = null) =>
+        DateTimeOffset? date = null,
+        UnsubscribeHeaderRequest? unsubscribe = null) =>
         new()
         {
             From = from,
@@ -40,6 +41,7 @@ public sealed class MimeComposerTests
             MessageId = messageId ?? FixedMessageId,
             Date = date ?? FixedDate,
             Bcc = bcc is null ? Array.Empty<string>() : bcc.ToArray(),
+            Unsubscribe = unsubscribe,
         };
 
     private static ComposedMime Compose(
@@ -52,9 +54,10 @@ public sealed class MimeComposerTests
         string from = From,
         string to = To,
         string envelopeFrom = EnvelopeFrom,
-        DateTimeOffset? date = null) =>
+        DateTimeOffset? date = null,
+        UnsubscribeHeaderRequest? unsubscribe = null) =>
         new MimeComposer().Compose(
-            Request(replyTo, messageId, bcc, subject, plain, html, from, to, envelopeFrom, date));
+            Request(replyTo, messageId, bcc, subject, plain, html, from, to, envelopeFrom, date, unsubscribe));
 
     private static MimeMessage Parse(ComposedMime mime)
     {
@@ -341,5 +344,97 @@ public sealed class MimeComposerTests
             Alternative(message).Boundary,
             Alternative(Parse(second)).Boundary);
         Assert.Equal(first.ContentHash, second.ContentHash);
+    }
+
+    [Fact]
+    public void Marketing_Unsubscribe_Emits_Serialized_Rfc8058_Header_Pair()
+    {
+        var unsubscribe = new UnsubscribeHeaderRequest
+        {
+            MailClass = UnsubscribeMailClass.Marketing,
+            EndpointUri = new Uri("https://api.mailer.invalid/v1/unsubscribe?channel=email"),
+            SignedToken = "opaque-signed-token.v1",
+        };
+
+        ComposedMime mime = Compose(unsubscribe: unsubscribe);
+        string raw = Encoding.UTF8.GetString(mime.Bytes);
+
+        // Unfold RFC 5322 continuation lines before checking the serialized header wire format.
+        string unfolded = raw.Replace("\r\n\t", string.Empty, StringComparison.Ordinal)
+                             .Replace("\r\n ", " ", StringComparison.Ordinal);
+
+        Assert.Contains(
+            "List-Unsubscribe: <https://api.mailer.invalid/v1/unsubscribe?channel=email&token=opaque-signed-token.v1>\r\n",
+            unfolded,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n",
+            raw,
+            StringComparison.Ordinal);
+
+        using MimeMessage message = Parse(mime);
+        Assert.Equal(
+            "<https://api.mailer.invalid/v1/unsubscribe?channel=email&token=opaque-signed-token.v1>",
+            message.Headers[HeaderId.ListUnsubscribe]);
+        Assert.Equal("List-Unsubscribe=One-Click", message.Headers[HeaderId.ListUnsubscribePost]);
+    }
+
+    [Fact]
+    public void Marketing_Unsubscribe_Produces_Deterministic_Bytes_And_Hash()
+    {
+        var unsubscribe = new UnsubscribeHeaderRequest
+        {
+            MailClass = UnsubscribeMailClass.Marketing,
+            EndpointUri = new Uri("https://api.mailer.invalid/v1/unsubscribe"),
+            SignedToken = "deterministic-token.v1",
+        };
+
+        ComposedMime first = Compose(unsubscribe: unsubscribe);
+        ComposedMime second = Compose(unsubscribe: unsubscribe);
+
+        Assert.Equal(first.Bytes, second.Bytes);
+        Assert.Equal(first.ContentHash, second.ContentHash);
+        Assert.Equal(first.ByteLength, second.ByteLength);
+    }
+
+    [Fact]
+    public void Transactional_Or_Omitted_Unsubscribe_Leaves_Default_Output_Unchanged()
+    {
+        ComposedMime baseline = Compose();
+        ComposedMime transactional = Compose(unsubscribe: new UnsubscribeHeaderRequest
+        {
+            MailClass = UnsubscribeMailClass.Transactional,
+            EndpointUri = new Uri("https://api.mailer.invalid/v1/unsubscribe"),
+            SignedToken = "ignored-token",
+        });
+
+        Assert.Equal(baseline.Bytes, transactional.Bytes);
+        Assert.Equal(baseline.ContentHash, transactional.ContentHash);
+
+        using MimeMessage message = Parse(transactional);
+        Assert.False(message.Headers.Contains(HeaderId.ListUnsubscribe));
+        Assert.False(message.Headers.Contains(HeaderId.ListUnsubscribePost));
+    }
+
+    [Theory]
+    [InlineData("http://api.mailer.invalid/v1/unsubscribe", "valid-token")]
+    [InlineData("https://api.mailer.invalid/v1/unsubscribe?token=preexisting", "valid-token")]
+    [InlineData("https://api.mailer.invalid/v1/unsubscribe#frag", "valid-token")]
+    [InlineData("https://api.mailer.invalid/v1/unsubscribe", "bad\r\ntoken")]
+    [InlineData("https://api.mailer.invalid/v1/unsubscribe", "bad<token>")]
+    [InlineData("https://api.mailer.invalid/v1/unsubscribe", "")]
+    [InlineData(null, "valid-token")]
+    public void Marketing_Unsubscribe_Rejects_Unsafe_Headers_And_Invalid_Requests(
+        string? endpointUri,
+        string token)
+    {
+        var request = Request(unsubscribe: new UnsubscribeHeaderRequest
+        {
+            MailClass = UnsubscribeMailClass.Marketing,
+            EndpointUri = endpointUri is null ? null : new Uri(endpointUri),
+            SignedToken = token,
+        });
+
+        Assert.Throws<ArgumentException>(() => new MimeComposer().Compose(request));
     }
 }

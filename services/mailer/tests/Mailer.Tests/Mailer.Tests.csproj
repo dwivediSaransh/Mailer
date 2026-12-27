@@ -25,6 +25,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../../samples/dotnet/SourceOutboxSample.cs" Link="Samples/SourceOutboxSample.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Every existing library plus both hosts, so the test project exercises the full graph. -->
     <ProjectReference Include="../../src/Mailer.Domain/Mailer.Domain.csproj" />
     <ProjectReference Include="../../src/Mailer.Contracts/Mailer.Contracts.csproj" />

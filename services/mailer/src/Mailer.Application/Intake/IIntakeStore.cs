@@ -143,3 +143,17 @@ public interface IIntakeStore
     /// <exception cref="Db.UpdateException">The database rejected the write and the transaction was rolled back.</exception>
     Task<IntakeResult> SubmitAsync(IntakeCommand command, CancellationToken cancellationToken = default);
 }
+
+/// <summary>
+/// Optional atomic transaction boundary for quota reservation and intake persistence. When
+/// supplied by the composition root, <see cref="MessageIntakeService"/> executes quota reservation
+/// and intake submission inside one database transaction so any pre-commit failure or rejection
+/// leaves neither quota nor message rows behind.
+/// </summary>
+public interface IIntakeTransaction
+{
+    Task<T> ExecuteAsync<T>(
+        Func<CancellationToken, Task<T>> action,
+        Func<T, bool> shouldCommit,
+        CancellationToken cancellationToken = default);
+}
