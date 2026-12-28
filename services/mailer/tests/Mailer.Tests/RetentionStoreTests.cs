@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using Mailer.Contracts;
 using Mailer.Domain.Messages;
 using Mailer.Domain.Tenancy;
 using Mailer.Persistence.PostgreSql;
@@ -465,6 +466,141 @@ public sealed class RetentionStoreTests : IClassFixture<IntakeMigrationFixture>,
             "23001");
     }
 
+    [Theory]
+    [InlineData(OutboxState.Sent, DeliveryEventType.Queued)]
+    [InlineData(OutboxState.Sent, DeliveryEventType.Leased)]
+    [InlineData(OutboxState.Sent, DeliveryEventType.NotAcceptedTransient)]
+    [InlineData(OutboxState.Sent, DeliveryEventType.Unknown)]
+    [InlineData(OutboxState.Sent, DeliveryEventType.Delay)]
+    [InlineData(OutboxState.Failed, DeliveryEventType.Queued)]
+    [InlineData(OutboxState.Failed, DeliveryEventType.NotAcceptedTransient)]
+    [InlineData(OutboxState.Failed, DeliveryEventType.Unknown)]
+    public async Task Nonterminal_Event_Alone_Cannot_Settle_Recipient_Even_When_Outbox_Appears_Terminal(
+        OutboxState outboxState,
+        DeliveryEventType nonterminalEventType)
+    {
+        DateTimeOffset renderedAt = Now.AddDays(-10);
+        DateTimeOffset eventAt = Now.AddDays(-9);
+        Guid messageId = await SeedMessageWithEventsAsync(
+            AcmeScope,
+            renderedAt,
+            outboxState,
+            new[] { (nonterminalEventType, eventAt, false) });
+
+        await using var context = _fixture.CreateContext();
+        var store = new RetentionStore(context);
+
+        RetentionExpiryResult result = await store.ExpireEligiblePayloadAsync(
+            messageId, AcmeScope, ExplicitTtl, new FixedTimeProvider(Now));
+
+        Assert.Equal(RetentionExpiryStatus.Blocked, result.Status);
+        Assert.Equal(RetentionExpiryBlockReason.InsufficientTimestampEvidence, result.Reason);
+        Assert.True(await store.HasEncryptedPayloadAsync(messageId, AcmeScope));
+        Assert.Equal(0L, await CountAsync("mailer_retention_audit", messageId));
+    }
+
+    [Theory]
+    [InlineData(OutboxState.Sent, DeliveryEventType.AcceptedByTransport)]
+    [InlineData(OutboxState.Failed, DeliveryEventType.NotAcceptedPermanent)]
+    [InlineData(OutboxState.Failed, DeliveryEventType.PolicyBlocked)]
+    public async Task Quarantined_Terminal_Event_Alone_Cannot_Settle_Recipient(
+        OutboxState outboxState,
+        DeliveryEventType terminalEventType)
+    {
+        DateTimeOffset renderedAt = Now.AddDays(-10);
+        DateTimeOffset eventAt = Now.AddDays(-9);
+        Guid messageId = await SeedMessageWithEventsAsync(
+            AcmeScope,
+            renderedAt,
+            outboxState,
+            new[] { (terminalEventType, eventAt, true) });
+
+        await using var context = _fixture.CreateContext();
+        var store = new RetentionStore(context);
+
+        RetentionExpiryResult result = await store.ExpireEligiblePayloadAsync(
+            messageId, AcmeScope, ExplicitTtl, new FixedTimeProvider(Now));
+
+        Assert.Equal(RetentionExpiryStatus.Blocked, result.Status);
+        Assert.Equal(RetentionExpiryBlockReason.InsufficientTimestampEvidence, result.Reason);
+        Assert.True(await store.HasEncryptedPayloadAsync(messageId, AcmeScope));
+        Assert.Equal(0L, await CountAsync("mailer_retention_audit", messageId));
+    }
+
+    [Theory]
+    [InlineData(OutboxState.Sent, DeliveryEventType.NotAcceptedPermanent)]
+    [InlineData(OutboxState.Sent, DeliveryEventType.PolicyBlocked)]
+    [InlineData(OutboxState.Sent, DeliveryEventType.RemoteAccepted)]
+    [InlineData(OutboxState.Sent, DeliveryEventType.Bounce)]
+    [InlineData(OutboxState.Sent, DeliveryEventType.Complaint)]
+    [InlineData(OutboxState.Failed, DeliveryEventType.AcceptedByTransport)]
+    [InlineData(OutboxState.Failed, DeliveryEventType.Bounce)]
+    public async Task Mismatched_Or_Remote_Event_Alone_Cannot_Settle_Recipient(
+        OutboxState outboxState,
+        DeliveryEventType eventType)
+    {
+        DateTimeOffset renderedAt = Now.AddDays(-10);
+        DateTimeOffset eventAt = Now.AddDays(-9);
+        Guid messageId = await SeedMessageWithEventsAsync(
+            AcmeScope,
+            renderedAt,
+            outboxState,
+            new[] { (eventType, eventAt, false) });
+
+        await using var context = _fixture.CreateContext();
+        var store = new RetentionStore(context);
+
+        RetentionExpiryResult result = await store.ExpireEligiblePayloadAsync(
+            messageId, AcmeScope, ExplicitTtl, new FixedTimeProvider(Now));
+
+        Assert.Equal(RetentionExpiryStatus.Blocked, result.Status);
+        Assert.Equal(RetentionExpiryBlockReason.InsufficientTimestampEvidence, result.Reason);
+        Assert.True(await store.HasEncryptedPayloadAsync(messageId, AcmeScope));
+        Assert.Equal(0L, await CountAsync("mailer_retention_audit", messageId));
+    }
+
+    [Theory]
+    [InlineData(OutboxState.Sent, DeliveryEventType.AcceptedByTransport)]
+    [InlineData(OutboxState.Failed, DeliveryEventType.NotAcceptedPermanent)]
+    [InlineData(OutboxState.Failed, DeliveryEventType.PolicyBlocked)]
+    public async Task Matching_Terminal_Event_Expires_Once_With_Redacted_Audit_Even_With_Quarantined_And_Nonterminal_Events(
+        OutboxState outboxState,
+        DeliveryEventType terminalEventType)
+    {
+        DateTimeOffset renderedAt = Now.AddDays(-10);
+        DateTimeOffset queuedAt = Now.AddDays(-9);
+        DateTimeOffset terminalAt = Now.AddDays(-8);
+        DateTimeOffset quarantinedAt = Now.AddDays(-1);
+        Guid messageId = await SeedMessageWithEventsAsync(
+            AcmeScope,
+            renderedAt,
+            outboxState,
+            new[]
+            {
+                (DeliveryEventType.Queued, queuedAt, false),
+                (terminalEventType, terminalAt, false),
+                (terminalEventType, quarantinedAt, true)
+            });
+
+        await using var context = _fixture.CreateContext();
+        var store = new RetentionStore(context);
+
+        RetentionExpiryResult first = await store.ExpireEligiblePayloadAsync(
+            messageId, AcmeScope, ExplicitTtl, new FixedTimeProvider(Now));
+        RetentionExpiryResult replay = await store.ExpireEligiblePayloadAsync(
+            messageId, AcmeScope, ExplicitTtl, new FixedTimeProvider(Now.AddMinutes(1)));
+
+        Assert.Equal(RetentionExpiryStatus.Expired, first.Status);
+        Assert.Equal(terminalAt, first.AnchorTimestamp);
+        Assert.NotNull(first.Audit);
+        Assert.DoesNotContain("synthetic-secret-body", first.Audit!.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("fixture.invalid", first.Audit.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(RetentionExpiryStatus.AlreadyExpired, replay.Status);
+        Assert.Equal(first.Audit.Id, replay.Audit!.Id);
+        Assert.False(await store.HasEncryptedPayloadAsync(messageId, AcmeScope));
+        Assert.Equal(1L, await CountAsync("mailer_retention_audit", messageId));
+    }
+
     private async Task<Guid> SeedMessageWithRecipientsAsync(
         Scope scope,
         DateTimeOffset renderedAt,
@@ -546,33 +682,17 @@ public sealed class RetentionStoreTests : IClassFixture<IntakeMigrationFixture>,
 
             if (terminalAt is DateTimeOffset occurredAt)
             {
-                int eventType = state == OutboxState.Failed ? 5 : 4; // 4/5 are submission terminal events in 007_events
-                await using var evtCmd = new NpgsqlCommand(
-                    """
-                    INSERT INTO mailer_delivery_events (
-                        id, event_id, schema_version, tenant_id, message_id, recipient_id,
-                        attempt_id, route_version_id, event_type, occurred_at, observed_at,
-                        provenance_class, source_namespace, source_event_id, quarantined,
-                        quarantine_reason, raw_event_ref, created_at)
-                    VALUES (
-                        @id, @event_id, 'v1', @tenant_id, @message_id, @recipient_id,
-                        @attempt_id, 'route-v1', @event_type, @occurred_at, @observed_at,
-                        0, 'fixture.dispatch', @source_event_id, false,
-                        NULL, NULL, @created_at);
-                    """,
-                    conn);
-                evtCmd.Parameters.AddWithValue("@id", Guid.NewGuid());
-                evtCmd.Parameters.AddWithValue("@event_id", $"evt-{Guid.NewGuid():N}");
-                evtCmd.Parameters.AddWithValue("@tenant_id", scope.Tenant.Value);
-                evtCmd.Parameters.AddWithValue("@message_id", messageId);
-                evtCmd.Parameters.AddWithValue("@recipient_id", recipientId);
-                evtCmd.Parameters.AddWithValue("@attempt_id", Guid.NewGuid());
-                evtCmd.Parameters.AddWithValue("@event_type", eventType);
-                evtCmd.Parameters.AddWithValue("@occurred_at", occurredAt);
-                evtCmd.Parameters.AddWithValue("@observed_at", occurredAt);
-                evtCmd.Parameters.AddWithValue("@source_event_id", $"src-{Guid.NewGuid():N}");
-                evtCmd.Parameters.AddWithValue("@created_at", occurredAt);
-                await evtCmd.ExecuteNonQueryAsync();
+                DeliveryEventType eventType = state == OutboxState.Failed
+                    ? DeliveryEventType.NotAcceptedPermanent
+                    : DeliveryEventType.AcceptedByTransport;
+                await InsertDeliveryEventAsync(
+                    conn,
+                    scope,
+                    messageId,
+                    recipientId,
+                    eventType,
+                    occurredAt,
+                    quarantined: false);
             }
         }
 
@@ -633,6 +753,84 @@ public sealed class RetentionStoreTests : IClassFixture<IntakeMigrationFixture>,
             holdReason);
 
         return messageId;
+    }
+
+    private async Task<Guid> SeedMessageWithEventsAsync(
+        Scope scope,
+        DateTimeOffset renderedAt,
+        OutboxState outboxState,
+        IReadOnlyList<(DeliveryEventType EventType, DateTimeOffset OccurredAt, bool Quarantined)> events)
+    {
+        Guid messageId = await SeedMessageWithRecipientsAsync(
+            scope,
+            renderedAt,
+            new[] { (outboxState, (DateTimeOffset?)null, (Guid?)null) });
+
+        Guid recipientId = await _fixture.ScalarAsync<Guid>(
+            $"SELECT id FROM mailer_recipients WHERE message_id = '{messageId}' LIMIT 1;");
+
+        await using var conn = new NpgsqlConnection(_fixture.ConnectionString);
+        await conn.OpenAsync();
+        foreach ((DeliveryEventType eventType, DateTimeOffset occurredAt, bool quarantined) in events)
+        {
+            await InsertDeliveryEventAsync(
+                conn,
+                scope,
+                messageId,
+                recipientId,
+                eventType,
+                occurredAt,
+                quarantined);
+        }
+
+        return messageId;
+    }
+
+    private static async Task InsertDeliveryEventAsync(
+        NpgsqlConnection conn,
+        Scope scope,
+        Guid messageId,
+        Guid recipientId,
+        DeliveryEventType eventType,
+        DateTimeOffset occurredAt,
+        bool quarantined)
+    {
+        int provenanceClass = eventType is DeliveryEventType.RemoteAccepted
+            or DeliveryEventType.Delay
+            or DeliveryEventType.Bounce
+            or DeliveryEventType.Complaint
+            ? (int)DeliveryProvenanceClass.TransportRemote
+            : (int)DeliveryProvenanceClass.ServerObserved;
+
+        await using var evtCmd = new NpgsqlCommand(
+            """
+            INSERT INTO mailer_delivery_events (
+                id, event_id, schema_version, tenant_id, message_id, recipient_id,
+                attempt_id, route_version_id, event_type, occurred_at, observed_at,
+                provenance_class, source_namespace, source_event_id, quarantined,
+                quarantine_reason, raw_event_ref, created_at)
+            VALUES (
+                @id, @event_id, 'v1', @tenant_id, @message_id, @recipient_id,
+                @attempt_id, 'route-v1', @event_type, @occurred_at, @observed_at,
+                @provenance_class, 'fixture.dispatch', @source_event_id, @quarantined,
+                @quarantine_reason, NULL, @created_at);
+            """,
+            conn);
+        evtCmd.Parameters.AddWithValue("@id", Guid.NewGuid());
+        evtCmd.Parameters.AddWithValue("@event_id", $"evt-{Guid.NewGuid():N}");
+        evtCmd.Parameters.AddWithValue("@tenant_id", scope.Tenant.Value);
+        evtCmd.Parameters.AddWithValue("@message_id", messageId);
+        evtCmd.Parameters.AddWithValue("@recipient_id", recipientId);
+        evtCmd.Parameters.AddWithValue("@attempt_id", quarantined ? DBNull.Value : Guid.NewGuid());
+        evtCmd.Parameters.AddWithValue("@event_type", (int)eventType);
+        evtCmd.Parameters.AddWithValue("@occurred_at", occurredAt);
+        evtCmd.Parameters.AddWithValue("@observed_at", occurredAt);
+        evtCmd.Parameters.AddWithValue("@provenance_class", provenanceClass);
+        evtCmd.Parameters.AddWithValue("@source_event_id", $"src-{Guid.NewGuid():N}");
+        evtCmd.Parameters.AddWithValue("@quarantined", quarantined);
+        evtCmd.Parameters.AddWithValue("@quarantine_reason", quarantined ? DeliveryQuarantineReasons.UnmatchedCorrelation : DBNull.Value);
+        evtCmd.Parameters.AddWithValue("@created_at", occurredAt);
+        await evtCmd.ExecuteNonQueryAsync();
     }
 
     private Task<bool> TableExistsAsync(string tableName) =>
