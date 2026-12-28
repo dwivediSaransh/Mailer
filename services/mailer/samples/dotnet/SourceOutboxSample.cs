@@ -90,6 +90,9 @@ public sealed class SourceOutboxDispatcher
 
     /// <summary>
     /// Submits <paramref name="sourceEvent"/> using a single stable <c>Idempotency-Key</c>.
+    /// Snapshots <see cref="SourceOutboxEvent.Variables"/> once at dispatch entry so caller
+    /// mutations between attempts cannot alter the serialized payload. This in-call snapshot does
+    /// not provide persistent outbox storage across process restarts.
     /// Retries only when the outcome is ambiguous (client timeout or 502/503/504); definitive
     /// rejections (such as 401 or 409) and caller cancellations fail immediately.
     /// </summary>
@@ -105,6 +108,9 @@ public sealed class SourceOutboxDispatcher
         }
 
         string idempotencyKey = DeriveIdempotencyKey(sourceEvent);
+        IReadOnlyDictionary<string, string> variablesSnapshot = sourceEvent.Variables is null
+            ? new Dictionary<string, string>(StringComparer.Ordinal)
+            : new Dictionary<string, string>(sourceEvent.Variables, StringComparer.Ordinal);
         var intake = new MessageIntakeDto
         {
             SenderIdentityId = sourceEvent.SenderIdentityId,
@@ -114,7 +120,7 @@ public sealed class SourceOutboxDispatcher
             },
             TemplateId = sourceEvent.TemplateId,
             TemplateVersion = sourceEvent.TemplateVersion,
-            Variables = sourceEvent.Variables ?? new Dictionary<string, string>(StringComparer.Ordinal),
+            Variables = variablesSnapshot,
             CorrelationId = sourceEvent.CorrelationId,
         };
 
