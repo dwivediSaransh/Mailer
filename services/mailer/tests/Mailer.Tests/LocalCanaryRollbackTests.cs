@@ -58,6 +58,7 @@ public sealed class LocalCanaryRollbackTests : IClassFixture<IntakeMigrationFixt
     private const string UnverifiedRouteId = "route-exclusive-unverified-v1";
     private const string UnverifiedInstanceId = "fake-instance-unverified-1";
     private const string TemplateId = "tpl-canary-v1";
+    private const string CallbackSource = "fixture:canary-remote-callback";
     private const string LeaseOwner = "worker-canary-rehearsal";
     private const string OperatorName = "ops-oncall";
 
@@ -296,10 +297,14 @@ public sealed class LocalCanaryRollbackTests : IClassFixture<IntakeMigrationFixt
         // Persist the initial transport acceptance fact in PostgreSQL and the EventLedger.
         var ledger = new EventLedger();
         Assert.True(ledger.Append(capture.Event).Appended);
-        await using (var eventContext = CreateEventContext())
+        await using (var handoffContext = _fixture.CreateContext())
         {
-            eventContext.Events.Add(DeliveryEventRow.CreateRow(capture.Event, clock.GetUtcNow()));
-            await eventContext.SaveChangesAsync();
+            var lease = await new AttemptLeaseStore(handoffContext).ClaimAsync(attemptId, LeaseOwner, TimeSpan.FromMinutes(2), clock.GetUtcNow());
+            Assert.True(lease.IsClaimed);
+            var outcome = await new AttemptOutcomeStore(handoffContext).RecordOutcomeAsync(new Persist.AttemptOutcomeWriteRequest(
+                attemptId, lease.Lease!.Fence, LeaseOwner, clock.GetUtcNow(), Persist.PersistedAttemptOutcome.AcceptedByTransport, capture.Result));
+            Assert.Equal(Persist.AttemptOutcomeWriteStatus.Recorded, outcome.Status);
+            Assert.Equal(CallbackWriteStatus.Recorded, await Correlations(handoffContext, canaryRoute, clock).RecordHandoffAsync(capture.Event));
         }
 
         // Stop/pause the canary route and advance time before the late callback arrives.
@@ -318,17 +323,17 @@ public sealed class LocalCanaryRollbackTests : IClassFixture<IntakeMigrationFixt
             OccurredAt = BaseTime.AddSeconds(30),
             ObservedAt = clock.GetUtcNow(),
             ProvenanceClass = DeliveryProvenanceClass.TransportRemote,
-            SourceNamespace = "fixture:canary-remote-callback",
+            SourceNamespace = CallbackSource,
             SourceEventId = $"late-src-{attemptId:N}",
             Quarantined = false
         };
 
         // Persist late callback to PostgreSQL and EventLedger.
         List<DeliveryEvent> persistedFacts = [];
-        await using (var eventContext = CreateEventContext())
+        await using (var callbackContext = _fixture.CreateContext())
         {
-            eventContext.Events.Add(DeliveryEventRow.CreateRow(lateCallback, clock.GetUtcNow()));
-            await eventContext.SaveChangesAsync();
+            Assert.Equal(CallbackWriteStatus.Recorded,
+                await Correlations(callbackContext, canaryRoute, clock).RecordCallbackAsync(lateCallback));
         }
         Assert.True(ledger.Append(lateCallback).Appended);
 
@@ -347,7 +352,7 @@ public sealed class LocalCanaryRollbackTests : IClassFixture<IntakeMigrationFixt
                 Assert.Equal(attemptId, row.AttemptId);
                 Assert.Equal(CanaryRouteId, row.RouteVersionId);
                 Assert.Equal(row.Type == DeliveryEventType.RemoteAccepted
-                    ? "fixture:canary-remote-callback" : FakeFeedback.SourceNamespace, row.SourceNamespace);
+                    ? CallbackSource : FakeFeedback.SourceNamespace, row.SourceNamespace);
                 Assert.Equal(messageId, row.MessageId);
                 Assert.Equal(recipientId, row.RecipientId);
                 Assert.NotEqual(ExclusiveRouteId, row.RouteVersionId);
@@ -364,13 +369,12 @@ public sealed class LocalCanaryRollbackTests : IClassFixture<IntakeMigrationFixt
         var ledgerReplay = ledger.Append(lateCallback with { EventId = $"late-cb-replay-{attemptId:N}" });
         Assert.True(ledgerReplay.Duplicate);
 
-        await using (var eventContext = CreateEventContext())
+        await using (var replayContext = _fixture.CreateContext())
         {
-            eventContext.Events.Add(DeliveryEventRow.CreateRow(lateCallback with { EventId = $"late-cb-replay-{attemptId:N}" }, clock.GetUtcNow()));
-            var failure = await Assert.ThrowsAsync<DbUpdateException>(() => eventContext.SaveChangesAsync());
-            var postgres = Assert.IsType<PostgresException>(failure.InnerException);
-            Assert.Equal(PostgresErrorCodes.UniqueViolation, postgres.SqlState);
-            Assert.Equal("ux_mailer_delivery_events_dedupe_applied", postgres.ConstraintName);
+            Assert.Equal(CallbackWriteStatus.Duplicate, await Correlations(replayContext, canaryRoute, clock)
+                .RecordCallbackAsync(lateCallback with { EventId = $"late-cb-replay-{attemptId:N}" }));
+            Assert.Equal(AttemptLeaseStatus.NotAvailable,
+                (await new AttemptLeaseStore(replayContext).ClaimAsync(attemptId, "restarted-worker", TimeSpan.FromMinutes(2), clock.GetUtcNow())).Status);
         }
 
         Assert.Equal(2L, await _fixture.ScalarAsync<long>("SELECT count(*) FROM mailer_delivery_events;"));
@@ -479,6 +483,163 @@ public sealed class LocalCanaryRollbackTests : IClassFixture<IntakeMigrationFixt
         Assert.True(exclusiveDecision.IsPassed);
         Assert.False(exclusiveDecision.ShouldStop);
     }
+
+    [Theory]
+    [InlineData("tenant")]
+    [InlineData("message")]
+    [InlineData("recipient")]
+    [InlineData("attempt")]
+    [InlineData("route")]
+    [InlineData("source")]
+    [InlineData("provenance")]
+    [InlineData("future")]
+    [InlineData("before-handoff")]
+    public async Task Durable_callback_refuses_unmatched_or_untrusted_correlation(string changed)
+    {
+        var clock = new ManualClock(BaseTime);
+        var handoff = await PersistUnknownHandoffAsync(clock);
+        DeliveryEvent callback = Callback(handoff.Event, clock.GetUtcNow());
+        callback = changed switch
+        {
+            "tenant" => callback with { TenantId = "foreign-tenant" },
+            "message" => callback with { MessageId = Guid.NewGuid().ToString("D") },
+            "recipient" => callback with { RecipientId = Guid.NewGuid().ToString("D") },
+            "attempt" => callback with { AttemptId = Guid.NewGuid().ToString("D") },
+            "route" => callback with { RouteVersionId = ExclusiveRouteId },
+            "source" => callback with { SourceNamespace = "untrusted-source" },
+            "provenance" => callback with { ProvenanceClass = DeliveryProvenanceClass.ServerObserved },
+            "future" => callback with { OccurredAt = clock.GetUtcNow().AddDays(1) },
+            _ => callback with { OccurredAt = BaseTime.AddSeconds(-1) }
+        };
+        await using var context = _fixture.CreateContext();
+        CallbackWriteStatus result = await Correlations(context, handoff.Route, clock).RecordCallbackAsync(callback);
+        Assert.Contains(result, new[] { CallbackWriteStatus.Rejected, CallbackWriteStatus.Unmatched, CallbackWriteStatus.Conflict });
+        Assert.Equal(1L, await _fixture.ScalarAsync<long>("SELECT count(*) FROM mailer_delivery_events;"));
+    }
+
+    [Fact]
+    public async Task Concurrent_callbacks_replay_once_and_conflicting_content_cannot_overwrite_original()
+    {
+        var clock = new ManualClock(BaseTime);
+        var handoff = await PersistUnknownHandoffAsync(clock);
+        DeliveryEvent callback = Callback(handoff.Event, clock.GetUtcNow());
+        await using var first = _fixture.CreateContext();
+        await using var second = _fixture.CreateContext();
+        var results = await Task.WhenAll(
+            Correlations(first, handoff.Route, clock).RecordCallbackAsync(callback),
+            Correlations(second, handoff.Route, clock).RecordCallbackAsync(callback));
+        Assert.Single(results, r => r == CallbackWriteStatus.Recorded);
+        Assert.Single(results, r => r == CallbackWriteStatus.Duplicate);
+
+        await using var restarted = _fixture.CreateContext();
+        Assert.Equal(CallbackWriteStatus.Conflict, await Correlations(restarted, handoff.Route, clock)
+            .RecordCallbackAsync(callback with { Type = DeliveryEventType.Complaint }));
+        Assert.Equal(2L, await _fixture.ScalarAsync<long>("SELECT count(*) FROM mailer_delivery_events;"));
+        Assert.Equal(AttemptLeaseStatus.NotAvailable, (await new AttemptLeaseStore(restarted)
+            .ClaimAsync(Guid.Parse(handoff.Event.AttemptId!), "worker-after-callback", TimeSpan.FromMinutes(2), clock.GetUtcNow())).Status);
+    }
+
+    [Fact]
+    public async Task Replacement_route_and_sibling_app_cannot_claim_old_unknown_attempt()
+    {
+        var clock = new ManualClock(BaseTime);
+        var handoff = await PersistUnknownHandoffAsync(clock);
+        DeliveryEvent callback = Callback(handoff.Event, clock.GetUtcNow());
+        var replacement = CreateRoute(ExclusiveRouteId, CanaryScope, ExclusiveInstanceId, RouteVerificationState.Verified);
+        await using var context = _fixture.CreateContext();
+        Assert.Equal(CallbackWriteStatus.Conflict, await Correlations(context, replacement, clock)
+            .RecordCallbackAsync(callback with { RouteVersionId = ExclusiveRouteId }));
+
+        var siblingScope = Scope.Create(CanaryScope.Tenant, AppId.Create("sibling-app"), CanaryScope.Stream);
+        var sibling = CreateRoute(CanaryRouteId, siblingScope, CanaryInstanceId, RouteVerificationState.Verified);
+        Assert.Equal(CallbackWriteStatus.Unmatched,
+            await Correlations(context, sibling, clock).RecordCallbackAsync(callback));
+        Assert.Equal(1L, await _fixture.ScalarAsync<long>("SELECT count(*) FROM mailer_delivery_events;"));
+    }
+
+    [Fact]
+    public async Task Callback_before_handoff_persistence_does_not_invent_correlation_and_can_be_retried()
+    {
+        var clock = new ManualClock(BaseTime);
+        var handoff = await PersistUnknownHandoffAsync(clock, recordHandoff: false);
+        DeliveryEvent callback = Callback(handoff.Event, clock.GetUtcNow());
+        await using var context = _fixture.CreateContext();
+        var store = Correlations(context, handoff.Route, clock);
+        Assert.Equal(CallbackWriteStatus.Unmatched, await store.RecordCallbackAsync(callback));
+        Assert.Equal(0L, await _fixture.ScalarAsync<long>("SELECT count(*) FROM mailer_delivery_events;"));
+        Assert.Equal(CallbackWriteStatus.Recorded, await store.RecordHandoffAsync(handoff.Event));
+        Assert.Equal(CallbackWriteStatus.Recorded, await store.RecordCallbackAsync(callback));
+        Assert.Equal(CallbackWriteStatus.Duplicate, await store.RecordHandoffAsync(handoff.Event));
+    }
+
+    private async Task<(DeliveryEvent Event, RouteVersion Route)> PersistUnknownHandoffAsync(ManualClock clock, bool recordHandoff = true)
+    {
+        var message = Guid.NewGuid();
+        var recipient = Guid.NewGuid();
+        var attempt = Guid.NewGuid();
+        await SeedAttemptLeaseAsync(message, recipient, attempt, CanaryScope, CanarySlots[1]);
+        var route = CreateRoute(CanaryRouteId, CanaryScope, CanaryInstanceId, RouteVerificationState.Verified);
+        var transport = new FakeEmailTransport(CanaryInstanceId, clock: () => clock.GetUtcNow());
+        var result = await transport.SubmitAsync(CreateSubmission(CanaryScope.Tenant.Value, message, recipient,
+            attempt, CanaryRouteId, CanarySlots[1], clock.GetUtcNow()), CancellationToken.None);
+        Assert.Equal(SubmissionOutcome.Unknown, result.Outcome);
+        var capture = Assert.Single(transport.Captures);
+        await using var context = _fixture.CreateContext();
+        var claim = await new AttemptLeaseStore(context).ClaimAsync(attempt, LeaseOwner, TimeSpan.FromMinutes(2), clock.GetUtcNow());
+        Assert.True(claim.IsClaimed);
+        var written = await new AttemptOutcomeStore(context).RecordOutcomeAsync(new Persist.AttemptOutcomeWriteRequest(
+            attempt, claim.Lease!.Fence, LeaseOwner, clock.GetUtcNow(), Persist.PersistedAttemptOutcome.Unknown, result));
+        Assert.Equal(Persist.AttemptOutcomeWriteStatus.Recorded, written.Status);
+        if (recordHandoff)
+            Assert.Equal(CallbackWriteStatus.Recorded, await Correlations(context, route, clock).RecordHandoffAsync(capture.Event));
+        return (capture.Event, route);
+    }
+
+    [Fact]
+    public async Task Replayed_source_identity_cannot_be_rebound_to_another_attempt()
+    {
+        var clock = new ManualClock(BaseTime);
+        var first = await PersistUnknownHandoffAsync(clock);
+        var second = await PersistUnknownHandoffAsync(clock);
+        DeliveryEvent callback = Callback(first.Event, clock.GetUtcNow());
+        await using var originalContext = _fixture.CreateContext();
+        Assert.Equal(CallbackWriteStatus.Recorded,
+            await Correlations(originalContext, first.Route, clock).RecordCallbackAsync(callback));
+        await using var conflictingContext = _fixture.CreateContext();
+        Assert.Equal(CallbackWriteStatus.Conflict, await Correlations(conflictingContext, second.Route, clock)
+            .RecordCallbackAsync(Callback(second.Event, clock.GetUtcNow()) with { SourceEventId = callback.SourceEventId }));
+        Assert.Equal(3L, await _fixture.ScalarAsync<long>("SELECT count(*) FROM mailer_delivery_events;"));
+    }
+
+    [Fact]
+    public async Task Callback_replay_retains_microsecond_precision_and_original_terminal_route()
+    {
+        var clock = new ManualClock(BaseTime);
+        var handoff = await PersistUnknownHandoffAsync(clock);
+        DeliveryEvent callback = Callback(handoff.Event, clock.GetUtcNow()) with { OccurredAt = BaseTime.AddTicks(7) };
+        clock.Advance(TimeSpan.FromMinutes(4));
+        await using var first = _fixture.CreateContext();
+        Assert.Equal(CallbackWriteStatus.Recorded,
+            await Correlations(first, handoff.Route, clock).RecordCallbackAsync(callback));
+        await using var restarted = _fixture.CreateContext();
+        Assert.Equal(CallbackWriteStatus.Duplicate,
+            await Correlations(restarted, handoff.Route, clock).RecordCallbackAsync(callback));
+        var replacement = CreateRoute(ExclusiveRouteId, CanaryScope, ExclusiveInstanceId, RouteVerificationState.Verified);
+        Assert.Equal(CallbackWriteStatus.Conflict, await Correlations(restarted, replacement, clock)
+            .RecordHandoffAsync(handoff.Event with { RouteVersionId = ExclusiveRouteId }));
+        Assert.Equal(2L, await _fixture.ScalarAsync<long>("SELECT count(*) FROM mailer_delivery_events;"));
+    }
+
+    private static DeliveryEvent Callback(DeliveryEvent handoff, DateTimeOffset observedAt) => handoff with
+    {
+        EventId = "callback-placeholder",
+        SourceNamespace = CallbackSource,
+        SourceEventId = "callback-" + handoff.AttemptId,
+        Type = DeliveryEventType.RemoteAccepted,
+        OccurredAt = handoff.OccurredAt,
+        ObservedAt = observedAt,
+        ProvenanceClass = DeliveryProvenanceClass.TransportRemote
+    };
 
     private async Task SeedAttemptLeaseAsync(
         Guid messageId,
@@ -645,6 +806,9 @@ public sealed class LocalCanaryRollbackTests : IClassFixture<IntakeMigrationFixt
         new(new DbContextOptionsBuilder<CallbackEventDbContext>()
             .UseNpgsql(_fixture.ConnectionString)
             .Options);
+
+    private static CallbackCorrelationStore Correlations(MailerDbContext context, RouteVersion route, TimeProvider clock) =>
+        new(context, route, FakeFeedback.SourceNamespace, CallbackSource, clock);
 
     private sealed class ManualClock(DateTimeOffset now) : TimeProvider
     {
