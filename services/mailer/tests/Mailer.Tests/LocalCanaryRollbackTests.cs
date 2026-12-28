@@ -493,7 +493,6 @@ public sealed class LocalCanaryRollbackTests : IClassFixture<IntakeMigrationFixt
     [InlineData("source")]
     [InlineData("provenance")]
     [InlineData("future")]
-    [InlineData("before-handoff")]
     public async Task Durable_callback_refuses_unmatched_or_untrusted_correlation(string changed)
     {
         var clock = new ManualClock(BaseTime);
@@ -509,7 +508,7 @@ public sealed class LocalCanaryRollbackTests : IClassFixture<IntakeMigrationFixt
             "source" => callback with { SourceNamespace = "untrusted-source" },
             "provenance" => callback with { ProvenanceClass = DeliveryProvenanceClass.ServerObserved },
             "future" => callback with { OccurredAt = clock.GetUtcNow().AddDays(1) },
-            _ => callback with { OccurredAt = BaseTime.AddSeconds(-1) }
+            _ => throw new ArgumentOutOfRangeException(nameof(changed))
         };
         await using var context = _fixture.CreateContext();
         CallbackWriteStatus result = await Correlations(context, handoff.Route, clock).RecordCallbackAsync(callback);
@@ -570,6 +569,26 @@ public sealed class LocalCanaryRollbackTests : IClassFixture<IntakeMigrationFixt
         Assert.Equal(CallbackWriteStatus.Recorded, await store.RecordHandoffAsync(handoff.Event));
         Assert.Equal(CallbackWriteStatus.Recorded, await store.RecordCallbackAsync(callback));
         Assert.Equal(CallbackWriteStatus.Duplicate, await store.RecordHandoffAsync(handoff.Event));
+    }
+
+    [Fact]
+    public async Task Remote_acceptance_can_precede_server_handoff_acknowledgement_without_resend()
+    {
+        var clock = new ManualClock(BaseTime);
+        var handoff = await PersistUnknownHandoffAsync(clock);
+        clock.Advance(TimeSpan.FromMinutes(2));
+        DeliveryEvent callback = Callback(handoff.Event, clock.GetUtcNow()) with
+        {
+            OccurredAt = handoff.Event.OccurredAt.AddSeconds(-1)
+        };
+        await using var context = _fixture.CreateContext();
+        Assert.Equal(CallbackWriteStatus.Recorded,
+            await Correlations(context, handoff.Route, clock).RecordCallbackAsync(callback));
+        Assert.Equal(CallbackWriteStatus.Duplicate,
+            await Correlations(context, handoff.Route, clock).RecordCallbackAsync(callback));
+        Assert.Equal(AttemptLeaseStatus.NotAvailable, (await new AttemptLeaseStore(context)
+            .ClaimAsync(Guid.Parse(handoff.Event.AttemptId!), "worker-after-delayed-ack", TimeSpan.FromMinutes(2), clock.GetUtcNow())).Status);
+        Assert.Equal(2L, await _fixture.ScalarAsync<long>("SELECT count(*) FROM mailer_delivery_events;"));
     }
 
     private async Task<(DeliveryEvent Event, RouteVersion Route)> PersistUnknownHandoffAsync(ManualClock clock, bool recordHandoff = true)
