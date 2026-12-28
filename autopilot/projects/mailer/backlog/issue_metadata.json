@@ -3104,22 +3104,22 @@
   "MLR-0154": {
     "Issue Type": "Story",
     "kind": "Story",
-    "Entry Gate": "INTERNAL_HARDENING_SCOPE",
+    "Entry Gate": "LOCAL_REVIEW_MLR_0154",
     "requiresScopeSplit": false,
     "plannedFiles": [
       "services/mailer/clients/typescript/samples/source-outbox.ts",
       "services/mailer/clients/typescript/test/source-outbox.test.ts"
     ],
-    "executionQueue": "held",
-    "executionApproved": false,
+    "executionQueue": "backend",
+    "executionApproved": true,
     "parentV3": "06.07",
     "wave": "W4a",
     "roleId": "A05",
     "estimatedMinutes": 30,
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0154.md",
-    "testCommand": "From services/mailer/clients/typescript: npm ci --workspaces=false (approved dependency path only); npm run build; npm test when test script exists. Check actual fixture assertions and git diff --check.",
+    "testCommand": "From services/mailer/clients/typescript: npm run typecheck; npm run build; node --experimental-strip-types --test test/client.test.ts test/source-outbox.test.ts. Use the existing loopback fixture and verify the pinned source diff.",
     "lastParentUnit": true,
-    "operatorOnly": true
+    "operatorOnly": false
   },
   "MLR-0155": {
     "Issue Type": "Story",

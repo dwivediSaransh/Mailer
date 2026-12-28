@@ -158,7 +158,8 @@
     "MLR-0006",
     "MLR-0007",
     "MLR-0108",
-    "MLR-0153"
+    "MLR-0153",
+    "MLR-0154"
   ],
   "allowed_roots": [
     "services/mailer/",
