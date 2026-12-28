@@ -104,7 +104,9 @@ public sealed class FakeFeedbackTests
 
         Assert.Equal(FakeFeedback.HandoffId(request), capture.HandoffId);
         Assert.Equal(FakeFeedback.SourceEventId(request, SubmissionOutcome.AcceptedByTransport), capture.Event.SourceEventId);
-        Assert.Equal("evt-" + capture.Event.SourceEventId, capture.Event.EventId);
+        Assert.Equal("evt-" + Convert.ToHexString(SHA256.HashData(
+            Encoding.UTF8.GetBytes(capture.Event.SourceEventId))).ToLowerInvariant(), capture.Event.EventId);
+        Assert.InRange(capture.Event.EventId.Length, 1, 100);
 
         Assert.Equal(DeliveryEventType.AcceptedByTransport, capture.Event.Type);
         Assert.Equal(DeliveryProvenanceClass.ServerObserved, capture.Event.ProvenanceClass);

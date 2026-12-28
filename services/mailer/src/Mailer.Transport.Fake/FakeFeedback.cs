@@ -125,7 +125,10 @@ public static class FakeFeedback
 
         string handoffId = HandoffId(request);
         string sourceEventId = SourceEventId(request, result.Outcome);
-        string eventId = "evt-" + sourceEventId;
+        // Keep the internal event identity within the persisted 100-character
+        // bound while retaining the original source identity for deduplication.
+        string eventId = "evt-" + Convert.ToHexString(SHA256.HashData(
+            Encoding.UTF8.GetBytes(sourceEventId))).ToLowerInvariant();
 
         var deliveryEvent = new DeliveryEvent
         {
