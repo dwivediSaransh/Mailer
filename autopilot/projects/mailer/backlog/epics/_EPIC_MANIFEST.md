@@ -11,7 +11,7 @@ Story membership SHA-256: `aae12ccc05188f782f25471296ba21b807966eda17b6bb95ae1e8
 | 03 Dispatch | Master CSV (`03-dispatch`) | 22 | 18 | 0 | 4 |
 | 04 Deliverability & DNS | Master CSV (`04-deliverability-dns`) | 2 | 2 | 0 | 0 |
 | 04 Provider readiness | Master CSV (`04-provider-readiness`) | 11 | 0 | 0 | 11 |
-| 05 Feedback & trust | Master CSV (`05-feedback-trust`) | 20 | 9 | 0 | 11 |
+| 05 Feedback & trust | Master CSV (`05-feedback-trust`) | 20 | 11 | 0 | 9 |
 | 06 Content & SDK | Master CSV (`06-content-sdk`) | 15 | 9 | 0 | 6 |
 | 07 Operations | Master CSV (`07-operations`) | 15 | 11 | 0 | 4 |
 | 08 Test gate | Master CSV (`08-test-gate`) | 7 | 0 | 0 | 7 |
