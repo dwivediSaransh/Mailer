@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Mailer.Contracts;
 using Mailer.Domain.Routing;
+using Mailer.Domain.Suppression;
 using Mailer.Persistence.PostgreSql;
 using Mailer.Transport.Ses;
 using Microsoft.EntityFrameworkCore;
@@ -29,6 +30,12 @@ public enum SesFeedbackMessageOutcome
 public interface ISesFeedbackPersistence : IAsyncDisposable
 {
     Task<CallbackWriteStatus> RecordCallbackAsync(DeliveryEvent callback, CancellationToken cancellationToken);
+
+    Task<CallbackWriteStatus> RecordCallbackAsync(
+        DeliveryEvent callback,
+        SuppressionReason? suppressionReason,
+        CancellationToken cancellationToken) =>
+        RecordCallbackAsync(callback, cancellationToken);
 
     Task<bool> HasAuthoritativeHandoffAsync(
         string tenantId,
@@ -79,6 +86,12 @@ public sealed class PostgresSesFeedbackPersistence : ISesFeedbackPersistence
 
     public Task<CallbackWriteStatus> RecordCallbackAsync(DeliveryEvent callback, CancellationToken cancellationToken) =>
         _store.RecordCallbackAsync(callback, cancellationToken);
+
+    public Task<CallbackWriteStatus> RecordCallbackAsync(
+        DeliveryEvent callback,
+        SuppressionReason? suppressionReason,
+        CancellationToken cancellationToken) =>
+        _store.RecordCallbackAsync(callback, suppressionReason, cancellationToken);
 
     public async Task<bool> HasAuthoritativeHandoffAsync(
         string tenantId,
@@ -251,10 +264,12 @@ public sealed class SesFeedbackWorker
             return SesFeedbackMessageOutcome.ScopeMismatchUnacknowledged;
         }
 
+        SuppressionReason? suppressionReason = ResolveSuppressionReason(normalized.Type, read.Bounce);
+
         CallbackWriteStatus status;
         await using (ISesFeedbackPersistence persistence = _persistenceFactory())
         {
-            status = await persistence.RecordCallbackAsync(normalized, cancellationToken).ConfigureAwait(false);
+            status = await persistence.RecordCallbackAsync(normalized, suppressionReason, cancellationToken).ConfigureAwait(false);
         }
 
         if (status is CallbackWriteStatus.Recorded or CallbackWriteStatus.Duplicate)
@@ -271,6 +286,16 @@ public sealed class SesFeedbackWorker
             ? SesFeedbackMessageOutcome.UnmatchedUnacknowledged
             : SesFeedbackMessageOutcome.PersistRejectedUnacknowledged;
     }
+
+    private static SuppressionReason? ResolveSuppressionReason(
+        DeliveryEventType eventType,
+        SesBounceClassification? bounce) =>
+        eventType switch
+        {
+            DeliveryEventType.Complaint => SuppressionReason.Complaint,
+            DeliveryEventType.Bounce when bounce?.Category == SesBounceCategory.Permanent => SuppressionReason.InvalidRecipient,
+            _ => null,
+        };
 
     private bool TryReadScopedCorrelation(
         IReadOnlyDictionary<string, string>? tags,

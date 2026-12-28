@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Mailer.Domain.Suppression;
 using Mailer.Domain.Tenancy;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -96,6 +97,7 @@ public sealed class SuppressionStore
         }
 
         var database = await GetOpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        var currentTransaction = _context.Database.CurrentTransaction?.GetDbTransaction() as NpgsqlTransaction;
 
         await using var command = new NpgsqlCommand(
             """
@@ -107,7 +109,8 @@ public sealed class SuppressionStore
             ON CONFLICT (source_namespace, source_event_id) WHERE source_event_id IS NOT NULL DO NOTHING
             RETURNING id
             """,
-            database);
+            database,
+            currentTransaction);
 
         command.Parameters.Add("@id", NpgsqlDbType.Uuid).Value = record.Id;
         command.Parameters.Add("@scope_kind", NpgsqlDbType.Text).Value = record.ScopeKind.ToString().ToLowerInvariant();
