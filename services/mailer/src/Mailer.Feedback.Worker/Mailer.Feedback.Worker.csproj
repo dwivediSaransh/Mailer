@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Mailer.Feedback.Worker</RootNamespace>
+    <AssemblyName>Mailer.Feedback.Worker</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Mailer.Application/Mailer.Application.csproj" />
+    <ProjectReference Include="../Mailer.Contracts/Mailer.Contracts.csproj" />
+    <ProjectReference Include="../Mailer.Domain/Mailer.Domain.csproj" />
+    <ProjectReference Include="../Mailer.Infrastructure/Mailer.Infrastructure.csproj" />
+    <ProjectReference Include="../Mailer.Persistence.PostgreSql/Mailer.Persistence.PostgreSql.csproj" />
+    <ProjectReference Include="../Mailer.Ports/Mailer.Ports.csproj" />
+    <ProjectReference Include="../Mailer.Transport.Ses/Mailer.Transport.Ses.csproj" />
+  </ItemGroup>
+
+</Project>
