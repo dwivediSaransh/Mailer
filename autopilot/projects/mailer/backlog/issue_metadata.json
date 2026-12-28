@@ -5315,18 +5315,19 @@
     "kind": "Story",
     "parentV3": "",
     "lastParentUnit": false,
-    "Entry Gate": "LOCAL_HARDENING_MAILER_0188_0189_0262_0265",
+    "Entry Gate": "LOCAL_REWORK_MLR_0265",
     "executionQueue": "backend",
     "executionApproved": true,
     "operatorOnly": false,
     "requiresScopeSplit": false,
     "plannedFiles": [
+      "services/mailer/src/Mailer.Persistence.PostgreSql/CallbackCorrelationStore.cs",
       "services/mailer/tests/Mailer.Tests/LocalCanaryRollbackTests.cs"
     ],
     "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0265.md",
     "roleId": "A08",
     "wave": "W4a",
     "estimatedMinutes": 60,
-    "testCommand": "From services/mailer run dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~LocalCanaryRollbackTests\" and dotnet build Mailer.sln."
+    "testCommand": "From services/mailer run dotnet build Mailer.sln and dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~LocalCanaryRollbackTests|FullyQualifiedName~LocalCallbackRestartTests|FullyQualifiedName~FeedbackConformanceTests\" with the existing local fixtures."
   }
 }
