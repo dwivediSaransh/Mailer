@@ -2323,13 +2323,13 @@
   "MLR-0114": {
     "Issue Type": "Story",
     "kind": "Story",
-    "Entry Gate": "AWS_ACCESS_REQUEST",
+    "Entry Gate": "AWS_ACCESS_REQUEST_MLR_0114_0115",
     "requiresScopeSplit": false,
     "plannedFiles": [
       "autopilot/projects/mailer/backend/evidence/SesAccessRequest.md"
     ],
-    "executionQueue": "held",
-    "executionApproved": false,
+    "executionQueue": "backend",
+    "executionApproved": true,
     "parentV3": "04.01",
     "wave": "W2",
     "roleId": "A03",
@@ -2337,18 +2337,18 @@
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0114.md",
     "testCommand": "Run git diff --check; inspect the exact artifact against listed inputs/criterion; record actual source/decision/evidence references. Independent reviewer verifies claims; no placeholder approval.",
     "lastParentUnit": false,
-    "operatorOnly": true
+    "operatorOnly": false
   },
   "MLR-0115": {
     "Issue Type": "Story",
     "kind": "Story",
-    "Entry Gate": "AWS_ACCESS_REQUEST",
+    "Entry Gate": "AWS_ACCESS_REQUEST_MLR_0114_0115",
     "requiresScopeSplit": false,
     "plannedFiles": [
       "autopilot/projects/mailer/backend/evidence/SesAccessGranted.md"
     ],
-    "executionQueue": "held",
-    "executionApproved": false,
+    "executionQueue": "backend",
+    "executionApproved": true,
     "parentV3": "04.01",
     "wave": "W2",
     "roleId": "A03",
@@ -2356,7 +2356,7 @@
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0115.md",
     "testCommand": "Run git diff --check; inspect the exact artifact against listed inputs/criterion; record actual source/decision/evidence references. Independent reviewer verifies claims; no placeholder approval.",
     "lastParentUnit": true,
-    "operatorOnly": true
+    "operatorOnly": false
   },
   "MLR-0116": {
     "Issue Type": "Story",

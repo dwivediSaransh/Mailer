@@ -1,4 +1,5 @@
 Gate ID,Status,Owner,Meaning,Evidence
+AWS_ACCESS_REQUEST_MLR_0114_0115,Approved,Saransh Dwivedi,Record only the owner-approved request and the verified Mumbai access and quotas.,autopilot/projects/mailer/governance/decisions/ses-mumbai-access-evidence-20261228.md SHA-256 fc32b33258af3f37ee856c1c456e4a4f18b0d478eb928d154dafdaf9d6a820f1
 AWS_ACCESS_REQUEST,Pending,Named actual repository/account owner,"Pending owner-approved scoped aws access request; exact evidence and action scope required. No implicit account, live send, payment or repo permission.",
 AWS_PROVISION,Pending,Named actual repository/account owner,"Pending owner-approved scoped aws provision; exact evidence and action scope required. No implicit account, live send, payment or repo permission.",
 COEFFICIANT_APP_REPO,Pending,Named actual repository/account owner,"Pending owner-approved scoped coefficiant app repo; exact evidence and action scope required. No implicit account, live send, payment or repo permission.",
