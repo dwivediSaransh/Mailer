@@ -10,6 +10,11 @@ keys and safe retry handling.
   the length-prefixed `(SourceSystem, EventType, EventId)` tuple with SHA-256 (`outbox-v1-...`).
   Retries for the same source event always reuse the exact same `Idempotency-Key`, while
   distinct events always produce distinct keys.
+- **In-call variable snapshot**: `SourceOutboxDispatcher.DispatchAsync` snapshots
+  `SourceOutboxEvent.Variables` once at dispatch entry so caller mutations between retry
+  attempts cannot alter the serialized payload for the same `Idempotency-Key`. Note that this
+  in-call snapshot only protects in-flight retries and does not provide persistent outbox storage
+  across process restarts.
 - **Retry only on ambiguous outcomes**: Client-side timeouts (`MailerClientException.IsTimeout`),
   transient transport errors (`HttpRequestException`), and 502/503/504 responses have an unknown
   outcome and retry with the same `Idempotency-Key`. Definitive rejections (such as 401 or 409)

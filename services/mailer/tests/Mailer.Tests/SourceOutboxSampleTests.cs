@@ -177,7 +177,79 @@ public sealed class SourceOutboxSampleTests
         }));
     }
 
-    private sealed record RecordedCall(string Path, string? IdempotencyKey, string? ApiKey);
+    [Fact]
+    public async Task Mutating_Caller_Variables_Between_Retries_Preserves_Original_Payload_And_Accepts_One_Logical_Message()
+    {
+        var callerVariables = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["invoice"] = "INV-100",
+            ["amount"] = "42.00",
+        };
+        var sourceEvent = new SourceOutboxEvent(
+            SourceSystem: "billing",
+            EventType: "invoice.issued",
+            EventId: "evt-mutate-503",
+            SenderIdentityId: MessageId.ToString("D"),
+            RecipientAddress: "outbox@invalid.test",
+            TemplateId: "invoice-notice",
+            TemplateVersion: 1,
+            Variables: callerVariables,
+            CorrelationId: "corr-mutate-503");
+
+        int attempts = 0;
+        var acceptedByKey = new Dictionary<string, (string Payload, Guid MessageId)>(StringComparer.Ordinal);
+        RecordingFakeHandler? handler = null;
+        handler = new RecordingFakeHandler((_, _) =>
+        {
+            RecordedCall recorded = handler!.Requests[^1];
+            if (Interlocked.Increment(ref attempts) == 1)
+            {
+                callerVariables["invoice"] = "INV-999-MUTATED";
+                callerVariables["extra"] = "unexpected";
+
+                const string problem =
+                    """{"type":"urn:mailer:problem:unavailable","title":"Service Unavailable","status":503,"detail":"Temporary outage.","instance":"/v1/messages","timestamp":"2026-12-27T12:00:00Z"}""";
+                return Task.FromResult(RecordingFakeHandler.Json(HttpStatusCode.ServiceUnavailable, problem));
+            }
+
+            string key = recorded.IdempotencyKey ?? string.Empty;
+            if (acceptedByKey.TryGetValue(key, out (string Payload, Guid MessageId) existing))
+            {
+                if (!string.Equals(existing.Payload, recorded.Body, StringComparison.Ordinal))
+                {
+                    const string conflict =
+                        """{"type":"urn:mailer:problem:idempotency-conflict","title":"Conflict","status":409,"detail":"Payload mismatch.","instance":"/v1/messages","timestamp":"2026-12-27T12:00:00Z"}""";
+                    return Task.FromResult(RecordingFakeHandler.Json(HttpStatusCode.Conflict, conflict));
+                }
+
+                return Task.FromResult(RecordingFakeHandler.Json(HttpStatusCode.Accepted, AcceptedJson(existing.MessageId)));
+            }
+
+            acceptedByKey[key] = (recorded.Body, MessageId);
+            return Task.FromResult(RecordingFakeHandler.Json(HttpStatusCode.Accepted, AcceptedJson(MessageId)));
+        });
+
+        var dispatcher = new SourceOutboxDispatcher(new MailerClientOptions
+        {
+            BaseUrl = "http://localhost:5080",
+            ApiKey = ServerInjectedKey,
+            Handler = handler,
+        });
+
+        OutboxDispatchResult result = await dispatcher.DispatchAsync(sourceEvent, maxAttempts: 2);
+
+        Assert.Equal(2, result.Attempts);
+        Assert.Equal(MessageId, Guid.Parse(result.Accepted.MessageId));
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal(handler.Requests[0].IdempotencyKey, handler.Requests[1].IdempotencyKey);
+        Assert.Equal(handler.Requests[0].Body, handler.Requests[1].Body);
+        Assert.Contains("INV-100", handler.Requests[1].Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("INV-999-MUTATED", handler.Requests[1].Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("extra", handler.Requests[1].Body, StringComparison.Ordinal);
+        Assert.Single(acceptedByKey);
+    }
+
+    private sealed record RecordedCall(string Path, string? IdempotencyKey, string? ApiKey, string Body);
 
     private sealed class RecordingFakeHandler : HttpMessageHandler
     {
@@ -198,7 +270,7 @@ public sealed class SourceOutboxSampleTests
                 Content = new StringContent(json, Encoding.UTF8, "application/json"),
             };
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             string? idempotencyKey = request.Headers.TryGetValues("Idempotency-Key", out IEnumerable<string>? idemValues)
                 ? idemValues.FirstOrDefault()
@@ -206,9 +278,12 @@ public sealed class SourceOutboxSampleTests
             string? apiKey = request.Headers.TryGetValues("X-Api-Key", out IEnumerable<string>? keyValues)
                 ? keyValues.FirstOrDefault()
                 : null;
+            string body = request.Content is not null
+                ? await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false)
+                : string.Empty;
 
-            Calls.Enqueue(new RecordedCall(request.RequestUri?.AbsolutePath ?? string.Empty, idempotencyKey, apiKey));
-            return _responder(request, cancellationToken);
+            Calls.Enqueue(new RecordedCall(request.RequestUri?.AbsolutePath ?? string.Empty, idempotencyKey, apiKey, body));
+            return await _responder(request, cancellationToken).ConfigureAwait(false);
         }
     }
 }

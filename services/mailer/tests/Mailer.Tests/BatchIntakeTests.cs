@@ -401,6 +401,147 @@ public sealed class BatchIntakeTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task Overlapping_Concurrent_Batches_Charge_Each_Item_Once_And_Isolate_Conflicts()
+    {
+        static MessageIntakeDto MultiRecipientMessage() => new()
+        {
+            SenderIdentityId = SeededSenderId,
+            Recipients =
+            [
+                new MessageRecipientDto { Address = "ada@invalid.test" },
+                new MessageRecipientDto { Address = "bob@invalid.test" }
+            ],
+            TemplateId = "welcome",
+            TemplateVersion = 1,
+            Variables = new Dictionary<string, string>(StringComparer.Ordinal) { ["name"] = "SharedMulti" }
+        };
+
+        BatchMessageIntakeDto batchA = new()
+        {
+            Items =
+            [
+                new BatchMessageItemDto { ItemKey = "shared-multi", Message = MultiRecipientMessage() },
+                new BatchMessageItemDto { ItemKey = "shared-single", Message = ValidMessage("carol@invalid.test", "Carol") },
+                new BatchMessageItemDto { ItemKey = "sibling-a", Message = ValidMessage("dave@invalid.test", "Dave") }
+            ]
+        };
+
+        BatchMessageIntakeDto batchB = new()
+        {
+            Items =
+            [
+                new BatchMessageItemDto { ItemKey = "shared-single", Message = ValidMessage("carol@invalid.test", "Carol") },
+                new BatchMessageItemDto { ItemKey = "sibling-b", Message = ValidMessage("eve@invalid.test", "Eve") },
+                new BatchMessageItemDto { ItemKey = "shared-multi", Message = MultiRecipientMessage() }
+            ]
+        };
+
+        BatchMessageIntakeDto batchC = new()
+        {
+            Items =
+            [
+                new BatchMessageItemDto { ItemKey = "shared-multi", Message = MultiRecipientMessage() },
+                new BatchMessageItemDto { ItemKey = "sibling-c", Message = ValidMessage("frank@invalid.test", "Frank") }
+            ]
+        };
+
+        HttpResponseMessage[] concurrentResponses = await Task.WhenAll(
+            PostBatchAsync(batchA),
+            PostBatchAsync(batchB),
+            PostBatchAsync(batchC));
+
+        BatchMessageResultDto[] results = new BatchMessageResultDto[concurrentResponses.Length];
+        for (int i = 0; i < concurrentResponses.Length; i++)
+        {
+            using HttpResponseMessage response = concurrentResponses[i];
+            Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+            results[i] = await ReadBodyAsync<BatchMessageResultDto>(response);
+            BatchContractInvariants.ValidateResult(results[i]);
+            Assert.Equal(0, results[i].RejectedCount);
+        }
+
+        BatchItemOutcomeDto aMulti = results[0].Results.Single(r => r.ItemKey == "shared-multi");
+        BatchItemOutcomeDto bMulti = results[1].Results.Single(r => r.ItemKey == "shared-multi");
+        BatchItemOutcomeDto cMulti = results[2].Results.Single(r => r.ItemKey == "shared-multi");
+        Assert.Equal(2, aMulti.Accepted!.RecipientIds.Count);
+        Assert.Equal(aMulti.Accepted.MessageId, bMulti.Accepted!.MessageId);
+        Assert.Equal(aMulti.Accepted.MessageId, cMulti.Accepted!.MessageId);
+        Assert.Equal(aMulti.Accepted.RecipientIds, bMulti.Accepted.RecipientIds);
+        Assert.Equal(aMulti.Accepted.RecipientIds, cMulti.Accepted.RecipientIds);
+
+        BatchItemOutcomeDto aSingle = results[0].Results.Single(r => r.ItemKey == "shared-single");
+        BatchItemOutcomeDto bSingle = results[1].Results.Single(r => r.ItemKey == "shared-single");
+        Assert.Single(aSingle.Accepted!.RecipientIds);
+        Assert.Equal(aSingle.Accepted.MessageId, bSingle.Accepted!.MessageId);
+        Assert.Equal(aSingle.Accepted.RecipientIds, bSingle.Accepted.RecipientIds);
+
+        // 5 distinct messages: shared-multi (2 recipients), shared-single (1), sibling-a (1), sibling-b (1), sibling-c (1) => 6 units.
+        Assert.Equal(5, await CountAsync("mailer_messages"));
+        Assert.Equal(6, await CountAsync("mailer_recipients"));
+        Assert.Equal(6, await CountAsync("mailer_outbox"));
+        Assert.Equal(5, await CountAsync("mailer_idempotency"));
+        Assert.Equal(5, await CountAsync("mailer_quota_reservations"));
+        Assert.Equal(6, await _fixture.ScalarAsync<int>("SELECT used_units FROM mailer_quota_counters"));
+
+        // Overlapping conflict + valid sibling batches: conflicting payload is rejected without extra charge while valid siblings commit independently.
+        BatchMessageIntakeDto conflictBatch1 = new()
+        {
+            Items =
+            [
+                new BatchMessageItemDto { ItemKey = "shared-single", Message = ValidMessage("carol@invalid.test", "ChangedCarol1") },
+                new BatchMessageItemDto { ItemKey = "sibling-d", Message = ValidMessage("grace@invalid.test", "Grace") }
+            ]
+        };
+
+        BatchMessageIntakeDto conflictBatch2 = new()
+        {
+            Items =
+            [
+                new BatchMessageItemDto { ItemKey = "shared-multi", Message = MultiRecipientMessage() },
+                new BatchMessageItemDto { ItemKey = "shared-single", Message = ValidMessage("carol@invalid.test", "ChangedCarol2") },
+                new BatchMessageItemDto { ItemKey = "sibling-e", Message = ValidMessage("heidi@invalid.test", "Heidi") }
+            ]
+        };
+
+        HttpResponseMessage[] conflictResponses = await Task.WhenAll(
+            PostBatchAsync(conflictBatch1),
+            PostBatchAsync(conflictBatch2));
+
+        using (conflictResponses[0])
+        using (conflictResponses[1])
+        {
+            Assert.Equal(HttpStatusCode.Accepted, conflictResponses[0].StatusCode);
+            Assert.Equal(HttpStatusCode.Accepted, conflictResponses[1].StatusCode);
+
+            BatchMessageResultDto conflictResult1 = await ReadBodyAsync<BatchMessageResultDto>(conflictResponses[0]);
+            BatchMessageResultDto conflictResult2 = await ReadBodyAsync<BatchMessageResultDto>(conflictResponses[1]);
+            BatchContractInvariants.ValidateResult(conflictResult1);
+            BatchContractInvariants.ValidateResult(conflictResult2);
+
+            Assert.Equal(1, conflictResult1.AcceptedCount);
+            Assert.Equal(1, conflictResult1.RejectedCount);
+            Assert.Equal(BatchItemStatus.Rejected, conflictResult1.Results[0].Status);
+            Assert.Equal("idempotency_conflict", conflictResult1.Results[0].Errors![0].Code);
+            Assert.Equal(BatchItemStatus.Accepted, conflictResult1.Results[1].Status);
+
+            Assert.Equal(2, conflictResult2.AcceptedCount);
+            Assert.Equal(1, conflictResult2.RejectedCount);
+            Assert.Equal(aMulti.Accepted.MessageId, conflictResult2.Results[0].Accepted!.MessageId);
+            Assert.Equal(BatchItemStatus.Rejected, conflictResult2.Results[1].Status);
+            Assert.Equal("idempotency_conflict", conflictResult2.Results[1].Errors![0].Code);
+            Assert.Equal(BatchItemStatus.Accepted, conflictResult2.Results[2].Status);
+        }
+
+        // Only sibling-d and sibling-e were added (+2 messages, +2 recipients, +2 outbox rows, +2 quota units).
+        Assert.Equal(7, await CountAsync("mailer_messages"));
+        Assert.Equal(8, await CountAsync("mailer_recipients"));
+        Assert.Equal(8, await CountAsync("mailer_outbox"));
+        Assert.Equal(7, await CountAsync("mailer_idempotency"));
+        Assert.Equal(7, await CountAsync("mailer_quota_reservations"));
+        Assert.Equal(8, await _fixture.ScalarAsync<int>("SELECT used_units FROM mailer_quota_counters"));
+    }
+
     private static MessageIntakeDto ValidMessage(string recipient, string name) => new()
     {
         SenderIdentityId = SeededSenderId,

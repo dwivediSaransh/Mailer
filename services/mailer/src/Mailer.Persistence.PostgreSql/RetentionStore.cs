@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.Threading;
 using System.Threading.Tasks;
+using Mailer.Contracts;
 using Mailer.Domain.Messages;
 using Mailer.Domain.Tenancy;
 using Microsoft.EntityFrameworkCore;
@@ -125,7 +126,12 @@ public sealed class RetentionStore
                    FROM mailer_delivery_events e
                    WHERE e.message_id = r.message_id
                      AND e.recipient_id = r.id
+                     AND e.tenant_id = @tenant_id
                      AND e.quarantined = false
+                     AND (
+                         (o.state = @sent_state AND e.event_type = @accepted_event_type)
+                         OR (o.state = @failed_state AND e.event_type IN (@permanent_reject_event_type, @policy_blocked_event_type))
+                     )
                ) AS terminal_at
         FROM mailer_recipients r
         LEFT JOIN mailer_outbox o
@@ -392,7 +398,8 @@ public sealed class RetentionStore
                 $"retention_blocked reason=invalid_rendered_at message_id={messageId}: rendered timestamp is missing or in the future.");
         }
 
-        List<RecipientStateRow> recipients = await ReadRecipientStatesAsync(connection, tx, messageId, cancellationToken).ConfigureAwait(false);
+        List<RecipientStateRow> recipients = await ReadRecipientStatesAsync(
+            connection, tx, messageId, expectedScope, cancellationToken).ConfigureAwait(false);
         if (recipients.Count == 0)
         {
             await tx.RollbackAsync(cancellationToken).ConfigureAwait(false);
@@ -625,10 +632,17 @@ public sealed class RetentionStore
         NpgsqlConnection connection,
         NpgsqlTransaction tx,
         Guid messageId,
+        Scope scope,
         CancellationToken cancellationToken)
     {
         await using var cmd = new NpgsqlCommand(SelectRecipientStatesSql, connection, tx);
         cmd.Parameters.Add("@message_id", NpgsqlDbType.Uuid).Value = messageId;
+        cmd.Parameters.Add("@tenant_id", NpgsqlDbType.Text).Value = scope.Tenant.Value;
+        cmd.Parameters.Add("@sent_state", NpgsqlDbType.Integer).Value = (int)OutboxState.Sent;
+        cmd.Parameters.Add("@failed_state", NpgsqlDbType.Integer).Value = (int)OutboxState.Failed;
+        cmd.Parameters.Add("@accepted_event_type", NpgsqlDbType.Integer).Value = (int)DeliveryEventType.AcceptedByTransport;
+        cmd.Parameters.Add("@permanent_reject_event_type", NpgsqlDbType.Integer).Value = (int)DeliveryEventType.NotAcceptedPermanent;
+        cmd.Parameters.Add("@policy_blocked_event_type", NpgsqlDbType.Integer).Value = (int)DeliveryEventType.PolicyBlocked;
 
         var rows = new List<RecipientStateRow>();
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
