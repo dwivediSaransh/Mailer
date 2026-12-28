@@ -5329,5 +5329,74 @@
     "wave": "W4a",
     "estimatedMinutes": 60,
     "testCommand": "From services/mailer run dotnet build Mailer.sln and dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~LocalCanaryRollbackTests|FullyQualifiedName~LocalCallbackRestartTests|FullyQualifiedName~FeedbackConformanceTests\" with the existing local fixtures."
+  },
+  "MLR-0266": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "parentV3": "",
+    "lastParentUnit": false,
+    "Entry Gate": "LOCAL_VISIONSCAN_SES_FEEDBACK",
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "operatorOnly": false,
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Transport.Ses/SesSnsNotificationReader.cs",
+      "services/mailer/tests/Mailer.Tests/SesSnsNotificationReaderTests.cs"
+    ],
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0266.md",
+    "roleId": "A03",
+    "wave": "W2",
+    "estimatedMinutes": 60,
+    "testCommand": "From services/mailer run dotnet build Mailer.sln and dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~SesSnsNotificationReaderTests|FullyQualifiedName~SesEventNormalizerTests\"."
+  },
+  "MLR-0267": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "parentV3": "",
+    "lastParentUnit": false,
+    "Entry Gate": "LOCAL_VISIONSCAN_SES_FEEDBACK",
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "operatorOnly": false,
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/Mailer.sln",
+      "services/mailer/src/Mailer.Feedback.Worker/Mailer.Feedback.Worker.csproj",
+      "services/mailer/src/Mailer.Feedback.Worker/Program.cs",
+      "services/mailer/src/Mailer.Feedback.Worker/SesFeedbackWorker.cs",
+      "services/mailer/src/Mailer.Feedback.Worker/SesFeedbackWorkerOptions.cs",
+      "services/mailer/src/Mailer.Feedback.Worker/SesFeedbackQueue.cs",
+      "services/mailer/src/Mailer.Feedback.Worker/Dockerfile",
+      "services/mailer/tests/Mailer.Tests/Mailer.Tests.csproj",
+      "services/mailer/tests/Mailer.Tests/SesFeedbackWorkerTests.cs"
+    ],
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0267.md",
+    "roleId": "A03",
+    "wave": "W2",
+    "estimatedMinutes": 60,
+    "testCommand": "From services/mailer run dotnet build Mailer.sln and dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~SesFeedbackWorkerTests|FullyQualifiedName~LocalCallbackRestartTests\"."
+  },
+  "MLR-0268": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "parentV3": "",
+    "lastParentUnit": false,
+    "Entry Gate": "LOCAL_VISIONSCAN_SES_FEEDBACK",
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "operatorOnly": false,
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Persistence.PostgreSql/CallbackCorrelationStore.cs",
+      "services/mailer/src/Mailer.Persistence.PostgreSql/SuppressionStore.cs",
+      "services/mailer/src/Mailer.Feedback.Worker/SesFeedbackWorker.cs",
+      "services/mailer/tests/Mailer.Tests/SesFeedbackSuppressionTests.cs"
+    ],
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0268.md",
+    "roleId": "A03",
+    "wave": "W2",
+    "estimatedMinutes": 60,
+    "testCommand": "From services/mailer run dotnet build Mailer.sln and dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~SesFeedbackSuppressionTests|FullyQualifiedName~LocalCanaryRollbackTests|FullyQualifiedName~LocalCallbackRestartTests\"."
   }
 }
