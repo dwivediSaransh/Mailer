@@ -1,20 +1,20 @@
 # Epic backlog manifest
 
 Canonical source: `MASTER_ISSUES.csv`
-Story membership SHA-256: `aae12ccc05188f782f25471296ba21b807966eda17b6bb95ae1e8d4f3a04bff3`
+Story membership SHA-256: `75613c94b4406fcfadc2deb709b33ba2576733a93a011a78db3d16d6ad767473`
 
 | Epic | Source | Total | Done | Done Candidate | Remaining |
 | --- | --- | ---: | ---: | ---: | ---: |
-| 00 Discovery & gate | Master CSV (`00-discovery-gate`) | 9 | 3 | 0 | 6 |
+| 00 Discovery & gate | Master CSV (`00-discovery-gate`) | 9 | 9 | 0 | 0 |
 | 01 Foundation | Master CSV (`01-foundation`) | 13 | 13 | 0 | 0 |
-| 02 Tenancy & core | Master CSV (`02-tenancy-core`) | 26 | 23 | 0 | 3 |
+| 02 Tenancy & core | Master CSV (`02-tenancy-core`) | 28 | 26 | 0 | 2 |
 | 03 Dispatch | Master CSV (`03-dispatch`) | 22 | 18 | 0 | 4 |
 | 04 Deliverability & DNS | Master CSV (`04-deliverability-dns`) | 2 | 2 | 0 | 0 |
 | 04 Provider readiness | Master CSV (`04-provider-readiness`) | 11 | 0 | 0 | 11 |
-| 05 Feedback & trust | Master CSV (`05-feedback-trust`) | 20 | 9 | 0 | 11 |
-| 06 Content & SDK | Master CSV (`06-content-sdk`) | 15 | 10 | 0 | 5 |
-| 07 Operations | Master CSV (`07-operations`) | 15 | 11 | 0 | 4 |
-| 08 Test gate | Master CSV (`08-test-gate`) | 7 | 0 | 0 | 7 |
+| 05 Feedback & trust | Master CSV (`05-feedback-trust`) | 26 | 20 | 0 | 6 |
+| 06 Content & SDK | Master CSV (`06-content-sdk`) | 17 | 15 | 0 | 2 |
+| 07 Operations | Master CSV (`07-operations`) | 17 | 15 | 0 | 2 |
+| 08 Test gate | Master CSV (`08-test-gate`) | 12 | 4 | 0 | 8 |
 | 09 Brand pilot | Master CSV (`09-brand-pilot`) | 15 | 0 | 0 | 15 |
 | 10 SaaS gated beta | Master CSV (`10-saas-gated-beta`) | 25 | 0 | 0 | 25 |
 | 11 Later options | Master CSV (`11-later-options`) | 5 | 0 | 0 | 5 |

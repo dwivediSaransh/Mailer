@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "storyIds": [
+    "MLR-0158"
+  ],
+  "authorizedBy": "repository owner in this conversation",
+  "authorization": "Approve the five additional local files",
+  "recordedAtUtc": "2026-12-27T11:56:43.579725+00:00",
+  "implementationOwner": "existing Gemini Mailer sidecar",
+  "priorHandoffRevision": "7a93cc543afff7201fe14c3632820b4a2aca9e9a",
+  "parkedRowSha256": "e04e362aae54c6b88fd8453d9774c0bf579beed3f2fa13ccf0f9b4b74bb93683",
+  "priorSourceRevision": "fd882d83d1960575e93a2f95f937bdd6e0a0f332",
+  "plannedFiles": {
+    "MLR-0158": [
+      "services/mailer/src/Mailer.Application/Intake/BatchIntakeService.cs",
+      "services/mailer/src/Mailer.Api/Endpoints/BatchEndpoints.cs",
+      "services/mailer/tests/Mailer.Tests/BatchIntakeTests.cs",
+      "services/mailer/src/Mailer.Api/Program.cs",
+      "services/mailer/src/Mailer.Application/Intake/MessageIntakeService.cs",
+      "services/mailer/src/Mailer.Application/Intake/IIntakeStore.cs",
+      "services/mailer/src/Mailer.Persistence.PostgreSql/IntakeStore.cs",
+      "services/mailer/src/Mailer.Persistence.PostgreSql/QuotaReservationStore.cs",
+      "services/mailer/tests/Mailer.Tests/IntakeHostTests.cs"
+    ]
+  },
+  "additionalFiles": [
+    "services/mailer/src/Mailer.Application/Intake/MessageIntakeService.cs",
+    "services/mailer/src/Mailer.Application/Intake/IIntakeStore.cs",
+    "services/mailer/src/Mailer.Persistence.PostgreSql/IntakeStore.cs",
+    "services/mailer/src/Mailer.Persistence.PostgreSql/QuotaReservationStore.cs",
+    "services/mailer/tests/Mailer.Tests/IntakeHostTests.cs"
+  ],
+  "enrollmentAfterIndependentDone": [
+    "MLR-0249",
+    "MLR-0251"
+  ],
+  "hardDependencies": [
+    "MLR-0157"
+  ],
+  "approvedBehavior": "Keep the existing Program.cs routes and fail-closed configuration. For each batch item, bind quota, message, recipients, idempotency and outbox writes to a single durable PostgreSQL transaction. Preserve single-message compatibility and legacy standalone store operations. Preserve the same-key retry and ambiguous commit boundary.",
+  "approvedFixture": "Existing labeled loopback PostgreSQL fixture, isolated disposable test database and synthetic data only.",
+  "verification": [
+    "BatchIntakeTests",
+    "IntakeHostTests",
+    "IntakeMigrationTests",
+    "QuotaReservationTests",
+    "ArchitectureDependencyTests",
+    "ArchitectureSchemaTests",
+    "Mailer.sln build",
+    "Fresh independent matching-commit review"
+  ],
+  "limits": "No production or provider access, live sends, dependency or project-reference changes, frozen contracts or new migrations, new fixture resources, or work outside the listed paths.",
+  "noHumanGateWaiver": true
+}

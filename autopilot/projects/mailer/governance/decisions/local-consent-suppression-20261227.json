@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "authorizedBy": "repository owner in this conversation",
+  "authorization": "Approve these six for local-only work",
+  "recordedAtUtc": "2026-12-27T08:52:26.913971+00:00",
+  "implementationOwner": "existing Gemini Mailer sidecar",
+  "storyIds": [
+    "MLR-0149",
+    "MLR-0150",
+    "MLR-0151",
+    "MLR-0152",
+    "MLR-0166",
+    "MLR-0167"
+  ],
+  "plannedFiles": {
+    "MLR-0149": [
+      "services/mailer/src/Mailer.Persistence.PostgreSql/ConsentStore.cs",
+      "services/mailer/src/Mailer.Persistence.PostgreSql/Migrations/011_consent.sql",
+      "services/mailer/src/Mailer.Application/Consent/ConsentPolicy.cs",
+      "services/mailer/tests/Mailer.Tests/ConsentPolicyTests.cs"
+    ],
+    "MLR-0150": [
+      "services/mailer/src/Mailer.Application/Consent/UnsubscribeTokenService.cs",
+      "services/mailer/tests/Mailer.Tests/UnsubscribeTokenTests.cs"
+    ],
+    "MLR-0151": [
+      "services/mailer/src/Mailer.Api/Endpoints/UnsubscribeEndpoints.cs",
+      "services/mailer/tests/Mailer.Tests/UnsubscribeEndpointTests.cs"
+    ],
+    "MLR-0152": [
+      "services/mailer/src/Mailer.Infrastructure/UnsubscribeHeaderComposer.cs",
+      "services/mailer/tests/Mailer.Tests/UnsubscribeHeaderTests.cs"
+    ],
+    "MLR-0166": [
+      "services/mailer/src/Mailer.Application/Suppression/SuppressionQuery.cs",
+      "services/mailer/src/Mailer.Api/Endpoints/SuppressionEndpoints.cs",
+      "services/mailer/tests/Mailer.Tests/SuppressionQueryTests.cs"
+    ],
+    "MLR-0167": [
+      "services/mailer/src/Mailer.Application/Suppression/SuppressionImportService.cs",
+      "services/mailer/tests/Mailer.Tests/SuppressionImportTests.cs"
+    ]
+  },
+  "scope": "Exact brief files only; synthetic local data and the existing isolated PostgreSQL test fixture. No provider, production, live send, external data, or wider scope authority.",
+  "noHumanGateWaiver": true,
+  "verification": "Existing dependencies require independently reviewed Done; exact committed source requires fresh independent review.",
+  "priorRowsSha256": {
+    "MLR-0149": "db74582b9e95a8bc84ffde4e6c23aff9b915ba269aa9acdede3661e0b7a3ecc5",
+    "MLR-0150": "023b26b8c706966abbd8782691f76e56881bdae346b174d3a2605ae59beb70f2",
+    "MLR-0151": "5b02c0caa64dd10a1949aa5c6e13b7bce8f61544208090d25a227d7acd5dec7a",
+    "MLR-0152": "b95e457a4c6496b6f05a57ee3ab7c24cc57f3deb76dcc5f3c691d190fce48002",
+    "MLR-0166": "1fdb08abd0756963e3716695c0afda299e73da52c408b64e98457df6b1818328",
+    "MLR-0167": "cd62ae6779d17893ca16840a82280999292ff6d444ca6abf691fe9b91e92755e"
+  }
+}
