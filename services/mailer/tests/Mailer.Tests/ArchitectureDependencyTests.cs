@@ -44,7 +44,8 @@ public sealed class ArchitectureDependencyTests
     private static readonly string[] HostProjectIds =
     [
         "Mailer.Api",
-        "Mailer.Worker"
+        "Mailer.Worker",
+        "Mailer.Feedback.Worker"
     ];
 
     private const string ServerClientProjectId = "Mailer.Clients.DotNet";
@@ -136,7 +137,7 @@ public sealed class ArchitectureDependencyTests
             File.WriteAllText(fixturePath, """
                 <Project Sdk="Microsoft.NET.Sdk">
                   <PropertyGroup>
-                    <TargetFramework>net10.0</TargetFramework>
+                    <TargetFramework>net11.0</TargetFramework>
                   </PropertyGroup>
                   <ItemGroup>
                     <ProjectReference Include="..\Mailer.Transport.Ses\Mailer.Transport.Ses.csproj" />
@@ -179,7 +180,7 @@ public sealed class ArchitectureDependencyTests
             File.WriteAllText(fixturePath, """
                 <Project Sdk="Microsoft.NET.Sdk">
                   <PropertyGroup>
-                    <TargetFramework>net10.0</TargetFramework>
+                    <TargetFramework>net11.0</TargetFramework>
                   </PropertyGroup>
                   <ItemGroup>
                     <ProjectReference Include="..\Mailer.Api\Mailer.Api.csproj" />

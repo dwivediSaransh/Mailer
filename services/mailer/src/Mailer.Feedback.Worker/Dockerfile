@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0.101 AS build
 WORKDIR /src
 
-COPY Directory.Build.props Directory.Packages.props Mailer.sln ./
+COPY global.json Directory.Build.props Directory.Packages.props Mailer.sln ./
 COPY src/Mailer.Domain/Mailer.Domain.csproj src/Mailer.Domain/
 COPY src/Mailer.Contracts/Mailer.Contracts.csproj src/Mailer.Contracts/
 COPY src/Mailer.Ports/Mailer.Ports.csproj src/Mailer.Ports/
@@ -29,7 +29,7 @@ RUN dotnet publish src/Mailer.Feedback.Worker/Mailer.Feedback.Worker.csproj \
     --no-restore \
     /p:UseAppHost=false
 
-FROM mcr.microsoft.com/dotnet/runtime:10.0 AS final
+FROM mcr.microsoft.com/dotnet/runtime:11.0.1 AS final
 WORKDIR /app
 
 ENV DOTNET_EnableDiagnostics=0 \

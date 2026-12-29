@@ -1,12 +1,12 @@
 # Epic backlog manifest
 
 Canonical source: `MASTER_ISSUES.csv`
-Story membership SHA-256: `41d7baecc28ef40fabddc3374ef3d1cdbed709f35878b7c696af4d011a810997`
+Story membership SHA-256: `c3de04797f4df31a380c6cd125e41ff4c7279a478a42989f20b9285cc69f8308`
 
 | Epic | Source | Total | Done | Done Candidate | Remaining |
 | --- | --- | ---: | ---: | ---: | ---: |
 | 00 Discovery & gate | Master CSV (`00-discovery-gate`) | 9 | 9 | 0 | 0 |
-| 01 Foundation | Master CSV (`01-foundation`) | 13 | 13 | 0 | 0 |
+| 01 Foundation | Master CSV (`01-foundation`) | 14 | 13 | 0 | 1 |
 | 02 Tenancy & core | Master CSV (`02-tenancy-core`) | 28 | 26 | 0 | 2 |
 | 03 Dispatch | Master CSV (`03-dispatch`) | 22 | 18 | 0 | 4 |
 | 04 Deliverability & DNS | Master CSV (`04-deliverability-dns`) | 2 | 2 | 0 | 0 |
