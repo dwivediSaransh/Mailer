@@ -40,9 +40,7 @@ jobs:
           node --test test/client.test.ts
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
-          dotnet-version: |
-            11.0.101
-            11.0.101
+          dotnet-version: '11.0.101'
       - name: Restore and build
         shell: bash
         run: |

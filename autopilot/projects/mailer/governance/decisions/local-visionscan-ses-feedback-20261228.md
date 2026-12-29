@@ -1,0 +1,5 @@
+# Local .NET VisionScan SES feedback worker
+
+On 28 December 2026 the owner approved ECS in Mumbai for the VisionScan Mailer feedback plan, requested the .NET implementation in Mailer.sln, and requested a cost and exact-change review before deployment. The existing Gemini scheduler owns local implementation and independent matching-commit review. The same worker assembly and container are intended for ECS or a separately qualified existing host. This authorization covers only the exact source and tests in MLR-0266, MLR-0267 and MLR-0268 and the existing local fixtures. AWS provisioning, credentials, real email, production activation, remote publication and additional files remain outside this authority.
+
+Read the Mumbai plan and local workflow contract. Use .NET SDK 11.0.101, mocked SDK transport and the isolated loopback PostgreSQL fixture. Credentials, bodies, addresses and receipt handles are never logged. No migrations are included. An implementation that needs new schema or scope must report the exact gap through the native adapter. Do not use the old Mailer.Worker dispatch shell as the feedback host or weaken its startup guard.

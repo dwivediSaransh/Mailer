@@ -1,10 +1,11 @@
 /**
- * Server-side source-outbox dispatcher sample using the typed Mailer TypeScript client (MLR-0257).
+ * Server-side source-outbox dispatcher sample using the typed Mailer TypeScript client (MLR-0154 / MLR-0257).
  *
  * Mirrors `services/mailer/samples/dotnet/SourceOutboxSample.cs`:
  * - Credentials (`baseUrl`, `apiKey`) and transport (`fetch`) are server-injected via options.
  * - Idempotency keys are deterministically derived from immutable source-event identity
  *   (`sourceSystem`, `eventType`, `eventId`) using length-prefixed SHA-256 (`outbox-v1-<hex>`).
+ * - Template variables are snapshotted at dispatch entry so retries send the exact same payload.
  * - Retries occur only on ambiguous outcomes (`timeout`, `network`, or HTTP 502/503/504) and
  *   always reuse the exact same `Idempotency-Key`. Definitive rejections (such as 401 or 409)
  *   and caller cancellations (`aborted`) fail immediately without retrying.
@@ -135,12 +136,15 @@ export class SourceOutboxDispatcher {
     }
 
     const idempotencyKey = deriveIdempotencyKey(sourceEvent);
+    const variablesSnapshot: Readonly<Record<string, string>> = sourceEvent.variables
+      ? Object.freeze({ ...sourceEvent.variables })
+      : Object.freeze({});
     const intake: MessageIntakeRequest = {
       senderIdentityId: sourceEvent.senderIdentityId,
       recipients: [{ address: sourceEvent.recipientAddress }],
       templateId: sourceEvent.templateId,
       templateVersion: sourceEvent.templateVersion,
-      variables: sourceEvent.variables ?? {},
+      variables: variablesSnapshot,
       ...(sourceEvent.correlationId !== undefined
         ? { correlationId: sourceEvent.correlationId }
         : {}),

@@ -1,13 +1,15 @@
 # Mailer Message Data Classification and Retention
 
 **Story:** `MLR-0008` — Classify message data and retention (Parent V3: `00.04`, unit 1/2, Wave `W0`, Role `A04`).
-**Status:** Independently reviewed guidance for local fixture work. Grants no live provider, app, recipient, backup-expiry, or production approval.
+**Status:** Local discovery artifact for independent matching-commit review. Grants no live provider, app, recipient, backup-expiry, or production approval.
 
-## 1. Decision and Scope
+## 1. Decision Provenance and Scope
 
-This classification records Mailer’s approved retention policy for local fixtures.
+This classification records the owner-approved local retention decision from [local-retention-canary-20261227.md](../../governance/decisions/local-retention-canary-20261227.md) (recorded at `2026-12-27T16:41:42.022114+00:00`, commit `7c954293dcff8d6b465598a79cc86060afa240f4`, approved draft SHA256 `3bf8cc45af6f380c26e8c2ebceb8c2fd24f888a149c0662f71b11f7a0d3fd10d`):
 
-- **Hard dependency:** `MLR-0003` ([AppOwnerConfirmations.md](AppOwnerConfirmations.md), independently `Done`)
+- **Owner approval:** “Approve both decisions as drafted for local-only work”
+- **Authorized gates:** `DISCOVERY_OWNER`, `LOCAL_DISCOVERY_MLR_0008_20261227`
+- **Hard dependency:** `MLR-0003` ([AppOwnerConfirmations.md](AppOwnerConfirmations.md), independently `Done` at revision `99031692c7e73438b4fc99e83fb9f15a933803f3`)
 - **Invariants:** [CORE_CONTRACT.md](../../docs/CORE_CONTRACT.md) — no raw email content in this artifact, operational logs, or deletion audits; synthetic `.invalid` fixtures only for local work; no live email, AWS, DNS, or production changes.
 
 ## 2. Data Classes and Retention Policy (Decision A — MLR-0008)
@@ -35,6 +37,6 @@ The following human review tasks remain **Pending** before any live use:
 
 ## 4. Local Code Alignment and Follow-Up Boundaries
 
-- **Pure selection logic (`MLR-0255`):** [RetentionPolicy.cs](../../../../../services/mailer/src/Mailer.Application/Privacy/RetentionPolicy.cs) implements `RetentionPolicy.Evaluate` for `RetentionArtifactKind.RenderedContent`, `SuppressionFact`, and `AuditFact`, failing closed when policy/TTL is missing or invalid, when records are held or in-flight/unsettled/`Unknown`, when timestamps are missing/contradictory/future, or when the artifact kind is `SuppressionFact` or `AuditFact` (which are always preserved).
+- **Pure selection logic (`MLR-0255`):** [RetentionPolicy.cs](../../../../../services/mailer/src/Mailer.Application/Privacy/RetentionPolicy.cs) (`43f334d`) implements `RetentionPolicy.Evaluate` for `RetentionArtifactKind.RenderedContent`, `SuppressionFact`, and `AuditFact`, failing closed when policy/TTL is missing or invalid, when records are held or in-flight/unsettled/`Unknown`, when timestamps are missing/contradictory/future, or when the artifact kind is `SuppressionFact` or `AuditFact` (which are always preserved).
 - **Scoped follow-up implementation (`MLR-0133`, `MLR-0134`):** `MLR-0133` builds on `MLR-0255` selection logic, and `MLR-0134` applies only the exact test migration and audited expiry behavior in the isolated fixture—revalidating scope, holds, state, and cutoff at deletion time, deleting only eligible rendered payload in one transaction, and recording a redacted audit (opaque identifier, scope, action, reason, and UTC time). Host job scheduling and production deletes remain outside those stories.
-- **Unresolved / separate gates:** Live provider activation, app integration (`MLR-0139`–`MLR-0145`), security-mail (`MLR-0186`–`MLR-0187`), live canary approval, live recipient cohorts, and production backup/data-expiry schedules remain gated and unapproved.
+- **Unresolved / separate gates:** Live provider activation, app integration (`MLR-0139`–`MLR-0145`), security-mail (`MLR-0186`–`MLR-0187`), canary safety (`MLR-0009`), live recipient cohorts, and production backup/data-expiry schedules remain gated and unapproved.

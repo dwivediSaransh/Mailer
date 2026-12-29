@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "authorizedBy": "repository owner in this conversation",
+  "authorization": "Approve all six local scopes",
+  "recordedAtUtc": "2026-12-27T10:34:58.821871+00:00",
+  "storyIds": [
+    "MLR-0186",
+    "MLR-0249",
+    "MLR-0250",
+    "MLR-0251",
+    "MLR-0252",
+    "MLR-0253"
+  ],
+  "approvedPlanSha256": "35c1a1cb9b7c831adfca4d365122446c00268ff1206688be6c487679d05bde64",
+  "plannedFiles": {
+    "MLR-0186": [
+      "services/mailer/src/Mailer.Application/Dispatch/SecurityMailPolicy.cs",
+      "services/mailer/tests/Mailer.Tests/SecurityMailPolicyTests.cs"
+    ],
+    "MLR-0249": [
+      "services/mailer/src/Mailer.Api/Program.cs",
+      "services/mailer/tests/Mailer.Tests/UnsubscribeEndpointTests.cs"
+    ],
+    "MLR-0250": [
+      "services/mailer/src/Mailer.Infrastructure/MimeComposer.cs",
+      "services/mailer/tests/Mailer.Tests/MimeComposerTests.cs"
+    ],
+    "MLR-0251": [
+      "services/mailer/src/Mailer.Api/Program.cs",
+      "services/mailer/src/Mailer.Persistence.PostgreSql/SuppressionStore.cs",
+      "services/mailer/tests/Mailer.Tests/SuppressionQueryTests.cs"
+    ],
+    "MLR-0252": [
+      "services/mailer/src/Mailer.Persistence.PostgreSql/SuppressionStore.cs",
+      "services/mailer/src/Mailer.Persistence.PostgreSql/Migrations/017_suppression_mutations.sql",
+      "services/mailer/tests/Mailer.Tests/SuppressionImportTests.cs"
+    ],
+    "MLR-0253": [
+      "services/mailer/tests/Mailer.Tests/LocalMarketingDeliveryTests.cs"
+    ]
+  },
+  "hardDependencies": {
+    "MLR-0186": [
+      "MLR-0069",
+      "MLR-0082"
+    ],
+    "MLR-0249": [
+      "MLR-0149",
+      "MLR-0151"
+    ],
+    "MLR-0250": [
+      "MLR-0152"
+    ],
+    "MLR-0251": [
+      "MLR-0166"
+    ],
+    "MLR-0252": [
+      "MLR-0167",
+      "MLR-0251"
+    ],
+    "MLR-0253": [
+      "MLR-0249",
+      "MLR-0250"
+    ]
+  },
+  "scope": "Exact brief paths, fake transport, synthetic .invalid recipients and the existing isolated PostgreSQL fixture only. Apply the MLR-0252 migration only inside the fixture. Separate approval is required for production changes, live sending, provider or DNS use, app changes and publication.",
+  "implementationOwner": "existing Gemini Mailer sidecar",
+  "independentReviewRequired": true,
+  "noHumanGateWaiver": true,
+  "priorRowsSha256": {
+    "MLR-0186": "e7a7eebc58091f2354fbac052e89807c9ba4b22480c49f86bcaadba24ebf9aed"
+  }
+}

@@ -27,6 +27,8 @@ EndProject
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mailer.Worker", "src\Mailer.Worker\Mailer.Worker.csproj", "{C38A9D1A-10BF-41FE-BEA2-F8D905BEA6D5}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mailer.Feedback.Worker", "src\Mailer.Feedback.Worker\Mailer.Feedback.Worker.csproj", "{9D7A4E21-3B5F-4C8A-9E12-6F4B8D2C1A39}"
+EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mailer.Tests", "tests\Mailer.Tests\Mailer.Tests.csproj", "{D662C81F-7D92-4979-868F-CE5B68ECF350}"
 EndProject
 Global
@@ -171,6 +173,18 @@ Global
 		{C38A9D1A-10BF-41FE-BEA2-F8D905BEA6D5}.Release|x64.Build.0 = Release|Any CPU
 		{C38A9D1A-10BF-41FE-BEA2-F8D905BEA6D5}.Release|x86.ActiveCfg = Release|Any CPU
 		{C38A9D1A-10BF-41FE-BEA2-F8D905BEA6D5}.Release|x86.Build.0 = Release|Any CPU
+		{9D7A4E21-3B5F-4C8A-9E12-6F4B8D2C1A39}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{9D7A4E21-3B5F-4C8A-9E12-6F4B8D2C1A39}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{9D7A4E21-3B5F-4C8A-9E12-6F4B8D2C1A39}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{9D7A4E21-3B5F-4C8A-9E12-6F4B8D2C1A39}.Debug|x64.Build.0 = Debug|Any CPU
+		{9D7A4E21-3B5F-4C8A-9E12-6F4B8D2C1A39}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{9D7A4E21-3B5F-4C8A-9E12-6F4B8D2C1A39}.Debug|x86.Build.0 = Debug|Any CPU
+		{9D7A4E21-3B5F-4C8A-9E12-6F4B8D2C1A39}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{9D7A4E21-3B5F-4C8A-9E12-6F4B8D2C1A39}.Release|Any CPU.Build.0 = Release|Any CPU
+		{9D7A4E21-3B5F-4C8A-9E12-6F4B8D2C1A39}.Release|x64.ActiveCfg = Release|Any CPU
+		{9D7A4E21-3B5F-4C8A-9E12-6F4B8D2C1A39}.Release|x64.Build.0 = Release|Any CPU
+		{9D7A4E21-3B5F-4C8A-9E12-6F4B8D2C1A39}.Release|x86.ActiveCfg = Release|Any CPU
+		{9D7A4E21-3B5F-4C8A-9E12-6F4B8D2C1A39}.Release|x86.Build.0 = Release|Any CPU
 	{D662C81F-7D92-4979-868F-CE5B68ECF350}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 	{D662C81F-7D92-4979-868F-CE5B68ECF350}.Debug|Any CPU.Build.0 = Debug|Any CPU
 	{D662C81F-7D92-4979-868F-CE5B68ECF350}.Debug|x64.ActiveCfg = Debug|x64

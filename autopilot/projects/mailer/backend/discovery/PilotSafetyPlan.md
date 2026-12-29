@@ -1,12 +1,14 @@
 # Mailer Canary Stop and Rollback Safety Plan
 
 **Story:** `MLR-0009` — Approve canary stop and rollback criteria (Parent V3: `00.04`, unit 2/2, Wave `W0`, Role `A04`).
-**Status:** Independently reviewed guidance for local fixture work. Grants no live provider, app, recipient, or production approval.
+**Status:** Local discovery artifact for independent matching-commit review. Grants no live provider, app, recipient, or production approval.
 
-## 1. Decision and Scope
+## 1. Decision Provenance and Scope
 
-This plan records Mailer’s approved stop and rollback criteria for a local canary rehearsal.
+This safety plan records the owner-approved local canary stop and rollback decision from [local-retention-canary-20261227.md](../../governance/decisions/local-retention-canary-20261227.md) (recorded at `2026-12-27T16:41:42.022114+00:00`, commit `7c954293dcff8d6b465598a79cc86060afa240f4`, approved draft SHA256 `3bf8cc45af6f380c26e8c2ebceb8c2fd24f888a149c0662f71b11f7a0d3fd10d`):
 
+- **Owner approval:** “Approve both decisions as drafted for local-only work”
+- **Authorized gates:** `DISCOVERY_OWNER`, `LOCAL_DISCOVERY_MLR_0009_20261227`
 - **Hard dependency:** `MLR-0008` ([DataClassification.md](DataClassification.md), independently `Done`)
 - **Invariants:** [CORE_CONTRACT.md](../../docs/CORE_CONTRACT.md) — synthetic `.invalid` fixtures only for local work; fake or injected mocked transport only; no live email, AWS, DNS, or production changes; no raw email content, secrets, or real addresses in artifacts, logs, or evidence.
 
@@ -89,11 +91,12 @@ The following human approvals and gates remain **Pending** and are **not** satis
 
 1. **Controlled pilot recipient consent and external slot storage** (owner: Saransh Dwivedi — *Pending*; individually consented internal operator slots stored outside source required before any controlled pilot).
 2. **Approved route, immutable template, and app feature flag** for any live or controlled pilot (owner: Saransh Dwivedi — *Pending*).
-3. **Live provider (SES), DNS, app integration, and production approvals** — separate gates for those operations.
+3. **Live provider (SES), DNS, app integration, and production approvals** — separate gates outside `LOCAL_DISCOVERY_MLR_0009_20261227`.
 4. **Canary restart decision** after any stop or rollback — requires a separately recorded owner decision.
 
 ## 7. References
 
+- [Owner decision record](../../governance/decisions/local-retention-canary-20261227.md)
 - [MLR-0008 Data Classification](DataClassification.md)
 - [Core contract](../../docs/CORE_CONTRACT.md)
 - [App owner confirmations](AppOwnerConfirmations.md)

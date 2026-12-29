@@ -6,6 +6,8 @@ using System.Net.Sockets;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using Amazon.SQS;
+using Mailer.Feedback.Worker;
 using Mailer.Infrastructure;
 using Mailer.Ports;
 using Xunit;
@@ -755,10 +757,12 @@ public sealed class SqsQueueTests
                 continue;
             }
 
-            // SQS remains confined to its original client. MLR-0076 explicitly
-            // permits only the SES v2 client and its provider request/outcome mappers.
+            // SQS remains confined to its original client and the feedback queue adapter
+            // (MLR-0270). MLR-0076 explicitly permits only the SES v2 client and its provider
+            // request/outcome mappers.
             if (relative is "Mailer.Infrastructure/AwsSqsQueueClient.cs" or
                 "Mailer.Infrastructure/Mailer.Infrastructure.csproj" or
+                "Mailer.Feedback.Worker/SesFeedbackQueue.cs" or
                 "Mailer.Transport.Ses/AwsSesSubmitClient.cs" or
                 "Mailer.Transport.Ses/SesRequestMapper.cs" or
                 "Mailer.Transport.Ses/SesOutcomeMapper.cs" or
@@ -772,6 +776,104 @@ public sealed class SqsQueueTests
                 Assert.False(sdkReference.IsMatch(System.IO.File.ReadAllText(file)),
                     $"AWS SDK reference outside its approved infrastructure seam: {relative}.");
             }
+        }
+    }
+
+    [Fact]
+    public void Feedback_Queue_Default_Construction_Enforces_Guard_And_Client_Ownership()
+    {
+        Dictionary<string, string?> baseSettings = new(StringComparer.Ordinal)
+        {
+            ["Mailer:Feedback:Region"] = "us-east-1",
+            ["Mailer:Feedback:QueueUrl"] = "https://sqs.us-east-1.amazonaws.com/123456789012/mailer-ses-feedback-dev",
+            ["Mailer:Feedback:TopicArn"] = "arn:aws:sns:us-east-1:123456789012:mailer-ses-feedback-dev",
+            ["Mailer:Feedback:ConfigurationSet"] = "mailer-dev-config",
+            ["Mailer:Feedback:TenantId"] = "tenant_local_fixture",
+            ["Mailer:Feedback:AppId"] = "app_local_fixture",
+            ["Mailer:Feedback:StreamId"] = "stream_local_fixture",
+            ["Mailer:Feedback:RouteVersionId"] = "route_v1",
+            ["Mailer:Feedback:HandoffNamespace"] = "mailer.handoff.dev",
+            ["Mailer:Feedback:CallbackNamespace"] = "mailer.callback.dev",
+            ["Mailer:Feedback:ConnectionString"] = "Host=127.0.0.1;Database=mailer_test;Username=mailer_test"
+        };
+
+        SesFeedbackWorkerOptions localOptions = SesFeedbackWorkerOptions.Parse(baseSettings);
+        int factoryCalls = 0;
+        Assert.Throws<InvalidOperationException>(() => AwsSesFeedbackQueue.CreateDefault(
+            localOptions,
+            _ =>
+            {
+                factoryCalls++;
+                return CreateTrackingSqsProxy(out TrackingSqsProxy _);
+            }));
+        Assert.Equal(0, factoryCalls);
+
+        Dictionary<string, string?> remoteDisabledSettings = new(baseSettings, StringComparer.Ordinal)
+        {
+            ["Mailer:Feedback:RuntimeMode"] = "Remote",
+            ["Mailer:Feedback:LiveProviderRouteEnabled"] = "false",
+            ["Mailer:Feedback:ConnectionString"] = "Host=db.example.invalid;Database=mailer;Username=mailer;SslMode=Require"
+        };
+        SesFeedbackWorkerOptions remoteDisabledOptions = SesFeedbackWorkerOptions.Parse(remoteDisabledSettings);
+        Assert.Throws<InvalidOperationException>(() => AwsSesFeedbackQueue.CreateDefault(
+            remoteDisabledOptions,
+            _ =>
+            {
+                factoryCalls++;
+                return CreateTrackingSqsProxy(out TrackingSqsProxy _);
+            }));
+        Assert.Equal(0, factoryCalls);
+
+        Dictionary<string, string?> remoteEnabledSettings = new(remoteDisabledSettings, StringComparer.Ordinal)
+        {
+            ["Mailer:Feedback:LiveProviderRouteEnabled"] = "true"
+        };
+        SesFeedbackWorkerOptions remoteEnabledOptions = SesFeedbackWorkerOptions.Parse(remoteEnabledSettings);
+
+        IAmazonSQS ownedClient = CreateTrackingSqsProxy(out TrackingSqsProxy ownedTracker);
+        using (AwsSesFeedbackQueue ownedQueue = AwsSesFeedbackQueue.CreateDefault(
+            remoteEnabledOptions,
+            _ =>
+            {
+                factoryCalls++;
+                return ownedClient;
+            }))
+        {
+            Assert.Equal(1, factoryCalls);
+            Assert.Equal(0, ownedTracker.DisposeCalls);
+        }
+
+        Assert.Equal(1, ownedTracker.DisposeCalls);
+
+        IAmazonSQS injectedClient = CreateTrackingSqsProxy(out TrackingSqsProxy injectedTracker);
+        using (new AwsSesFeedbackQueue(injectedClient, remoteEnabledOptions))
+        {
+            Assert.Equal(0, injectedTracker.DisposeCalls);
+        }
+
+        Assert.Equal(0, injectedTracker.DisposeCalls);
+    }
+
+    private static IAmazonSQS CreateTrackingSqsProxy(out TrackingSqsProxy tracker)
+    {
+        IAmazonSQS proxy = DispatchProxy.Create<IAmazonSQS, TrackingSqsProxy>();
+        tracker = (TrackingSqsProxy)(object)proxy;
+        return proxy;
+    }
+
+    private class TrackingSqsProxy : DispatchProxy
+    {
+        public int DisposeCalls { get; private set; }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod?.Name == nameof(IDisposable.Dispose))
+            {
+                DisposeCalls++;
+                return null;
+            }
+
+            throw new NotSupportedException($"Unexpected IAmazonSQS member call: {targetMethod?.Name}");
         }
     }
 }

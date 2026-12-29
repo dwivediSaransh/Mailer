@@ -1,0 +1,39 @@
+{
+  "story": "MLR-0153",
+  "gate": "INTERNAL_HARDENING_SCOPE_MLR_0153",
+  "scope": "Only local source-outbox sample and focused tests with fake transport, synthetic data and existing tooling. No app changes, new dependencies, account, credentials, provider, DNS, send, privacy decision, publishing, deployment or other gate.",
+  "plannedFiles": [
+    "services/mailer/samples/dotnet/SourceOutboxSample.cs",
+    "services/mailer/samples/dotnet/SourceOutbox.md",
+    "services/mailer/tests/Mailer.Tests/SourceOutboxSampleTests.cs"
+  ],
+  "branch": "feature/mailer-core",
+  "authority": "Local queue operator exercising owner-delegated routine implementation and readiness decisions under FRESH-CODING-HANDOFF.md, thread 01a2b8cc-4274-7a10-bab2-4ff684782ddc. No new per-ID owner click or approval of live behavior is claimed.",
+  "predecessor": "a4f5213c67280e7601069a72e6331f006e1ca606",
+  "preparation": "MLR-0256",
+  "sourceRevision": "bedebab89d2a0c839a30860658a23b97e08034de",
+  "dependencies": [
+    "MLR-0090",
+    "MLR-0094",
+    "MLR-0108"
+  ],
+  "finding": "The .NET and TypeScript dispatchers keep caller-owned variables. Each typed submit serializes anew. A TS fake HTTP 503 followed by 202 reproduced different content under the same key. Establish the failing case in this sample before fixing it.",
+  "syntheticTypeScriptObservation": {
+    "calls": 2,
+    "keyUnchanged": true,
+    "variablesStable": false,
+    "values": [
+      "original",
+      "later"
+    ]
+  },
+  "probeSha256": "c8e338d21abb4861dcbc518ecd50d04277ac30105295c50e2a06f623a3f690c5",
+  "independentReadiness": {
+    "id": "01a2bab3-4387-7a73-b3a0-dbc4fc91fb10",
+    "status": "completed",
+    "text": "**Scope-qualified, but not yet native Ready.**\n\n- **MLR-0153:** all three predecessors are independently Done, including exact MLR-0108 `a4f5213c\u2026`. Its existing three-file scope can fix payload snapshots and test stable retries through the actual .NET client.\n- **MLR-0154:** its existing two-file scope is sufficient for the equivalent TypeScript fix, but it must wait for independently Done MLR-0153.\n- All five target paths are clean and unreserved.\n\n**Required enrollment:** current metadata remains held/operator-only, references global `INTERNAL_HARDENING_SCOPE` Pending, and neither ID is policy-enrolled. Use normal ID-scoped local enrollment under delegated operator authority; retain the global hold.\n\nTests should assert identical serialized payload/key after caller mutation, retained cancellation/definitive-error behavior, and server-only credentials. Document that in-call snapshots do not themselves provide durable outbox persistence.\n\nNo implementation acceptance, execution, writes or claims performed.",
+    "thread": "01a2ade5-db74-7371-a1d8-54dd2636c7c1",
+    "result": "scope-qualified"
+  },
+  "acceptance": "Existing Gemini implementer and distinct native reviewer must verify each exact commit. Earlier preparatory work does not count as this story."
+}

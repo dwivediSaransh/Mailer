@@ -1,0 +1,128 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "authorizedBy": "repository-owner",
+  "authorizedAtUtc": "2026-12-27T18:07:54.086833+00:00",
+  "source": "Owner approved pending Mailer work in the conversation following the six-story approval plan.",
+  "approvalPlanSha256": "39432fbbd992f419a113beb7b172fbd865774d20bbf58f4d41fb3aaaf5981274",
+  "gate": "LOCAL_HARDENING_MAILER_0188_0189_0262_0265",
+  "scope": "Exact local paths and checks. Synthetic data, existing isolated fixture and fake delivery. Separate independent review for every scoped local commit.",
+  "stories": {
+    "MLR-0188": {
+      "title": "Bounded attachment validation",
+      "hardDependencies": [
+        "MLR-0069",
+        "MLR-0009"
+      ],
+      "plannedFiles": [
+        "services/mailer/src/Mailer.Application/Intake/AttachmentPolicy.cs",
+        "services/mailer/tests/Mailer.Tests/AttachmentPolicyTests.cs"
+      ],
+      "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0188.md",
+      "briefSha256": "2fea7af440122f8b22bbcb24b64524164023534e0685f533df14506fd15c9dea",
+      "assignment": "In a standalone policy, require a private opaque reference, a clean fixture scan verdict, an unexpired reference, and positive bounded size. Use a fixture allowlist of `application/pdf` and `image/png` and a maximum of 1 MiB per attachment. Test the limit, expiry, disallowed types, malformed references and missing or non-clean verdicts.",
+      "testCommand": "From services/mailer run dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~AttachmentPolicyTests\" and dotnet build Mailer.sln.",
+      "epic": "06 Content & SDK",
+      "wave": "W4b",
+      "role": "A05",
+      "minutes": 90
+    },
+    "MLR-0189": {
+      "title": "Private attachment references and safe MIME composition",
+      "hardDependencies": [
+        "MLR-0188"
+      ],
+      "plannedFiles": [
+        "services/mailer/src/Mailer.Infrastructure/AttachmentMimeComposer.cs",
+        "services/mailer/tests/Mailer.Tests/AttachmentComposerTests.cs",
+        "services/mailer/src/Mailer.Infrastructure/Mailer.Infrastructure.csproj"
+      ],
+      "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0189.md",
+      "briefSha256": "b9527dc6e66d3af15fb823c9ab0361d21fc8d4e8188234be3b6abf9f9fc5d406",
+      "assignment": "Use the existing IContentStore interface for bounded reads and content-integrity verification. Reuse the validation policy and the existing MIME library. Keep scan and expiry metadata with the attachment policy and its fixture. Exercise private encrypted references with a fixture-backed store and matching clean fixture scan evidence. Limit the fixture to three attachments, 3 MiB of decoded attachment data and 5 MiB for the complete encoded MIME. Verify successful composition and fail-closed behavior for expired, oversized or unavailable content and invalid metadata. Keep attachment composition isolated from the API, worker and canary.",
+      "testCommand": "From services/mailer run dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~AttachmentComposerTests|FullyQualifiedName~ArchitectureSchemaTests|FullyQualifiedName~ArchitectureDependencyTests\" and dotnet build Mailer.sln.",
+      "epic": "06 Content & SDK",
+      "wave": "W4b",
+      "role": "A05",
+      "minutes": 90,
+      "scopeAdjustment": "Reuse IContentStore. No new public port or change to ArchitectureSchemaTests is required. MLR-0156 retains its claim and all reservations."
+    },
+    "MLR-0262": {
+      "title": "Require matching terminal evidence before payload expiry",
+      "hardDependencies": [
+        "MLR-0134"
+      ],
+      "plannedFiles": [
+        "services/mailer/src/Mailer.Persistence.PostgreSql/RetentionStore.cs",
+        "services/mailer/tests/Mailer.Tests/RetentionStoreTests.cs"
+      ],
+      "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0262.md",
+      "briefSha256": "1397d843a63d1afee013559156c537894e6de25ea69ece2240c34877c17907a0",
+      "assignment": "MLR-0134 is Done. Verify in the existing PostgreSQL fixture that the repository cannot use a nonterminal or quarantined event alone as proof that a recipient settled, even if its outbox appears terminal. Require matching terminal event kinds from the existing contract, retain when evidence is insufficient, and verify the positive path still expires only eligible payloads, once, with a redacted audit. Preserve the approved seven-day policy and all retention holds.",
+      "testCommand": "From services/mailer run dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~RetentionStoreTests\" and dotnet build Mailer.sln.",
+      "epic": "07 Operations",
+      "wave": "W4a",
+      "role": "A04",
+      "minutes": 45
+    },
+    "MLR-0263": {
+      "title": "Verify concurrent batch intake charges each item once",
+      "hardDependencies": [
+        "MLR-0158"
+      ],
+      "plannedFiles": [
+        "services/mailer/src/Mailer.Persistence.PostgreSql/IntakeStore.cs",
+        "services/mailer/src/Mailer.Persistence.PostgreSql/QuotaReservationStore.cs",
+        "services/mailer/tests/Mailer.Tests/BatchIntakeTests.cs"
+      ],
+      "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0263.md",
+      "briefSha256": "924019fbfd6269db5bd00636052cbd959ba1196504b79272bfefcc62d67b60a9",
+      "assignment": "MLR-0158 is Done. Run overlapping batch requests through the existing local host fixture. Same scope/key/content yields one durable message, one outbox dispatch per recipient and one quota reservation. A conflicting payload is rejected without an extra charge, and valid siblings commit independently. Add the focused test and fix only issues reproduced in the scoped store code.",
+      "testCommand": "From services/mailer run dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~BatchIntakeTests|FullyQualifiedName~IntakeTransactionTests|FullyQualifiedName~QuotaReservationTests\" and dotnet build Mailer.sln.",
+      "epic": "02 Tenancy & core",
+      "wave": "W4a",
+      "role": "A04",
+      "minutes": 60
+    },
+    "MLR-0264": {
+      "title": "Evaluate the approved local canary safety rules",
+      "hardDependencies": [
+        "MLR-0009",
+        "MLR-0111"
+      ],
+      "plannedFiles": [
+        "services/mailer/src/Mailer.Application/Operations/LocalCanaryPolicy.cs",
+        "services/mailer/tests/Mailer.Tests/LocalCanaryPolicyTests.cs"
+      ],
+      "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0264.md",
+      "briefSha256": "6172f7877ba4c6148854ac337a462bd7a516dcde3a39f0984cac662f1a7c4b24",
+      "assignment": "MLR-0009 and MLR-0111 are Done. Add a pure evaluator driven by a supplied clock and synthetic observations. Exercise the approved cap of ten messages, one per second and one per slot per scenario, up to three configured synthetic slots, 15-minute expiry, the 300-second feedback cutoff, and the immediate stops defined in MLR-0009. Keep the approved values and return decisions for fixture callers without dispatching, pausing or restarting anything.",
+      "testCommand": "From services/mailer run dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~LocalCanaryPolicyTests\" and dotnet build Mailer.sln.",
+      "epic": "08 Test gate",
+      "wave": "W4a",
+      "role": "A08",
+      "minutes": 45
+    },
+    "MLR-0265": {
+      "title": "Rehearse canary stop and rollback in the existing fake stack",
+      "hardDependencies": [
+        "MLR-0264",
+        "MLR-0101",
+        "MLR-0111",
+        "MLR-0259"
+      ],
+      "plannedFiles": [
+        "services/mailer/tests/Mailer.Tests/LocalCanaryRollbackTests.cs"
+      ],
+      "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0265.md",
+      "briefSha256": "8230e8294537d8b5e9dd0bdbaf9c6d22728315729c050f486aca0d3e3f2134d2",
+      "assignment": "Start after MLR-0264 is independently Done. MLR-0101, MLR-0111 and MLR-0259 are Done. Drive the pure canary decision and existing pause, route-selection and feedback components with a fake clock, synthetic `.invalid` recipients, fake transport and the isolated PostgreSQL fixture. Verify a stop prevents fresh admissions in scope, Accepted and Unknown are never resent or reassigned, a late callback retains original attribution, and a separately verified exclusive route can handle only new or provably unsent work. Keep changes in the test file and report any implementation gap separately.",
+      "testCommand": "From services/mailer run dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~LocalCanaryRollbackTests\" and dotnet build Mailer.sln.",
+      "epic": "08 Test gate",
+      "wave": "W4a",
+      "role": "A08",
+      "minutes": 60
+    }
+  },
+  "optionalAttachmentScope": "The local fixture portion of OPTIONAL_06.04 for MLR-0188 and MLR-0189 only."
+}

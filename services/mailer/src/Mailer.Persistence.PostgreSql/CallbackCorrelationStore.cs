@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Mailer.Contracts;
 using Mailer.Domain.Routing;
+using Mailer.Domain.Suppression;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
@@ -27,12 +28,22 @@ public sealed class CallbackCorrelationStore(
     private const string Columns = "event_id, tenant_id, message_id, recipient_id, attempt_id, route_version_id, event_type, occurred_at, observed_at, provenance_class, source_namespace, source_event_id";
 
     public Task<CallbackWriteStatus> RecordHandoffAsync(DeliveryEvent handoff, CancellationToken cancellationToken = default) =>
-        AppendAsync(handoff, isCallback: false, cancellationToken);
+        AppendAsync(handoff, isCallback: false, suppressionReason: null, cancellationToken);
 
     public Task<CallbackWriteStatus> RecordCallbackAsync(DeliveryEvent callback, CancellationToken cancellationToken = default) =>
-        AppendAsync(callback, isCallback: true, cancellationToken);
+        AppendAsync(callback, isCallback: true, suppressionReason: null, cancellationToken);
 
-    private async Task<CallbackWriteStatus> AppendAsync(DeliveryEvent input, bool isCallback, CancellationToken token)
+    public Task<CallbackWriteStatus> RecordCallbackAsync(
+        DeliveryEvent callback,
+        SuppressionReason? suppressionReason,
+        CancellationToken cancellationToken = default) =>
+        AppendAsync(callback, isCallback: true, suppressionReason, cancellationToken);
+
+    private async Task<CallbackWriteStatus> AppendAsync(
+        DeliveryEvent input,
+        bool isCallback,
+        SuppressionReason? suppressionReason,
+        CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(context);
@@ -49,6 +60,11 @@ public sealed class CallbackCorrelationStore(
                 || input.Type is not (DeliveryEventType.RemoteAccepted or DeliveryEventType.Delay or DeliveryEventType.Bounce or DeliveryEventType.Complaint)
             : input.ProvenanceClass != DeliveryProvenanceClass.ServerObserved
                 || input.Type is not (DeliveryEventType.AcceptedByTransport or DeliveryEventType.Unknown))
+            return CallbackWriteStatus.Rejected;
+        if (suppressionReason is not null && (!isCallback
+            || (suppressionReason == SuppressionReason.Complaint && input.Type != DeliveryEventType.Complaint)
+            || (suppressionReason == SuppressionReason.InvalidRecipient && input.Type != DeliveryEventType.Bounce)
+            || !Enum.IsDefined(suppressionReason.Value)))
             return CallbackWriteStatus.Rejected;
 
         DateTimeOffset now = clock.GetUtcNow();
@@ -68,8 +84,15 @@ public sealed class CallbackCorrelationStore(
 
         // Serialize all facts for an attempt against the existing durable terminal fence.
         // Even a remote acceptance must not reopen an Unknown lease or authorize a resend.
+        // Resolve the narrowly scoped lock routine in the deployment schema when installed;
+        // preserve direct table locking for existing callers that have not applied 018.
+        string? lockRoutineSchema = await ResolveAttemptLockSchemaAsync(connection, sqlTransaction, token).ConfigureAwait(false);
+        string lockSql = lockRoutineSchema is not null
+            ? $"SELECT state, terminal_outcome FROM {QuoteIdentifier(lockRoutineSchema)}.mailer_lock_feedback_attempt(@attempt)"
+            : "SELECT state, terminal_outcome FROM mailer_attempt_leases WHERE attempt_id = @attempt FOR UPDATE";
+
         short terminalOutcome;
-        await using (var lease = new NpgsqlCommand("SELECT state, terminal_outcome FROM mailer_attempt_leases WHERE attempt_id = @attempt FOR UPDATE", connection, sqlTransaction))
+        await using (var lease = new NpgsqlCommand(lockSql, connection, sqlTransaction))
         {
             lease.Parameters.AddWithValue("attempt", attempt);
             await using var reader = await lease.ExecuteReaderAsync(token).ConfigureAwait(false);
@@ -81,14 +104,16 @@ public sealed class CallbackCorrelationStore(
                 return CallbackWriteStatus.Conflict;
         }
 
-        await using (var owned = new NpgsqlCommand("SELECT 1 FROM mailer_messages m JOIN mailer_recipients r ON r.message_id=m.id WHERE m.id=@message AND r.id=@recipient AND m.tenant_id=@tenant AND m.app_id=@app AND m.stream_id=@stream", connection, sqlTransaction))
+        string? recipientAddress;
+        await using (var owned = new NpgsqlCommand("SELECT r.address FROM mailer_messages m JOIN mailer_recipients r ON r.message_id=m.id WHERE m.id=@message AND r.id=@recipient AND m.tenant_id=@tenant AND m.app_id=@app AND m.stream_id=@stream", connection, sqlTransaction))
         {
             owned.Parameters.AddWithValue("message", message);
             owned.Parameters.AddWithValue("recipient", recipient);
             owned.Parameters.AddWithValue("tenant", route.Scope.Tenant.Value);
             owned.Parameters.AddWithValue("app", route.Scope.App.Value);
             owned.Parameters.AddWithValue("stream", route.Scope.Stream.Value);
-            if (await owned.ExecuteScalarAsync(token).ConfigureAwait(false) is null) return CallbackWriteStatus.Unmatched;
+            recipientAddress = await owned.ExecuteScalarAsync(token).ConfigureAwait(false) as string;
+            if (recipientAddress is null) return CallbackWriteStatus.Unmatched;
         }
 
         List<DeliveryEvent> originals = await ReadAsync(connection, sqlTransaction,
@@ -129,6 +154,7 @@ public sealed class CallbackCorrelationStore(
         insert.Parameters.AddWithValue("namespace", fact.SourceNamespace);
         insert.Parameters.AddWithValue("source", fact.SourceEventId);
         bool added = await insert.ExecuteScalarAsync(token).ConfigureAwait(false) is not null;
+        CallbackWriteStatus resultStatus;
         if (!added)
         {
             List<DeliveryEvent> prior = await ReadAsync(connection, sqlTransaction,
@@ -137,11 +163,42 @@ public sealed class CallbackCorrelationStore(
                     command.Parameters.AddWithValue("namespace", fact.SourceNamespace);
                     command.Parameters.AddWithValue("source", fact.SourceEventId);
                 }, token).ConfigureAwait(false);
-            return prior.Count == 1 && SameEvidence(prior[0], fact)
-                ? CallbackWriteStatus.Duplicate : CallbackWriteStatus.Conflict;
+            if (prior.Count != 1 || !SameEvidence(prior[0], fact))
+                return CallbackWriteStatus.Conflict;
+            resultStatus = CallbackWriteStatus.Duplicate;
         }
+        else
+        {
+            resultStatus = CallbackWriteStatus.Recorded;
+        }
+
+        if (isCallback && suppressionReason is SuppressionReason reason)
+        {
+            SuppressionRecord suppression;
+            try
+            {
+                suppression = SuppressionRecord.Create(
+                    route.Scope,
+                    recipientAddress,
+                    reason,
+                    fact.SourceNamespace,
+                    fact.SourceEventId,
+                    now);
+            }
+            catch (ArgumentException)
+            {
+                return CallbackWriteStatus.Rejected;
+            }
+
+            SuppressionWriteResult suppressionWrite = await new SuppressionStore(context)
+                .RecordAsync(suppression, token)
+                .ConfigureAwait(false);
+            if (suppressionWrite.Status == SuppressionWriteStatus.Rejected)
+                return CallbackWriteStatus.Rejected;
+        }
+
         await transaction.CommitAsync(token).ConfigureAwait(false);
-        return CallbackWriteStatus.Recorded;
+        return resultStatus;
     }
 
     private static bool SameBinding(DeliveryEvent a, DeliveryEvent b) =>
@@ -156,6 +213,30 @@ public sealed class CallbackCorrelationStore(
     private static bool ValidSource(string? value, int limit = 100) =>
         !string.IsNullOrWhiteSpace(value) && value.Length <= limit && value == value.Trim()
         && !System.Linq.Enumerable.Any(value, char.IsControl);
+
+    private static async Task<string?> ResolveAttemptLockSchemaAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        CancellationToken token)
+    {
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT n.nspname
+            FROM pg_catalog.pg_proc p
+            JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = pg_catalog.current_schema()
+              AND p.proname = 'mailer_lock_feedback_attempt'
+              AND p.pronargs = 1
+              AND p.proargtypes[0] = 'pg_catalog.uuid'::regtype
+            LIMIT 1
+            """,
+            connection,
+            transaction);
+        return await command.ExecuteScalarAsync(token).ConfigureAwait(false) as string;
+    }
+
+    private static string QuoteIdentifier(string identifier) =>
+        "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
 
     private static string EventId(string sourceNamespace, string sourceId) => "evt-" + Convert.ToHexString(
         SHA256.HashData(Encoding.UTF8.GetBytes(sourceNamespace.Length + ":" + sourceNamespace + sourceId))).ToLowerInvariant();

@@ -1,0 +1,120 @@
+{
+  "authority": {
+    "scope": "Local no-send app routing and SQL tests only. No live config, provider, production, DNS, mail or pilot changes. Gemini exclusively owns the single Mailer evidence artifact on feature/mailer-core after app evidence is qualified.",
+    "paths": [
+      "src/Vision.Scan.Application/Abstractions/Administration/IAdminNotificationService.cs",
+      "src/Vision.Scan.Infrastructure/Persistence/Repositories/Identity/VisionSignupWelcomeOutboxEnqueuer.cs",
+      "src/Vision.Scan.Infrastructure/Administration/AdminNotificationDeliveryAdapter.cs",
+      "src/Vision.Scan.Application/Administration/AdminNotificationService.cs",
+      "tests/Vision.Scan.IntegrationTests/Identity/VisionSignupWelcomeSqlServerTests.cs",
+      "tests/Vision.Scan.IntegrationTests/Administration/AdminNotificationSqlServerTests.cs"
+    ],
+    "story": "MLR-0108",
+    "branch": "codex/hermes-owner-growth-continuation",
+    "approval": "Approve the exact local no-send scope",
+    "thread": "01a2b8cc-4274-7a10-bab2-4ff684782ddc",
+    "base": "ef1d39dbd679162af49a7b7338b06ffa09056a01",
+    "mailerEvidence": [
+      "autopilot/projects/mailer/backend/evidence/VisionScanDryRun.md"
+    ]
+  },
+  "appRoot": "C:\\Projects\\Vision.Scan.BFF\\owner-growth-planning",
+  "proof": {
+    "revision": "4d4b040dc53390be8f12c73c8ffc35e2012b39e8",
+    "sdk": "10.0.401",
+    "tests": "Local SQL Server, recording legacy sender and fake HTTP handler only. No real Mailer instance, provider, DNS, real recipients or live configuration. Header and payload checks use synthetic data.",
+    "key": "welcome:{userId:N} per existing job. Correlation is the outbox Guid. Only quickStartUrl is supplied as a template variable.",
+    "recovery": "Simulated accepted, SQL final-save failure, timeout, malformed response, empty ID and same-key content conflict. A second dispatcher after 25 hours made no additional requests. A queued receipt does not establish inbox delivery.",
+    "checks": {
+      "red/red.trx": {
+        "sha256": "db4172952aaa0cb78e93a7b7a26259e91f46c1b7e0ab461b61e863e7b7d278bf",
+        "exit": 1,
+        "passed": [],
+        "failed": [
+          "Welcome_route_unknown_version_never_falls_back_to_legacy"
+        ]
+      },
+      "green/green.trx": {
+        "sha256": "574b5921b082b6c9873739b8600ff7a00bc0a921572a7b1864554aed273d258c",
+        "exit": 1,
+        "passed": [
+          "Welcome_route_dispatch_holds_uncertain_handoffs_and_recovers_accepted_claims_without_resending",
+          "StageWelcome_is_idempotent_per_account",
+          "Welcome_route_unknown_version_never_falls_back_to_legacy",
+          "Deliver_welcome_only_to_active_verified_recipient_with_quick_start"
+        ],
+        "failed": [
+          "Welcome_route_is_frozen_at_verification_and_never_crosses_accounts_or_falls_back"
+        ]
+      },
+      "unit/unit.trx": {
+        "sha256": "0893386bc62cdab0b6e3f392225ac3c706b453cfee92548941da2adeda3dc274",
+        "exit": 0,
+        "passed": [
+          "Welcome_delivery_fails_closed_with_the_real_noop_sender",
+          "EvaluateOwnerAlerts_fails_closed_when_allowlist_empty_and_hashes_long_deduplication_key",
+          "ProcessDeliveryJob_holds_ambiguous_welcome_without_resending_and_requires_the_job_to_dead_letter_before_manual_retry",
+          "ProcessDeliveryJob_survives_smtp_outage_schedules_backoff_then_dead_letters_and_audited_manual_retry_rechecks_scope",
+          "EvaluateOwnerAlerts_requires_approved_recipients_to_enqueue",
+          "ListNotifications_classifies_welcome_as_its_own_category",
+          "ReconcileHistoricalInquiries_is_idempotent_across_cursor_pages",
+          "Accepted_shared_support_attempt_still_reconciles_adapter_metadata",
+          "ReadAttempts_forwards_evidence_account_id_and_keeps_nulls_for_legacy_or_foreign_lineage",
+          "created\", held: False)",
+          "welcome\", held: True)",
+          "Approved_configuration_exposes_only_verified_policy_and_reading_it_has_no_delivery_side_effects",
+          "ProcessDeliveryJob_defers_without_dead_lettering_when_outbound_disabled",
+          "EvaluateOwnerAlerts_suppresses_inactivity_when_telemetry_unavailable_and_fires_source_backed_signals",
+          "ListNotifications_forwards_resolved_welcome_account_id_and_leaves_legacy_null"
+        ],
+        "failed": []
+      },
+      "retry/retry.trx": {
+        "sha256": "11bb94bd91e365a61cd375aeae4b7f008caa32472e1f41ab4be9126c2204d83c",
+        "exit": 0,
+        "passed": [
+          "Welcome_route_is_frozen_at_verification_and_never_crosses_accounts_or_falls_back"
+        ],
+        "failed": []
+      },
+      "backlog.log": {
+        "sha256": "8bb7bee030c314bb6bae08ad28b5bce199a48a881df1e6636a6a61a5a82655a7",
+        "exit": 0
+      },
+      "whitespace.log": {
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "exit": 0
+      },
+      "scan.log": {
+        "sha256": "fb5aaed66adcdb64d6078a74bdfd12fb65464072f66e511376282982dce0b9e9",
+        "exit": 0
+      }
+    },
+    "initialFailures": [
+      "Old handler used legacy delivery on unknown route. New route handling rejects this.",
+      "First SQL run failed the disabled account fixture because a materialized user required AttachClock. Corrected and reran that case only."
+    ],
+    "commands": [
+      "dotnet test tests/Vision.Scan.IntegrationTests/Vision.Scan.IntegrationTests.csproj --no-restore -p:BuildProjectReferences=false -m:1 --filter 'FullyQualifiedName~Welcome_route_unknown_version' --results-directory \"C:/Projects/Prx.Vision.Backend/tmp/admin-takeover-20261225/mlr0108-local-1228/red\" --logger 'trx;LogFileName=red.trx' -v:q",
+      "dotnet test tests/Vision.Scan.IntegrationTests/Vision.Scan.IntegrationTests.csproj --no-restore -m:1 --filter 'FullyQualifiedName~Welcome_route|FullyQualifiedName~Deliver_welcome_only|FullyQualifiedName~StageWelcome_is_idempotent' --logger 'trx;LogFileName=green.trx' --results-directory \"C:/Projects/Prx.Vision.Backend/tmp/admin-takeover-20261225/mlr0108-local-1228/green\" -v:q",
+      "dotnet test tests/Vision.Scan.UnitTests/Vision.Scan.UnitTests.csproj --no-restore -p:BuildProjectReferences=false -m:1 --filter 'FullyQualifiedName~AdminNotificationDeliveryAdapterTests|FullyQualifiedName~AdminNotificationServiceTests' --logger 'trx;LogFileName=unit.trx' --results-directory \"C:/Projects/Prx.Vision.Backend/tmp/admin-takeover-20261225/mlr0108-local-1228/unit\" -v:q",
+      "dotnet test tests/Vision.Scan.IntegrationTests/Vision.Scan.IntegrationTests.csproj --no-restore -m:1 --filter 'FullyQualifiedName~Welcome_route_is_frozen' --logger 'trx;LogFileName=retry.trx' --results-directory \"C:/Projects/Prx.Vision.Backend/tmp/admin-takeover-20261225/mlr0108-local-1228/retry\" -v:q",
+      "dotnet format Vision.Scan.BFF.sln --no-restore --include src/Vision.Scan.Application/Abstractions/Administration/IAdminNotificationService.cs src/Vision.Scan.Infrastructure/Persistence/Repositories/Identity/VisionSignupWelcomeOutboxEnqueuer.cs src/Vision.Scan.Infrastructure/Administration/AdminNotificationDeliveryAdapter.cs src/Vision.Scan.Application/Administration/AdminNotificationService.cs tests/Vision.Scan.IntegrationTests/Identity/VisionSignupWelcomeSqlServerTests.cs tests/Vision.Scan.IntegrationTests/Administration/AdminNotificationSqlServerTests.cs --verify-no-changes -v:q",
+      "dotnet format whitespace Vision.Scan.BFF.sln --no-restore --include src/Vision.Scan.Application/Abstractions/Administration/IAdminNotificationService.cs src/Vision.Scan.Infrastructure/Persistence/Repositories/Identity/VisionSignupWelcomeOutboxEnqueuer.cs src/Vision.Scan.Infrastructure/Administration/AdminNotificationDeliveryAdapter.cs src/Vision.Scan.Application/Administration/AdminNotificationService.cs tests/Vision.Scan.IntegrationTests/Identity/VisionSignupWelcomeSqlServerTests.cs tests/Vision.Scan.IntegrationTests/Administration/AdminNotificationSqlServerTests.cs --verify-no-changes -v:q",
+      "powershell -NoProfile -File eng/verify-backlog.ps1",
+      "git diff --check -- src/Vision.Scan.Application/Abstractions/Administration/IAdminNotificationService.cs src/Vision.Scan.Infrastructure/Persistence/Repositories/Identity/VisionSignupWelcomeOutboxEnqueuer.cs src/Vision.Scan.Infrastructure/Administration/AdminNotificationDeliveryAdapter.cs src/Vision.Scan.Application/Administration/AdminNotificationService.cs tests/Vision.Scan.IntegrationTests/Identity/VisionSignupWelcomeSqlServerTests.cs tests/Vision.Scan.IntegrationTests/Administration/AdminNotificationSqlServerTests.cs",
+      "gitleaks git --staged --redact --no-banner --gitleaks-ignore-path \"C:/Projects/Prx.Vision.Backend/tmp/admin-takeover-20261225/mlr0108-local-1228/emptyignore\" ."
+    ],
+    "review": {
+      "id": "01a2ba9a-475c-7d80-b630-a449537be02f",
+      "status": "completed",
+      "text": "**ACCEPT \u2014 exact BFF local NO SEND scope** at `4d4b040dc53390be8f12c73c8ffc35e2012b39e8`. No blocking findings.\n\nSix-file source and proof hashes match. Frozen routing, canonical account key, outbox correlation, minimal variables and recipient eligibility checks are coherent. Recovery evidence preserves uncertain outcomes without automatic resend, including after 25 hours.\n\nEvidence accurately remains **4/5 SQL plus corrected-case 1/1; unit 15/15**, not a newly rerun full suite.\n\nThis supports truthful `VisionScanDryRun.md` evidence, not acceptance of that future artifact, actual Mailer integration, inbox delivery or live release. No reruns, mutations or dispatch.",
+      "decision": "accepted",
+      "thread": "01a2ade5-db74-7371-a1d8-54dd2636c7c1",
+      "revision": "4d4b040dc53390be8f12c73c8ffc35e2012b39e8"
+    },
+    "format": "Initial format identified one whitespace-only issue. Corrected and scoped dotnet format whitespace returned 0."
+  },
+  "gate": "VISION_APP_REPO_MLR_0108",
+  "proofDirectory": "C:\\Projects\\Prx.Vision.Backend\\tmp\\admin-takeover-20261225\\mlr0108-local-1228"
+}

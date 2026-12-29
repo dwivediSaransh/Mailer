@@ -6,6 +6,8 @@
  */
 
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import test from "node:test";
 
 import { MailerApiError } from "../src/client.ts";
@@ -258,4 +260,105 @@ test("blank server credentials or invalid source-event identity fail before any 
     RangeError,
   );
   assert.equal(transport.calls.length, 0);
+});
+
+test("MLR-0154 mock HTTP server retry preserves Idempotency-Key, server X-Api-Key, and snapshotted variables", async (t) => {
+  const received: Array<{
+    method: string | undefined;
+    url: string | undefined;
+    apiKey: string | string[] | undefined;
+    idempotencyKey: string | string[] | undefined;
+    body: Record<string, unknown>;
+  }> = [];
+
+  const mutableVariables: Record<string, string> = { invoice: "INV-2026-01" };
+
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+      received.push({
+        method: req.method,
+        url: req.url,
+        apiKey: req.headers["x-api-key"],
+        idempotencyKey: req.headers["idempotency-key"],
+        body: parsed,
+      });
+
+      if (received.length === 1) {
+        // Mutate caller's variables object after the first attempt to prove dispatch-entry snapshotting.
+        mutableVariables.invoice = "INV-MUTATED-AFTER-DISPATCH";
+        res.writeHead(503, { "content-type": "application/problem+json" });
+        res.end(
+          JSON.stringify(
+            problemBody(503, "urn:mailer:problem:unavailable", "Transient upstream error."),
+          ),
+        );
+        return;
+      }
+
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify(acceptedBody));
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  t.after(() => new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))));
+
+  const { port } = server.address() as AddressInfo;
+  const dispatcher = new SourceOutboxDispatcher({
+    baseUrl: `http://127.0.0.1:${port}`,
+    apiKey: SERVER_INJECTED_KEY,
+    timeoutMs: 2_000,
+  });
+
+  const event = sampleEvent({ eventId: "evt-http-503", variables: mutableVariables });
+  const result = await dispatcher.dispatch(event, { maxAttempts: 3 });
+
+  assert.equal(result.attempts, 2);
+  assert.equal(result.accepted.messageId, MESSAGE_ID);
+  assert.equal(result.idempotencyKey, deriveIdempotencyKey(event));
+  assert.equal(received.length, 2);
+
+  for (const req of received) {
+    assert.equal(req.method, "POST");
+    assert.equal(req.url, "/v1/messages");
+    assert.equal(req.apiKey, SERVER_INJECTED_KEY);
+    assert.equal(req.idempotencyKey, result.idempotencyKey);
+    assert.deepEqual(req.body.variables, { invoice: "INV-2026-01" });
+  }
+});
+
+test("MLR-0154 mock HTTP server 409 conflict fails immediately without retry or credential leak", async (t) => {
+  let requests = 0;
+  const server = createServer((_req, res) => {
+    requests += 1;
+    res.writeHead(409, { "content-type": "application/problem+json" });
+    res.end(
+      JSON.stringify(
+        problemBody(409, "urn:mailer:problem:idempotency-conflict", "Conflicting payload."),
+      ),
+    );
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  t.after(() => new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))));
+
+  const { port } = server.address() as AddressInfo;
+  const dispatcher = new SourceOutboxDispatcher({
+    baseUrl: `http://127.0.0.1:${port}`,
+    apiKey: SERVER_INJECTED_KEY,
+    timeoutMs: 2_000,
+  });
+
+  await assert.rejects(
+    dispatcher.dispatch(sampleEvent({ eventId: "evt-http-409" }), { maxAttempts: 3 }),
+    (error: unknown) =>
+      error instanceof MailerApiError &&
+      error.kind === "api" &&
+      error.statusCode === 409 &&
+      !error.message.includes(SERVER_INJECTED_KEY),
+  );
+  assert.equal(requests, 1);
 });

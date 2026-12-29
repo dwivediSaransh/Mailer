@@ -41,6 +41,7 @@
     <ProjectReference Include="../../src/Mailer.Api/Mailer.Api.csproj" />
     <ProjectReference Include="../../src/Mailer.Clients.DotNet/Mailer.Clients.DotNet.csproj" />
     <ProjectReference Include="../../src/Mailer.Worker/Mailer.Worker.csproj" />
+    <ProjectReference Include="../../src/Mailer.Feedback.Worker/Mailer.Feedback.Worker.csproj" />
   </ItemGroup>
 
 </Project>

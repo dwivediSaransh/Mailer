@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "operation": "blocked-claim-handoff",
+  "authorizedBy": "repository-owner",
+  "authorization": "Owner directed the local queue fix and independent Gemini delivery after receiving the MLR-0254 scope conflict. Use a fresh scheduled claim after preserving the complete blocked claim and the original source patch.",
+  "planPath": "autopilot/projects/mailer/automation/MLR-0254-BLOCKED-HANDOFF-20261227.json",
+  "recordedAtUtc": "2026-12-27T14:10:53.604851+00:00",
+  "priorRunEndedEvidence": "Native claim is Blocked with combined suppression regression evidence; no active implementation or review.",
+  "scopeFiles": [
+    "services/mailer/src/Mailer.Persistence.PostgreSql/SuppressionStore.cs",
+    "services/mailer/tests/Mailer.Tests/SuppressionQueryTests.cs",
+    "services/mailer/tests/Mailer.Tests/SuppressionImportTests.cs"
+  ],
+  "sourceCheckpoint": "autopilot/.state/mailer/recovery-checkpoints/MLR-0254-inventory-privacy-20261227/manifest.json",
+  "stories": [
+    {
+      "story": "MLR-0254",
+      "owner": "954cf201-f59d-4fa4-95eb-86266c11ffa6",
+      "claimId": "4f6474901f97404f89279575ddf53ea3",
+      "rowSha256": "6898a5d42cab79f7925d49f4d9840dcf73807bd51f6df0504126fa1203c6f5a5",
+      "checkpointManifest": "autopilot/.state/mailer/recovery-checkpoints/MLR-0254-inventory-privacy-20261227/manifest.json"
+    }
+  ]
+}

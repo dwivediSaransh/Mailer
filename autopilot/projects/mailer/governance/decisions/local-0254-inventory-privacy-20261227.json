@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "storyIds": [
+    "MLR-0254"
+  ],
+  "authorizedBy": "repository-owner",
+  "authorization": "Approve exact two-file MLR-0254 correction",
+  "authorizationSource": {
+    "userMessageId": "Sentinel_3b3f75ba4afc81919561fa51afb75132",
+    "replyTo": "Sentinel_68efdd88d8b88191b0ff255a74c9b8fb",
+    "reportedAtLocalMinute": "2026-12-27 18:27 Asia/Kolkata",
+    "delivery": "Existing owner coordinator explicitly handed exact task to this supervisor; no cross-chat send authority inferred"
+  },
+  "recordedAtUtc": "2026-12-27T13:01:38.442404+00:00",
+  "parentGap": "MLR-0251 local inventory-authorization R1; count once",
+  "plannedFiles": {
+    "MLR-0254": [
+      "services/mailer/src/Mailer.Persistence.PostgreSql/SuppressionStore.cs",
+      "services/mailer/tests/Mailer.Tests/SuppressionQueryTests.cs"
+    ]
+  },
+  "hardDependencies": {
+    "MLR-0254": [
+      "MLR-0251"
+    ]
+  },
+  "approvedBehavior": "Exclude global suppression inventory before SQL limits and ID lookup for tenant/app/stream grants; actual JSON/CSV adverse tests including explicitglobalfilter; preserve global dispatch and complaint enforcement. Preserve accepted0252import/audit changes.",
+  "approvedFixture": "Existing isolated loopback PostgreSQL fixture; synthetic invalid-domain recipients only",
+  "implementationOwner": "existing Gemini Mailer sidecar via normal native admission",
+  "policyChange": "Add only MLR-0254 to existing backend story_ids after source-first qualification; no other policy/model/schedule change",
+  "qualification": {
+    "proposalSha256": "7eaf62db194dce9fb92e95cbfcf97674c0d11269e9e2ff6e6940b1e7bec6af58",
+    "packageSha256": "457987939b9f2bdaea3beecca649fd19c56537060399d089a131bd77a76a927c"
+  },
+  "limits": "No Program edit, new migration, production/provider/send/DNS/dependency/framework/Done-reopen or general ownership authority. No new worker or infrastructure. Fresh independent matching-source review required.",
+  "noHumanGateWaiver": true
+}
