@@ -61,7 +61,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $script:Root = Split-Path -Parent $PSScriptRoot
-$script:TestBin = Join-Path $script:Root 'tests/Mailer.Tests/bin/Debug/net10.0'
+$script:TestBin = Join-Path $script:Root 'tests/Mailer.Tests/bin/Debug/net11.0'
 $script:ApiDll = Join-Path $script:TestBin 'Mailer.Api.dll'
 $script:WorkerDll = Join-Path $script:TestBin 'Mailer.Worker.dll'
 $script:Failures = New-Object System.Collections.Generic.List[string]
