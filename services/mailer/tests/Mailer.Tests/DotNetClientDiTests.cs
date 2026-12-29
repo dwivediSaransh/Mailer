@@ -86,7 +86,7 @@ public sealed class DotNetClientDiTests
     }
 
     [Fact]
-    public async Task Resolved_Client_Propagates_Caller_Cancellation()
+    public async Task Resolved_Client_Does_Not_Send_When_Caller_Is_Already_Cancelled()
     {
         var handler = new RecordingHandler(Timeout.InfiniteTimeSpan);
         var options = new MailerClientOptions
@@ -105,6 +105,28 @@ public sealed class DotNetClientDiTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => client.SubmitAsync(Intake(), "di-cancel", cancellation.Token));
 
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task Resolved_Client_Propagates_Cancellation_After_Request_Start()
+    {
+        var handler = new RecordingHandler(Timeout.InfiniteTimeSpan);
+        var options = new MailerClientOptions
+        {
+            BaseUrl = "http://localhost:5080",
+            ApiKey = InjectedKey,
+            Handler = handler,
+        };
+        using ServiceProvider provider = BuildProvider(options);
+        using MailerClient client = provider.GetRequiredService<MailerClient>();
+        using var cancellation = new CancellationTokenSource();
+
+        Task<MessageAcceptedDto> pending = client.SubmitAsync(Intake(), "di-cancel-started", cancellation.Token);
+        await handler.RequestStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        cancellation.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
         Assert.Single(handler.Requests);
     }
 
@@ -199,6 +221,8 @@ public sealed class DotNetClientDiTests
 
         public List<RecordedRequest> Requests { get; } = new();
 
+        public TaskCompletionSource RequestStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken)
@@ -208,6 +232,7 @@ public sealed class DotNetClientDiTests
                 : await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
 
             Requests.Add(new RecordedRequest(request.Method, request.RequestUri!, request.Headers, body));
+            RequestStarted.TrySetResult();
             await Task.Delay(_delay, cancellationToken).ConfigureAwait(false);
 
             return Json(HttpStatusCode.Accepted, AcceptedJson());
