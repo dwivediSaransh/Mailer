@@ -5,6 +5,7 @@ using System.Text.Json;
 using Mailer.Api.Hosting;
 using Mailer.Api.Endpoints;
 using Mailer.Api.Security;
+using Mailer.Application.Domains;
 using Mailer.Application.Intake;
 using Mailer.Application.Status;
 using Mailer.Application.Templates;
@@ -74,6 +75,8 @@ builder.Services.AddScoped<IIntakeQuota, UnconfiguredIntakeQuota>();
 builder.Services.AddScoped<IMessageStatusReader, UnconfiguredStatusReader>();
 builder.Services.AddScoped<EventQueryEndpoints.IEventQueryReader, UnconfiguredEventQueryReader>();
 builder.Services.AddScoped<IUsageQueryReader, UnconfiguredUsageQueryReader>();
+builder.Services.AddScoped<DomainEndpoints.IDomainChallengePort, UnconfiguredDomainChallengePort>();
+builder.Services.AddSingleton<IDnsTxtResolver, UnconfiguredDnsTxtResolver>();
 builder.Services.AddScoped<ITemplateVersionReader, UnconfiguredTemplateReader>();
 builder.Services.AddSingleton<ISenderIdentityLookup, UnconfiguredSenderLookup>();
 
@@ -85,6 +88,7 @@ app.MapBatchEndpoints();
 app.MapMessageStatusEndpoints();
 app.MapEventQueryEndpoints();
 app.MapUsageEndpoints();
+app.MapDomainEndpoints();
 if (builder.Configuration.GetValue<bool>("Mailer:Endpoints:UnsubscribeEnabled"))
 {
     app.MapUnsubscribeEndpoints();
@@ -515,6 +519,45 @@ namespace Mailer.Api.Hosting
             CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException(
                 "The usage query reader is not configured; refusing to serve usage.");
+    }
+
+    /// <summary>Fail-closed default for the scoped domain challenge store: refuses when unconfigured.</summary>
+    internal sealed class UnconfiguredDomainChallengePort : DomainEndpoints.IDomainChallengePort
+    {
+        public Task<DomainChallenge> CreateChallengeAsync(
+            DomainChallenge challenge,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException(
+                "The domain challenge store is not configured; refusing to issue challenges.");
+
+        public Task<DomainChallenge?> GetChallengeAsync(
+            Scope scope,
+            Guid challengeId,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException(
+                "The domain challenge store is not configured; refusing to read challenges.");
+
+        public Task<DomainChallenge?> FindByTokenAsync(
+            string verificationToken,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException(
+                "The domain challenge store is not configured; refusing to query token ownership.");
+
+        public Task<DomainChallenge> SaveVerificationAsync(
+            DomainChallenge challenge,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException(
+                "The domain challenge store is not configured; refusing to save verification state.");
+    }
+
+    /// <summary>Fail-closed default for private DNS TXT resolution: refuses when unconfigured.</summary>
+    internal sealed class UnconfiguredDnsTxtResolver : IDnsTxtResolver
+    {
+        public Task<IReadOnlyList<string>> ResolveTxtRecordsAsync(
+            string recordName,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException(
+                "The private DNS TXT resolver is not configured; refusing to verify domains.");
     }
 
     /// <summary>Fail-closed default for template resolution: no unpublished/fabricated version.</summary>
