@@ -37,15 +37,49 @@ public interface ISesFeedbackQueue
 /// AWSSDK.SQS-backed feedback queue adapter. Enforces bounded long polling, pinned queue ARN,
 /// and exclusive SNS publisher policy verification before polling or using production credentials.
 /// </summary>
-public sealed class AwsSesFeedbackQueue : ISesFeedbackQueue
+public sealed class AwsSesFeedbackQueue : ISesFeedbackQueue, IDisposable
 {
     private readonly IAmazonSQS _sqs;
     private readonly SesFeedbackWorkerOptions _options;
+    private readonly bool _ownsClient;
+    private bool _disposed;
 
+    /// <summary>
+    /// Wraps an injected <see cref="IAmazonSQS"/> client; the caller retains ownership and disposal responsibility.
+    /// </summary>
     public AwsSesFeedbackQueue(IAmazonSQS sqs, SesFeedbackWorkerOptions options)
+        : this(sqs, options, ownsClient: false)
+    {
+    }
+
+    private AwsSesFeedbackQueue(IAmazonSQS sqs, SesFeedbackWorkerOptions options, bool ownsClient)
     {
         _sqs = sqs ?? throw new ArgumentNullException(nameof(sqs));
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        _ownsClient = ownsClient;
+    }
+
+    /// <summary>
+    /// Creates an <see cref="AwsSesFeedbackQueue"/> owning a default <see cref="AmazonSQSClient"/>
+    /// after enforcing the Remote and live-provider startup guard.
+    /// </summary>
+    public static AwsSesFeedbackQueue CreateDefault(SesFeedbackWorkerOptions options) =>
+        CreateDefault(options, CreateDefaultSqsClient);
+
+    /// <summary>
+    /// Creates an <see cref="AwsSesFeedbackQueue"/> owning a client produced by
+    /// <paramref name="clientFactory"/> after enforcing the Remote and live-provider startup guard.
+    /// </summary>
+    public static AwsSesFeedbackQueue CreateDefault(
+        SesFeedbackWorkerOptions options,
+        Func<SesFeedbackWorkerOptions, IAmazonSQS> clientFactory)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(clientFactory);
+
+        EnsureDefaultClientAllowed(options);
+        IAmazonSQS sqs = clientFactory(options);
+        return new AwsSesFeedbackQueue(sqs, options, ownsClient: true);
     }
 
     /// <summary>
@@ -54,6 +88,26 @@ public sealed class AwsSesFeedbackQueue : ISesFeedbackQueue
     /// </summary>
     public static IAmazonSQS CreateDefaultSqsClient(SesFeedbackWorkerOptions options)
     {
+        EnsureDefaultClientAllowed(options);
+        return new AmazonSQSClient(RegionEndpoint.GetBySystemName(options.Region));
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        if (_ownsClient)
+        {
+            _sqs.Dispose();
+        }
+    }
+
+    private static void EnsureDefaultClientAllowed(SesFeedbackWorkerOptions options)
+    {
         ArgumentNullException.ThrowIfNull(options);
 
         if (options.RuntimeMode != RuntimeMode.Remote || !options.LiveProviderRouteEnabled)
@@ -61,8 +115,6 @@ public sealed class AwsSesFeedbackQueue : ISesFeedbackQueue
             throw new InvalidOperationException(
                 "Refusing to create production AWS SQS client while in Local mode or while LiveProviderRouteEnabled is false.");
         }
-
-        return new AmazonSQSClient(RegionEndpoint.GetBySystemName(options.Region));
     }
 
     public async Task VerifyExclusiveSnsPolicyAsync(CancellationToken cancellationToken)

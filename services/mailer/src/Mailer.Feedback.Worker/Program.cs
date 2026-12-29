@@ -6,7 +6,6 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
-using Amazon.SQS;
 using Mailer.Feedback.Worker;
 using Mailer.Infrastructure;
 
@@ -45,8 +44,7 @@ Console.CancelKeyPress += (_, e) =>
 };
 AppDomain.CurrentDomain.ProcessExit += (_, _) => cts.Cancel();
 
-using IAmazonSQS sqs = AwsSesFeedbackQueue.CreateDefaultSqsClient(options);
-var queue = new AwsSesFeedbackQueue(sqs, options);
+using var queue = AwsSesFeedbackQueue.CreateDefault(options);
 var worker = new SesFeedbackWorker(
     options,
     queue,
