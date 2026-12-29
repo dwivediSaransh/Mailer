@@ -2,9 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading.Tasks;
 using Mailer.Application.Feedback;
 using Mailer.Application.Usage;
 using Mailer.Contracts;
+using Mailer.Domain.Tenancy;
+using Mailer.Persistence.PostgreSql;
+using Npgsql;
 using Xunit;
 
 namespace Mailer.Tests;
@@ -257,4 +261,313 @@ public sealed class KpiRollupTests
             Quarantined = quarantined,
             QuarantineReason = quarantineReason
         };
+}
+
+/// <summary>
+/// Persisted PostgreSQL read-path integration tests for MLR-0168: verifies that
+/// <see cref="KpiRollupStore"/> and <see cref="KpiRollup.CalculateAsync"/> reconcile daily
+/// unique outcomes and accepted denominators, preserve source-specific complaint rates,
+/// enforce tenant/app and UTC date bounds, and retain explicit unknown/partial coverage when
+/// quarantined or empty evidence is read. Runs on the existing isolated PostgreSQL fixture.
+/// </summary>
+public sealed class KpiRollupTestsPersistence : IClassFixture<IntakeMigrationFixture>, IAsyncLifetime
+{
+    private static readonly DateTimeOffset DayOneStart = DateTimeOffset.Parse(
+        "2026-12-28T00:00:00Z",
+        CultureInfo.InvariantCulture,
+        DateTimeStyles.RoundtripKind);
+
+    private readonly IntakeMigrationFixture _fixture;
+
+    public KpiRollupTestsPersistence(IntakeMigrationFixture fixture) => _fixture = fixture;
+
+    public async Task InitializeAsync()
+    {
+        await _fixture.ResetAsync();
+        if (!await TableExistsAsync("mailer_delivery_events"))
+        {
+            await _fixture.ExecuteAsync(_fixture.ReadMigration("007_events.sql"));
+        }
+
+        await _fixture.ExecuteAsync("DELETE FROM mailer_delivery_events;");
+    }
+
+    public Task DisposeAsync() => Task.CompletedTask;
+
+    [Fact]
+    public async Task Persisted_ReadPath_Reconciles_Daily_Outcomes_Source_Rates_And_App_Isolation()
+    {
+        var acme = TenantId.Create("acme");
+        var globex = TenantId.Create("globex");
+        var billing = AppId.Create("billing");
+        var alerts = AppId.Create("alerts");
+
+        var msgBilling1 = Guid.NewGuid();
+        var msgBilling2 = Guid.NewGuid();
+        var msgAlerts = Guid.NewGuid();
+        var msgGlobex = Guid.NewGuid();
+
+        var rcpt1 = Guid.NewGuid();
+        var rcpt2 = Guid.NewGuid();
+        var rcpt3 = Guid.NewGuid();
+        var rcptAlerts = Guid.NewGuid();
+        var rcptGlobex = Guid.NewGuid();
+
+        await SeedMessageAndRecipientAsync("acme", "billing", "transactional", msgBilling1, rcpt1, "r1@invalid.test");
+        await SeedRecipientAsync(msgBilling1, rcpt2, 2, "r2@invalid.test");
+        await SeedMessageAndRecipientAsync("acme", "billing", "transactional", msgBilling2, rcpt3, "r3@invalid.test");
+        await SeedMessageAndRecipientAsync("acme", "alerts", "transactional", msgAlerts, rcptAlerts, "alerts@invalid.test");
+        await SeedMessageAndRecipientAsync("globex", "billing", "transactional", msgGlobex, rcptGlobex, "globex@invalid.test");
+
+        // Day 1 (2026-12-28 UTC) in acme/billing:
+        // - (msgBilling1, rcpt1): transient failure then AcceptedByTransport + 2 ses-feedback complaints (deduped to 1)
+        // - (msgBilling1, rcpt2): AcceptedByTransport + 1 postal-webhook complaint
+        // - (msgBilling2, rcpt3): NotAcceptedPermanent
+        // Day 2 (2026-12-29 UTC) in acme/billing:
+        // - (msgBilling2, rcpt3): AcceptedByTransport (should be excluded when filtering to Day 1 only)
+        await InsertEventAsync("evt_1", "acme", msgBilling1, rcpt1, Guid.NewGuid(), DeliveryEventType.NotAcceptedTransient, DayOneStart.AddHours(1), DeliveryProvenanceClass.ServerObserved, "mailer-worker", "s1");
+        await InsertEventAsync("evt_2", "acme", msgBilling1, rcpt1, Guid.NewGuid(), DeliveryEventType.AcceptedByTransport, DayOneStart.AddHours(2), DeliveryProvenanceClass.ServerObserved, "mailer-worker", "s2");
+        await InsertEventAsync("evt_3", "acme", msgBilling1, rcpt1, Guid.NewGuid(), DeliveryEventType.Complaint, DayOneStart.AddHours(3), DeliveryProvenanceClass.TransportRemote, "ses-feedback", "s3");
+        await InsertEventAsync("evt_4", "acme", msgBilling1, rcpt1, Guid.NewGuid(), DeliveryEventType.Complaint, DayOneStart.AddHours(4), DeliveryProvenanceClass.TransportRemote, "ses-feedback", "s4");
+        await InsertEventAsync("evt_5", "acme", msgBilling1, rcpt2, Guid.NewGuid(), DeliveryEventType.AcceptedByTransport, DayOneStart.AddHours(5), DeliveryProvenanceClass.ServerObserved, "mailer-worker", "s5");
+        await InsertEventAsync("evt_6", "acme", msgBilling1, rcpt2, Guid.NewGuid(), DeliveryEventType.Complaint, DayOneStart.AddHours(6), DeliveryProvenanceClass.TransportRemote, "postal-webhook", "s6");
+        await InsertEventAsync("evt_7", "acme", msgBilling2, rcpt3, Guid.NewGuid(), DeliveryEventType.NotAcceptedPermanent, DayOneStart.AddHours(7), DeliveryProvenanceClass.ServerObserved, "mailer-worker", "s7");
+
+        await InsertEventAsync("evt_8", "acme", msgBilling2, rcpt3, Guid.NewGuid(), DeliveryEventType.AcceptedByTransport, DayOneStart.AddDays(1).AddHours(1), DeliveryProvenanceClass.ServerObserved, "mailer-worker", "s8");
+
+        // Foreign app and foreign tenant events on Day 1 must be isolated out
+        await InsertEventAsync("evt_alerts", "acme", msgAlerts, rcptAlerts, Guid.NewGuid(), DeliveryEventType.AcceptedByTransport, DayOneStart.AddHours(2), DeliveryProvenanceClass.ServerObserved, "mailer-worker", "sa1");
+        await InsertEventAsync("evt_globex", "globex", msgGlobex, rcptGlobex, Guid.NewGuid(), DeliveryEventType.AcceptedByTransport, DayOneStart.AddHours(2), DeliveryProvenanceClass.ServerObserved, "mailer-worker", "sg1");
+
+        await using var context = _fixture.CreateContext();
+        var store = new KpiRollupStore(context);
+
+        var day1Query = KpiRollupQuery.Create(acme, billing, new DateOnly(2026, 12, 28), new DateOnly(2026, 12, 28));
+        var result = await KpiRollup.CalculateAsync(ct => store.ReadEventsAsync(day1Query, ct), KpiCoverage.Complete);
+
+        Assert.Equal(KpiCoverage.Complete, result.OverallCoverage);
+        Assert.False(result.HasUnknownCoverage);
+        var day = Assert.Single(result.DailyRollups);
+        Assert.Equal("acme", day.TenantId);
+        Assert.Equal(new DateOnly(2026, 12, 28), day.UtcDate);
+        Assert.Equal(3, day.UniqueRecipientOutcomes);
+        Assert.Equal(2, day.AcceptedDenominator);
+        Assert.Equal(1, day.NotAcceptedPermanentCount);
+        Assert.True(day.OutcomesReconcile);
+        Assert.Equal(2, day.ComplaintCount);
+        Assert.Equal(1.0m, day.OverallComplaintRate);
+        Assert.Equal(2, day.SourceComplaintRates.Count);
+        Assert.Equal("postal-webhook", day.SourceComplaintRates[0].SourceNamespace);
+        Assert.Equal(0.5m, day.SourceComplaintRates[0].ComplaintRate);
+        Assert.Equal("ses-feedback", day.SourceComplaintRates[1].SourceNamespace);
+        Assert.Equal(0.5m, day.SourceComplaintRates[1].ComplaintRate);
+
+        // Tenant-wide query without app filter sees both billing and alerts across both days
+        var tenantAllQuery = KpiRollupQuery.Create(acme);
+        var tenantAll = await KpiRollup.CalculateAsync(ct => store.ReadEventsAsync(tenantAllQuery, ct));
+        Assert.Equal(KpiCoverage.Unknown, tenantAll.OverallCoverage);
+        Assert.True(tenantAll.HasUnknownCoverage);
+        Assert.Equal(2, tenantAll.DailyRollups.Count);
+        Assert.Equal(3, tenantAll.DailyRollups[0].AcceptedDenominator);
+        Assert.Equal(1, tenantAll.DailyRollups[1].AcceptedDenominator);
+    }
+
+    [Fact]
+    public async Task Persisted_Quarantined_And_Empty_Reads_Retain_Explicit_Unknown_Coverage()
+    {
+        var acme = TenantId.Create("acme");
+        var billing = AppId.Create("billing");
+        var msgId = Guid.NewGuid();
+        var rcptId = Guid.NewGuid();
+
+        await SeedMessageAndRecipientAsync("acme", "billing", "transactional", msgId, rcptId, "q@invalid.test");
+
+        await using var context = _fixture.CreateContext();
+        var store = new KpiRollupStore(context);
+
+        // Empty persisted read retains Unknown even if caller requests Complete
+        var emptyResult = await KpiRollup.CalculateAsync(
+            ct => store.ReadEventsAsync(KpiRollupQuery.Create(acme, billing), ct),
+            KpiCoverage.Complete);
+        Assert.Empty(emptyResult.DailyRollups);
+        Assert.Equal(KpiCoverage.Unknown, emptyResult.OverallCoverage);
+        Assert.True(emptyResult.HasUnknownCoverage);
+
+        // Only quarantined evidence on Day 1 -> Unknown coverage
+        await InsertEventAsync(
+            "evt_q1", "acme", msgId, rcptId, null,
+            DeliveryEventType.Complaint, DayOneStart.AddHours(1),
+            DeliveryProvenanceClass.TransportRemote, "forged-source", "fq1",
+            quarantined: true, quarantineReason: DeliveryQuarantineReasons.UnknownSourceNamespace);
+
+        var quarantinedOnly = await KpiRollup.CalculateAsync(
+            ct => store.ReadEventsAsync(KpiRollupQuery.Create(acme, billing), ct),
+            KpiCoverage.Complete);
+        var day = Assert.Single(quarantinedOnly.DailyRollups);
+        Assert.Equal(1, day.QuarantinedEventCount);
+        Assert.Equal(0, day.AcceptedDenominator);
+        Assert.Equal(0, day.ComplaintCount);
+        Assert.Equal(KpiCoverage.Unknown, day.Coverage);
+        Assert.Equal(KpiCoverage.Unknown, quarantinedOnly.OverallCoverage);
+        Assert.True(quarantinedOnly.HasUnknownCoverage);
+    }
+
+    [Fact]
+    public async Task KpiRollupStore_And_Query_Reject_Invalid_Inputs()
+    {
+        Assert.Throws<ArgumentException>(() => KpiRollupQuery.Create(default));
+        Assert.Throws<ArgumentException>(() => KpiRollupQuery.Create(TenantId.Create("acme"), app: default(AppId)));
+        Assert.Throws<ArgumentException>(() => KpiRollupQuery.Create(
+            TenantId.Create("acme"),
+            fromUtcDate: new DateOnly(2026, 12, 29),
+            toUtcDate: new DateOnly(2026, 12, 28)));
+        Assert.Throws<ArgumentNullException>(() => new KpiRollupStore(null!));
+
+        await using var context = _fixture.CreateContext();
+        var store = new KpiRollupStore(context);
+        await Assert.ThrowsAsync<ArgumentNullException>(() => store.ReadEventsAsync(null!));
+        await Assert.ThrowsAsync<ArgumentNullException>(() => KpiRollup.CalculateAsync(null!));
+    }
+
+    private async Task<bool> TableExistsAsync(string tableName)
+    {
+        await using var conn = new NpgsqlConnection(_fixture.ConnectionString);
+        await conn.OpenAsync();
+        await using var cmd = new NpgsqlCommand("SELECT to_regclass(@name) IS NOT NULL", conn);
+        cmd.Parameters.AddWithValue("name", tableName);
+        return (bool)(await cmd.ExecuteScalarAsync())!;
+    }
+
+    private async Task SeedMessageAndRecipientAsync(
+        string tenantId,
+        string appId,
+        string streamId,
+        Guid messageId,
+        Guid recipientId,
+        string address)
+    {
+        await using var conn = new NpgsqlConnection(_fixture.ConnectionString);
+        await conn.OpenAsync();
+
+        await using (var cmd = new NpgsqlCommand(
+            "INSERT INTO mailer_tenants (tenant_id, created_at) VALUES (@t, now()) ON CONFLICT DO NOTHING", conn))
+        {
+            cmd.Parameters.AddWithValue("t", tenantId);
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        await using (var cmd = new NpgsqlCommand(
+            "INSERT INTO mailer_applications (tenant_id, app_id, created_at) VALUES (@t, @a, now()) ON CONFLICT DO NOTHING", conn))
+        {
+            cmd.Parameters.AddWithValue("t", tenantId);
+            cmd.Parameters.AddWithValue("a", appId);
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        await using (var cmd = new NpgsqlCommand(
+            "INSERT INTO mailer_streams (tenant_id, app_id, stream_id, created_at) VALUES (@t, @a, @s, now()) ON CONFLICT DO NOTHING", conn))
+        {
+            cmd.Parameters.AddWithValue("t", tenantId);
+            cmd.Parameters.AddWithValue("a", appId);
+            cmd.Parameters.AddWithValue("s", streamId);
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        await using (var cmd = new NpgsqlCommand("""
+            INSERT INTO mailer_messages
+                (id, tenant_id, app_id, stream_id, template_id, template_version, content_hash, variables, expires_at, created_at)
+            VALUES (@id, @t, @a, @s, 'welcome', 1, repeat('a', 64), '{}', now() + interval '1 day', now())
+            """, conn))
+        {
+            cmd.Parameters.AddWithValue("id", messageId);
+            cmd.Parameters.AddWithValue("t", tenantId);
+            cmd.Parameters.AddWithValue("a", appId);
+            cmd.Parameters.AddWithValue("s", streamId);
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        await SeedRecipientAsync(messageId, recipientId, 1, address);
+    }
+
+    private async Task SeedRecipientAsync(Guid messageId, Guid recipientId, int sequence, string address)
+    {
+        await using var conn = new NpgsqlConnection(_fixture.ConnectionString);
+        await conn.OpenAsync();
+        await using var cmd = new NpgsqlCommand("""
+            INSERT INTO mailer_recipients (id, message_id, sequence, address, created_at)
+            VALUES (@id, @msgId, @seq, @addr, now())
+            """, conn);
+        cmd.Parameters.AddWithValue("id", recipientId);
+        cmd.Parameters.AddWithValue("msgId", messageId);
+        cmd.Parameters.AddWithValue("seq", sequence);
+        cmd.Parameters.AddWithValue("addr", address);
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    private async Task InsertEventAsync(
+        string eventId,
+        string tenantId,
+        Guid messageId,
+        Guid recipientId,
+        Guid? attemptId,
+        DeliveryEventType type,
+        DateTimeOffset occurredAt,
+        DeliveryProvenanceClass provenance,
+        string sourceNamespace,
+        string sourceEventId,
+        bool quarantined = false,
+        string? quarantineReason = null)
+    {
+        var deliveryEvent = new DeliveryEvent
+        {
+            EventId = eventId,
+            SchemaVersion = DeliveryEventSchemaVersion.Value,
+            TenantId = tenantId,
+            MessageId = messageId.ToString(),
+            RecipientId = recipientId.ToString(),
+            AttemptId = quarantined ? null : attemptId?.ToString(),
+            RouteVersionId = "rv_fixture_1",
+            Type = type,
+            OccurredAt = occurredAt,
+            ObservedAt = occurredAt.AddSeconds(1),
+            ProvenanceClass = provenance,
+            SourceNamespace = sourceNamespace,
+            SourceEventId = sourceEventId,
+            Quarantined = quarantined,
+            QuarantineReason = quarantined ? quarantineReason : null
+        };
+
+        var row = DeliveryEventRow.CreateRow(deliveryEvent, occurredAt.AddSeconds(1));
+        await using var conn = new NpgsqlConnection(_fixture.ConnectionString);
+        await conn.OpenAsync();
+        await using var cmd = new NpgsqlCommand("""
+            INSERT INTO mailer_delivery_events
+                (id, event_id, schema_version, tenant_id, message_id, recipient_id, attempt_id,
+                 route_version_id, event_type, occurred_at, observed_at, provenance_class,
+                 source_namespace, source_event_id, quarantined, quarantine_reason, raw_event_ref, created_at)
+            VALUES
+                (@id, @eventId, @schemaVersion, @tenantId, @messageId, @recipientId, @attemptId,
+                 @routeVersionId, @eventType, @occurredAt, @observedAt, @provenanceClass,
+                 @sourceNamespace, @sourceEventId, @quarantined, @quarantineReason, @rawEventRef, @createdAt)
+            """, conn);
+        cmd.Parameters.AddWithValue("id", row.Id);
+        cmd.Parameters.AddWithValue("eventId", row.EventId);
+        cmd.Parameters.AddWithValue("schemaVersion", row.SchemaVersion);
+        cmd.Parameters.AddWithValue("tenantId", row.TenantId);
+        cmd.Parameters.AddWithValue("messageId", row.MessageId);
+        cmd.Parameters.AddWithValue("recipientId", row.RecipientId);
+        cmd.Parameters.AddWithValue("attemptId", (object?)row.AttemptId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("routeVersionId", row.RouteVersionId);
+        cmd.Parameters.AddWithValue("eventType", (int)row.Type);
+        cmd.Parameters.AddWithValue("occurredAt", row.OccurredAt.ToUniversalTime());
+        cmd.Parameters.AddWithValue("observedAt", row.ObservedAt.ToUniversalTime());
+        cmd.Parameters.AddWithValue("provenanceClass", (int)row.ProvenanceClass);
+        cmd.Parameters.AddWithValue("sourceNamespace", row.SourceNamespace);
+        cmd.Parameters.AddWithValue("sourceEventId", row.SourceEventId);
+        cmd.Parameters.AddWithValue("quarantined", row.Quarantined);
+        cmd.Parameters.AddWithValue("quarantineReason", (object?)row.QuarantineReason ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("rawEventRef", (object?)row.RawEventRef ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("createdAt", row.CreatedAt.ToUniversalTime());
+        await cmd.ExecuteNonQueryAsync();
+    }
 }
