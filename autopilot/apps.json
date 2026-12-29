@@ -25,7 +25,9 @@
       "backend_roots": [
         "services/mailer"
       ],
-      "backend_files": [],
+      "backend_files": [
+        ".github/workflows/standalone-ci.yml"
+      ],
       "execution_policies": {
         "backend": "autopilot/projects/mailer/automation/BACKEND_EXECUTION.json"
       },

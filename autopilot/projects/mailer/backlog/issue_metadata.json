@@ -5500,5 +5500,43 @@
     "wave": "W2",
     "estimatedMinutes": 75,
     "testCommand": "dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~KpiRollupTests\""
+  },
+  "MLR-0269": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "parentV3": "",
+    "lastParentUnit": false,
+    "Entry Gate": "LOCAL_MAILER_TOOLCHAIN_RECONCILIATION",
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "operatorOnly": false,
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      ".github/workflows/standalone-ci.yml",
+      "services/mailer/Directory.Build.props",
+      "services/mailer/Directory.Packages.props",
+      "services/mailer/scripts/assert-local-safety.ps1",
+      "services/mailer/src/Mailer.Api/Mailer.Api.csproj",
+      "services/mailer/src/Mailer.Application/Mailer.Application.csproj",
+      "services/mailer/src/Mailer.Clients.DotNet/Mailer.Clients.DotNet.csproj",
+      "services/mailer/src/Mailer.Contracts/Mailer.Contracts.csproj",
+      "services/mailer/src/Mailer.Domain/Mailer.Domain.csproj",
+      "services/mailer/src/Mailer.Feedback.Worker/Dockerfile",
+      "services/mailer/src/Mailer.Feedback.Worker/Mailer.Feedback.Worker.csproj",
+      "services/mailer/src/Mailer.Infrastructure/Mailer.Infrastructure.csproj",
+      "services/mailer/src/Mailer.Persistence.PostgreSql/Mailer.Persistence.PostgreSql.csproj",
+      "services/mailer/src/Mailer.Ports/Mailer.Ports.csproj",
+      "services/mailer/src/Mailer.Transport.Fake/Mailer.Transport.Fake.csproj",
+      "services/mailer/src/Mailer.Transport.Ses/Mailer.Transport.Ses.csproj",
+      "services/mailer/src/Mailer.Worker/Mailer.Worker.csproj",
+      "services/mailer/tests/Mailer.Tests/ArchitectureDependencyTests.cs",
+      "services/mailer/tests/Mailer.Tests/DotNetClientDiTests.cs",
+      "services/mailer/tests/Mailer.Tests/Mailer.Tests.csproj"
+    ],
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0269.md",
+    "roleId": "A03",
+    "wave": "W2",
+    "estimatedMinutes": 75,
+    "testCommand": "Build Mailer.sln and run all Mailer.Tests on the existing isolated loopback fixture."
   }
 }
