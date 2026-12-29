@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "authorizedBy": "repository owner in this conversation",
+  "authorization": "Approve all five local stories, the test database cleanup, the MLR-0269 runner fix and the SES outbound billing meter.",
+  "recordedAtUtc": "2026-12-29T09:12:05.573802+00:00",
+  "approvedPlanSha256": "23374930cb70ff7f151cee678e5abd21c6592a1901e09492577de4207d4b6619",
+  "storyIds": [
+    "MLR-0270",
+    "MLR-0271",
+    "MLR-0272",
+    "MLR-0273",
+    "MLR-0274"
+  ],
+  "plannedFiles": {
+    "MLR-0270": [
+      "services/mailer/src/Mailer.Feedback.Worker/Program.cs",
+      "services/mailer/src/Mailer.Feedback.Worker/SesFeedbackQueue.cs",
+      "services/mailer/tests/Mailer.Tests/SqsQueueTests.cs"
+    ],
+    "MLR-0271": [
+      "services/mailer/src/Mailer.Persistence.PostgreSql/CallbackCorrelationStore.cs",
+      "services/mailer/src/Mailer.Persistence.PostgreSql/Migrations/018_feedback_attempt_lock.sql",
+      "services/mailer/tests/Mailer.Tests/SesFeedbackSuppressionTests.cs"
+    ],
+    "MLR-0272": [
+      "services/mailer/scripts/publish-feedback-worker.ps1",
+      "services/mailer/tests/Mailer.Tests/SesFeedbackWorkerTests.cs"
+    ],
+    "MLR-0273": [
+      "services/mailer/src/Mailer.Persistence.PostgreSql/EventQueryReader.cs",
+      "services/mailer/tests/Mailer.Tests/EventQueryTests.cs"
+    ],
+    "MLR-0274": [
+      "services/mailer/src/Mailer.Application/Usage/KpiRollup.cs",
+      "services/mailer/tests/Mailer.Tests/KpiRollupTests.cs"
+    ]
+  },
+  "gate": "LOCAL_MAILER_QUALIFICATION_20261229",
+  "hardDependencies": {
+    "MLR-0270": [
+      "MLR-0267"
+    ],
+    "MLR-0271": [
+      "MLR-0268"
+    ],
+    "MLR-0272": [
+      "MLR-0270"
+    ],
+    "MLR-0273": [
+      "MLR-0084"
+    ],
+    "MLR-0274": [
+      "MLR-0084"
+    ]
+  },
+  "scope": "Exact listed local files, fake delivery, synthetic data and the existing isolated PostgreSQL 16 fixture.",
+  "implementationOwner": "existing Gemini Mailer scheduler",
+  "independentReviewRequired": true,
+  "noHumanGateWaiver": true
+}

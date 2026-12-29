@@ -5398,5 +5398,107 @@
     "wave": "W2",
     "estimatedMinutes": 60,
     "testCommand": "From services/mailer run dotnet build Mailer.sln and dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~SesFeedbackSuppressionTests|FullyQualifiedName~LocalCanaryRollbackTests|FullyQualifiedName~LocalCallbackRestartTests\"."
+  },
+  "MLR-0270": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "parentV3": "",
+    "lastParentUnit": false,
+    "Entry Gate": "LOCAL_MAILER_QUALIFICATION_20261229",
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "operatorOnly": false,
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Feedback.Worker/Program.cs",
+      "services/mailer/src/Mailer.Feedback.Worker/SesFeedbackQueue.cs",
+      "services/mailer/tests/Mailer.Tests/SqsQueueTests.cs"
+    ],
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0270.md",
+    "roleId": "A03",
+    "wave": "W2",
+    "estimatedMinutes": 75,
+    "testCommand": "dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~SqsQueueTests|FullyQualifiedName~AwsSqsQueueTests|FullyQualifiedName~SesFeedbackWorkerTests\""
+  },
+  "MLR-0271": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "parentV3": "",
+    "lastParentUnit": false,
+    "Entry Gate": "LOCAL_MAILER_QUALIFICATION_20261229",
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "operatorOnly": false,
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Persistence.PostgreSql/CallbackCorrelationStore.cs",
+      "services/mailer/src/Mailer.Persistence.PostgreSql/Migrations/018_feedback_attempt_lock.sql",
+      "services/mailer/tests/Mailer.Tests/SesFeedbackSuppressionTests.cs"
+    ],
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0271.md",
+    "roleId": "A03",
+    "wave": "W2",
+    "estimatedMinutes": 75,
+    "testCommand": "dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~SesFeedbackSuppressionTests|FullyQualifiedName~LocalCallbackRestartTests|FullyQualifiedName~LocalCanaryRollbackTests\""
+  },
+  "MLR-0272": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "parentV3": "",
+    "lastParentUnit": false,
+    "Entry Gate": "LOCAL_MAILER_QUALIFICATION_20261229",
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "operatorOnly": false,
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/scripts/publish-feedback-worker.ps1",
+      "services/mailer/tests/Mailer.Tests/SesFeedbackWorkerTests.cs"
+    ],
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0272.md",
+    "roleId": "A03",
+    "wave": "W2",
+    "estimatedMinutes": 75,
+    "testCommand": "dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~SesFeedbackWorkerTests\""
+  },
+  "MLR-0273": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "parentV3": "",
+    "lastParentUnit": false,
+    "Entry Gate": "LOCAL_MAILER_QUALIFICATION_20261229",
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "operatorOnly": false,
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Persistence.PostgreSql/EventQueryReader.cs",
+      "services/mailer/tests/Mailer.Tests/EventQueryTests.cs"
+    ],
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0273.md",
+    "roleId": "A01",
+    "wave": "W2",
+    "estimatedMinutes": 75,
+    "testCommand": "dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~EventQueryTests\""
+  },
+  "MLR-0274": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "parentV3": "",
+    "lastParentUnit": false,
+    "Entry Gate": "LOCAL_MAILER_QUALIFICATION_20261229",
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "operatorOnly": false,
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Application/Usage/KpiRollup.cs",
+      "services/mailer/tests/Mailer.Tests/KpiRollupTests.cs"
+    ],
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0274.md",
+    "roleId": "A06",
+    "wave": "W2",
+    "estimatedMinutes": 75,
+    "testCommand": "dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~KpiRollupTests\""
   }
 }
