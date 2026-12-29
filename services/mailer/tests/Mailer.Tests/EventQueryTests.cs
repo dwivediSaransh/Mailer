@@ -2,13 +2,25 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
+using Mailer.Api.Endpoints;
+using Mailer.Api.Security;
+using Mailer.Application.Security;
 using Mailer.Contracts;
+using Mailer.Domain.Security;
 using Mailer.Domain.Tenancy;
 using Mailer.Persistence.PostgreSql;
 using Mailer.Tests.Fixtures;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Xunit;
 
@@ -233,6 +245,268 @@ public sealed class EventQueryTests : IAsyncLifetime
 
         var defaulted = EventQuery.Create(Acme, Billing);
         Assert.Equal(EventQueryReader.DefaultPageSize, defaulted.Limit);
+    }
+
+    [Fact]
+    public async Task Endpoint_Rejects_Unauthenticated_And_Cross_Scope_Filters()
+    {
+        await using var host = await StartApiHostAsync();
+
+        // Missing key -> 401
+        using var unauthResponse = await host.Client.GetAsync("/v1/events");
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthResponse.StatusCode);
+
+        // Malformed key -> 401
+        using var badKeyRequest = new HttpRequestMessage(HttpMethod.Get, "/v1/events");
+        badKeyRequest.Headers.Add("X-Api-Key", "not-a-valid-key");
+        using var badKeyResponse = await host.Client.SendAsync(badKeyRequest);
+        Assert.Equal(HttpStatusCode.Unauthorized, badKeyResponse.StatusCode);
+
+        // Foreign tenantId filter -> 403
+        using var foreignTenantReq = new HttpRequestMessage(HttpMethod.Get, "/v1/events?tenantId=globex");
+        foreignTenantReq.Headers.Add("X-Api-Key", ApiHostFixture.AcmeBillingKey);
+        using var foreignTenantResp = await host.Client.SendAsync(foreignTenantReq);
+        Assert.Equal(HttpStatusCode.Forbidden, foreignTenantResp.StatusCode);
+
+        // Foreign appId filter -> 403
+        using var foreignAppReq = new HttpRequestMessage(HttpMethod.Get, "/v1/events?appId=alerts");
+        foreignAppReq.Headers.Add("X-Api-Key", ApiHostFixture.AcmeBillingKey);
+        using var foreignAppResp = await host.Client.SendAsync(foreignAppReq);
+        Assert.Equal(HttpStatusCode.Forbidden, foreignAppResp.StatusCode);
+    }
+
+    [Fact]
+    public async Task Endpoint_Rejects_Invalid_Query_Parameters_And_Fails_Closed_When_Unconfigured()
+    {
+        await using var host = await StartApiHostAsync(configureReader: true);
+
+        foreach (string badPath in new[]
+        {
+            "/v1/events?cursor=not-a-valid-cursor!",
+            "/v1/events?cursor=",
+            "/v1/events?limit=0",
+            "/v1/events?limit=201",
+            "/v1/events?limit=abc",
+            "/v1/events?messageId=not-a-guid",
+            "/v1/events?recipientId=00000000-0000-0000-0000-000000000000"
+        })
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, badPath);
+            req.Headers.Add("X-Api-Key", ApiHostFixture.AcmeBillingKey);
+            using var resp = await host.Client.SendAsync(req);
+            Assert.Equal(HttpStatusCode.BadRequest, resp.StatusCode);
+        }
+
+        await using var unconfiguredHost = await StartApiHostAsync(configureReader: false);
+        using var unconfiguredReq = new HttpRequestMessage(HttpMethod.Get, "/v1/events");
+        unconfiguredReq.Headers.Add("X-Api-Key", ApiHostFixture.AcmeBillingKey);
+        using var unconfiguredResp = await unconfiguredHost.Client.SendAsync(unconfiguredReq);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, unconfiguredResp.StatusCode);
+    }
+
+    [Fact]
+    public async Task Endpoint_Paginates_Stable_Cursor_Masks_Metadata_And_Hides_Foreign_Ids()
+    {
+        var acmeBillingMsg = Guid.NewGuid();
+        var acmeBillingRcpt = Guid.NewGuid();
+        var acmeAlertsMsg = Guid.NewGuid();
+        var acmeAlertsRcpt = Guid.NewGuid();
+        var globexBillingMsg = Guid.NewGuid();
+        var globexBillingRcpt = Guid.NewGuid();
+
+        await _fixture.SeedScopeAsync("acme", "billing", "transactional", acmeBillingMsg, acmeBillingRcpt, "alice-secret@invalid.test");
+        await _fixture.SeedScopeAsync("acme", "alerts", "transactional", acmeAlertsMsg, acmeAlertsRcpt, "bob-secret@invalid.test");
+        await _fixture.SeedScopeAsync("globex", "billing", "transactional", globexBillingMsg, globexBillingRcpt, "carol-secret@invalid.test");
+
+        // Three applied events with tied timestamp (out-of-order insert) + one quarantined event + foreign events.
+        await _fixture.InsertEventAsync(
+            "evt_http_03",
+            "acme",
+            acmeBillingMsg,
+            acmeBillingRcpt,
+            BaseTime.AddMinutes(5),
+            DeliveryEventType.AcceptedByTransport,
+            DeliveryProvenanceClass.ServerObserved,
+            attemptId: Guid.NewGuid(),
+            sourceNamespace: "ses-secret-ns",
+            sourceEventId: "ses-secret-id-3",
+            routeVersionId: "route-secret-v9",
+            rawEventRef: "s3://internal/raw-3.json");
+        await _fixture.InsertEventAsync("evt_http_02", "acme", acmeBillingMsg, acmeBillingRcpt, BaseTime, DeliveryEventType.Leased);
+        await _fixture.InsertEventAsync("evt_http_01", "acme", acmeBillingMsg, acmeBillingRcpt, BaseTime, DeliveryEventType.Queued);
+        await _fixture.InsertEventAsync(
+            "evt_http_quarantined",
+            "acme",
+            acmeBillingMsg,
+            acmeBillingRcpt,
+            BaseTime.AddMinutes(1),
+            DeliveryEventType.Complaint,
+            DeliveryProvenanceClass.TransportRemote,
+            quarantined: true,
+            quarantineReason: DeliveryQuarantineReasons.UnmatchedCorrelation);
+
+        await _fixture.InsertEventAsync("evt_foreign_app", "acme", acmeAlertsMsg, acmeAlertsRcpt, BaseTime, DeliveryEventType.Queued);
+        await _fixture.InsertEventAsync("evt_foreign_tenant", "globex", globexBillingMsg, globexBillingRcpt, BaseTime, DeliveryEventType.Queued);
+
+        await using var host = await StartApiHostAsync();
+
+        // Page 1 (limit=2) with explicit matching tenantId/appId filters
+        var collectedIds = new List<string>();
+        string? cursor = null;
+        do
+        {
+            string url = cursor is null
+                ? $"/v1/events?tenantId=acme&appId=billing&messageId={acmeBillingMsg:D}&limit=2"
+                : $"/v1/events?tenantId=acme&appId=billing&messageId={acmeBillingMsg:D}&limit=2&cursor={Uri.EscapeDataString(cursor)}";
+
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.Add("X-Api-Key", ApiHostFixture.AcmeBillingKey);
+            using var resp = await host.Client.SendAsync(req);
+
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            string json = await resp.Content.ReadAsStringAsync();
+            Assert.DoesNotContain("alice-secret@invalid.test", json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ses-secret-ns", json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ses-secret-id-3", json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("route-secret-v9", json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("s3://internal", json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("unmatched_correlation", json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("evt_http_quarantined", json, StringComparison.OrdinalIgnoreCase);
+
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            foreach (var item in root.GetProperty("items").EnumerateArray())
+            {
+                collectedIds.Add(item.GetProperty("eventId").GetString()!);
+            }
+
+            bool hasMore = root.GetProperty("hasMore").GetBoolean();
+            cursor = root.TryGetProperty("nextCursor", out var nextProp) && nextProp.ValueKind == JsonValueKind.String
+                ? nextProp.GetString()
+                : null;
+            Assert.Equal(hasMore, cursor is not null);
+        }
+        while (cursor is not null);
+
+        Assert.Equal(new[] { "evt_http_01", "evt_http_02", "evt_http_03" }, collectedIds);
+
+        // Foreign messageId (different tenant or different app) returns empty page, never leaking foreign events.
+        foreach (Guid foreignId in new[] { globexBillingMsg, acmeAlertsMsg })
+        {
+            using var foreignReq = new HttpRequestMessage(HttpMethod.Get, $"/v1/events?messageId={foreignId:D}");
+            foreignReq.Headers.Add("X-Api-Key", ApiHostFixture.AcmeBillingKey);
+            using var foreignResp = await host.Client.SendAsync(foreignReq);
+            Assert.Equal(HttpStatusCode.OK, foreignResp.StatusCode);
+            using var doc = JsonDocument.Parse(await foreignResp.Content.ReadAsStringAsync());
+            Assert.Equal(0, doc.RootElement.GetProperty("items").GetArrayLength());
+            Assert.False(doc.RootElement.GetProperty("hasMore").GetBoolean());
+        }
+    }
+
+    private async Task<ApiHostFixture> StartApiHostAsync(bool configureReader = true)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.Services
+            .AddAuthentication(ApiKeyAuthenticationOptions.DefaultSchemeName)
+            .AddScheme<ApiKeyAuthenticationOptions, ApiKeyAuthenticationHandler>(
+                ApiKeyAuthenticationOptions.DefaultSchemeName,
+                _ => { });
+        builder.Services.AddAuthorization();
+        builder.Services.AddSingleton<IApiCredentialLookup>(new FixedEventCredentialLookup(
+            ApiCredential.Create(
+                Guid.Parse("44444444-4444-4444-4444-444444444444"),
+                Scope.Create(Acme, Billing, StreamId.Create("transactional")),
+                ApiHostFixture.AcmeBillingKey)));
+
+        if (configureReader)
+        {
+            builder.Services.AddScoped(_ => _fixture.CreateContext());
+            builder.Services.AddScoped<EventQueryEndpoints.IEventQueryReader>(sp =>
+                new EventQueryReaderAdapter(new EventQueryReader(sp.GetRequiredService<MailerDbContext>())));
+        }
+
+        builder.WebHost.UseKestrel().UseUrls("http://127.0.0.1:0");
+
+        var app = builder.Build();
+        app.MapEventQueryEndpoints();
+        await app.StartAsync();
+
+        string baseUrl = app.Services
+            .GetRequiredService<IServer>()
+            .Features
+            .Get<IServerAddressesFeature>()!
+            .Addresses
+            .First();
+
+        return new ApiHostFixture(app, new HttpClient { BaseAddress = new Uri(baseUrl) });
+    }
+
+    private sealed class ApiHostFixture : IAsyncDisposable
+    {
+        public const string AcmeBillingKey = "test_key_events_01J8Z3K4Q5R6S7T8V9W0X1Y2";
+
+        private readonly WebApplication _app;
+
+        public ApiHostFixture(WebApplication app, HttpClient client)
+        {
+            _app = app;
+            Client = client;
+        }
+
+        public HttpClient Client { get; }
+
+        public async ValueTask DisposeAsync()
+        {
+            Client.Dispose();
+            await _app.DisposeAsync();
+        }
+    }
+
+    private sealed class FixedEventCredentialLookup : IApiCredentialLookup
+    {
+        private readonly Dictionary<string, ApiCredential> _byHash;
+
+        public FixedEventCredentialLookup(params ApiCredential[] credentials) =>
+            _byHash = credentials.ToDictionary(c => c.KeyHash, StringComparer.Ordinal);
+
+        public ApiCredential? FindByPresentedKey(string? presentedKey)
+        {
+            if (string.IsNullOrEmpty(presentedKey))
+            {
+                return null;
+            }
+
+            return _byHash.TryGetValue(ApiCredential.ComputeKeyHash(presentedKey), out var cred) ? cred : null;
+        }
+    }
+
+    private sealed class EventQueryReaderAdapter : EventQueryEndpoints.IEventQueryReader
+    {
+        private readonly EventQueryReader _inner;
+
+        public EventQueryReaderAdapter(EventQueryReader inner) => _inner = inner;
+
+        public async Task<EventQueryEndpoints.EventQueryResponse> ReadAsync(
+            EventQueryEndpoints.EventQueryRequest query,
+            CancellationToken cancellationToken = default)
+        {
+            var page = await _inner.ReadAsync(
+                EventQuery.Create(query.Tenant, query.App, query.MessageId, query.RecipientId, query.Cursor, query.Limit),
+                cancellationToken).ConfigureAwait(false);
+
+            var items = page.Items.Select(row => new EventQueryEndpoints.EventQueryItemDto(
+                row.EventId,
+                row.MessageId,
+                row.RecipientId,
+                row.AttemptId,
+                JsonNamingPolicy.SnakeCaseLower.ConvertName(row.Type.ToString()),
+                row.OccurredAt,
+                row.ObservedAt,
+                JsonNamingPolicy.SnakeCaseLower.ConvertName(row.ProvenanceClass.ToString()),
+                row.StreamId)).ToList();
+
+            return new EventQueryEndpoints.EventQueryResponse(items, page.NextCursor, page.HasMore, page.Limit);
+        }
     }
 
     private sealed class EventQueryFixture : IAsyncLifetime

@@ -71,6 +71,7 @@ builder.Services.AddScoped<BatchIntakeService>(serviceProvider => new BatchIntak
 builder.Services.AddScoped<IIntakeStore, UnconfiguredIntakeStore>();
 builder.Services.AddScoped<IIntakeQuota, UnconfiguredIntakeQuota>();
 builder.Services.AddScoped<IMessageStatusReader, UnconfiguredStatusReader>();
+builder.Services.AddScoped<EventQueryEndpoints.IEventQueryReader, UnconfiguredEventQueryReader>();
 builder.Services.AddScoped<ITemplateVersionReader, UnconfiguredTemplateReader>();
 builder.Services.AddSingleton<ISenderIdentityLookup, UnconfiguredSenderLookup>();
 
@@ -80,6 +81,7 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapMessageIntakeEndpoints();
 app.MapBatchEndpoints();
 app.MapMessageStatusEndpoints();
+app.MapEventQueryEndpoints();
 if (builder.Configuration.GetValue<bool>("Mailer:Endpoints:UnsubscribeEnabled"))
 {
     app.MapUnsubscribeEndpoints();
@@ -490,6 +492,16 @@ namespace Mailer.Api.Hosting
         public Task<MessageStatus?> ReadAsync(
             MessageStatusQuery query,
             CancellationToken cancellationToken = default) => Task.FromResult<MessageStatus?>(null);
+    }
+
+    /// <summary>Fail-closed default for the scoped event query reader: refuses when unconfigured.</summary>
+    internal sealed class UnconfiguredEventQueryReader : EventQueryEndpoints.IEventQueryReader
+    {
+        public Task<EventQueryEndpoints.EventQueryResponse> ReadAsync(
+            EventQueryEndpoints.EventQueryRequest query,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException(
+                "The event query reader is not configured; refusing to serve events.");
     }
 
     /// <summary>Fail-closed default for template resolution: no unpublished/fabricated version.</summary>
