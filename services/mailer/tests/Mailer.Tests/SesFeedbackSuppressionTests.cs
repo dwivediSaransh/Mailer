@@ -71,6 +71,11 @@ public sealed class SesFeedbackSuppressionTests : IClassFixture<IntakeMigrationF
             await _fixture.ExecuteAsync(_fixture.ReadMigration("011_consent.sql"));
         }
 
+        if (!await RoutineExistsAsync("mailer_lock_feedback_attempt"))
+        {
+            await _fixture.ExecuteAsync(_fixture.ReadMigration("018_feedback_attempt_lock.sql"));
+        }
+
         await _fixture.ExecuteAsync("TRUNCATE TABLE mailer_delivery_events, mailer_attempt_leases, mailer_suppressions, mailer_consents;");
     }
 
@@ -503,7 +508,7 @@ public sealed class SesFeedbackSuppressionTests : IClassFixture<IntakeMigrationF
             .UseNpgsql(_fixture.ConnectionString)
             .Options);
 
-    private Dictionary<string, string?> CreateSettings(string tenantId = TenantId) => new(StringComparer.Ordinal)
+    private Dictionary<string, string?> CreateSettings(string tenantId = TenantId, string? connectionString = null) => new(StringComparer.Ordinal)
     {
         ["Mailer:Feedback:RuntimeMode"] = "Local",
         ["Mailer:Feedback:Region"] = Region,
@@ -516,7 +521,7 @@ public sealed class SesFeedbackSuppressionTests : IClassFixture<IntakeMigrationF
         ["Mailer:Feedback:RouteVersionId"] = RouteVersionId,
         ["Mailer:Feedback:HandoffNamespace"] = HandoffNamespace,
         ["Mailer:Feedback:CallbackNamespace"] = CallbackNamespace,
-        ["Mailer:Feedback:ConnectionString"] = _fixture.ConnectionString
+        ["Mailer:Feedback:ConnectionString"] = connectionString ?? _fixture.ConnectionString
     };
 
     private async Task<SeededAttempt> SeedAuthoritativeHandoffAsync(
@@ -612,11 +617,323 @@ public sealed class SesFeedbackSuppressionTests : IClassFixture<IntakeMigrationF
         return new SeededAttempt(messageId, recipientId, attemptId);
     }
 
+    [Fact]
+    public async Task Restricted_Role_Persists_Event_And_Suppression_In_One_Transaction_And_Handles_Replay()
+    {
+        string roleName = $"mailer_fb_role_{Guid.NewGuid():N}";
+        string rolePassword = Guid.NewGuid().ToString("N");
+        await CreateRestrictedFeedbackRoleAsync(roleName, rolePassword, schemaName: "public", allowSuppressionInsert: true);
+        try
+        {
+            string restrictedConn = BuildRoleConnectionString(roleName, rolePassword);
+            SesFeedbackWorkerOptions adminOptions = SesFeedbackWorkerOptions.Parse(CreateSettings());
+            SeededAttempt complaintSeed = await SeedAuthoritativeHandoffAsync(adminOptions, TenantId, RecipientAddress);
+            SeededAttempt bounceSeed = await SeedAuthoritativeHandoffAsync(adminOptions, TenantId, "bounced-role@example.invalid");
+
+            SesFeedbackWorkerOptions restrictedOptions = SesFeedbackWorkerOptions.Parse(CreateSettings(connectionString: restrictedConn));
+            var queue = new InMemoryFeedbackQueue();
+            var worker = new SesFeedbackWorker(
+                restrictedOptions,
+                queue,
+                () => PostgresSesFeedbackPersistence.Create(restrictedOptions, new FixedClock(BaseTime.AddSeconds(10))),
+                new FixedClock(BaseTime.AddSeconds(10)));
+
+            string complaintPayload = CreateSnsEnvelope(
+                "sns-role-cmp-1",
+                TopicArn,
+                CreateComplaintEventJson(complaintSeed, RecipientAddress));
+            string bouncePayload = CreateSnsEnvelope(
+                "sns-role-bnc-1",
+                TopicArn,
+                CreateBounceEventJson(bounceSeed, "bounced-role@example.invalid", "Permanent", "NoEmail"));
+
+            Assert.Equal(
+                SesFeedbackMessageOutcome.RecordedAcknowledged,
+                await worker.ProcessMessageAsync(new SesFeedbackQueueMessage("sqs-rc1", "rh-rc1", complaintPayload, 1), CancellationToken.None));
+            Assert.Equal(
+                SesFeedbackMessageOutcome.RecordedAcknowledged,
+                await worker.ProcessMessageAsync(new SesFeedbackQueueMessage("sqs-rb1", "rh-rb1", bouncePayload, 1), CancellationToken.None));
+
+            // Replay of the exact same SNS/SES event must be idempotent under the restricted role.
+            Assert.Equal(
+                SesFeedbackMessageOutcome.DuplicateAcknowledged,
+                await worker.ProcessMessageAsync(new SesFeedbackQueueMessage("sqs-rc1-dup", "rh-rc1-dup", complaintPayload, 2), CancellationToken.None));
+
+            Assert.Equal(2, await _fixture.ScalarAsync<long>("SELECT count(*) FROM mailer_delivery_events WHERE provenance_class = 1;"));
+            Assert.Equal(2, await _fixture.ScalarAsync<long>("SELECT count(*) FROM mailer_suppressions;"));
+        }
+        finally
+        {
+            await DropRestrictedRoleAsync(roleName, schemaName: "public");
+        }
+    }
+
+    [Fact]
+    public async Task Restricted_Role_Rolls_Back_Event_When_Suppression_Write_Fails_And_Denies_Direct_Lease_Deletes_And_Ddl()
+    {
+        string roleName = $"mailer_fb_deny_{Guid.NewGuid():N}";
+        string rolePassword = Guid.NewGuid().ToString("N");
+        await CreateRestrictedFeedbackRoleAsync(roleName, rolePassword, schemaName: "public", allowSuppressionInsert: false);
+        try
+        {
+            string restrictedConn = BuildRoleConnectionString(roleName, rolePassword);
+            SesFeedbackWorkerOptions adminOptions = SesFeedbackWorkerOptions.Parse(CreateSettings());
+            SeededAttempt seeded = await SeedAuthoritativeHandoffAsync(adminOptions, TenantId, RecipientAddress);
+
+            // Because mailer_suppressions INSERT is denied, the single transaction must roll back
+            // the event append as well, leaving zero callback events persisted.
+            await using (var restrictedContext = _fixture.CreateContext(restrictedConn))
+            {
+                var store = new CallbackCorrelationStore(
+                    restrictedContext,
+                    adminOptions.CreateRouteVersion(),
+                    HandoffNamespace,
+                    CallbackNamespace,
+                    new FixedClock(BaseTime.AddSeconds(10)));
+
+                var callback = new DeliveryEvent
+                {
+                    EventId = "evt-role-rollback",
+                    TenantId = TenantId,
+                    MessageId = seeded.MessageId.ToString("D"),
+                    RecipientId = seeded.RecipientId.ToString("D"),
+                    AttemptId = seeded.AttemptId.ToString("D"),
+                    RouteVersionId = RouteVersionId,
+                    Type = DeliveryEventType.Complaint,
+                    OccurredAt = BaseTime.AddSeconds(5),
+                    ObservedAt = BaseTime.AddSeconds(10),
+                    ProvenanceClass = DeliveryProvenanceClass.TransportRemote,
+                    SourceNamespace = CallbackNamespace,
+                    SourceEventId = "sns-role-rollback-1",
+                    Quarantined = false
+                };
+
+                PostgresException ex = await Assert.ThrowsAsync<PostgresException>(() =>
+                    store.RecordCallbackAsync(callback, SuppressionReason.Complaint, CancellationToken.None));
+                Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, ex.SqlState);
+            }
+
+            Assert.Equal(0, await _fixture.ScalarAsync<long>("SELECT count(*) FROM mailer_delivery_events WHERE provenance_class = 1;"));
+            Assert.Equal(0, await _fixture.ScalarAsync<long>("SELECT count(*) FROM mailer_suppressions;"));
+
+            // Prove denial of direct lease reads/writes, deletes, and DDL under the restricted role.
+            await using var conn = new NpgsqlConnection(restrictedConn);
+            await conn.OpenAsync();
+
+            await AssertInsufficientPrivilegeAsync(conn,
+                $"SELECT state, terminal_outcome FROM mailer_attempt_leases WHERE attempt_id = '{seeded.AttemptId:D}' FOR UPDATE;");
+            await AssertInsufficientPrivilegeAsync(conn,
+                $"UPDATE mailer_attempt_leases SET terminal_outcome = 2 WHERE attempt_id = '{seeded.AttemptId:D}';");
+            await AssertInsufficientPrivilegeAsync(conn,
+                "DELETE FROM mailer_delivery_events;");
+            await AssertInsufficientPrivilegeAsync(conn,
+                "DELETE FROM mailer_suppressions;");
+            await AssertInsufficientPrivilegeAsync(conn,
+                "DELETE FROM mailer_attempt_leases;");
+            await AssertInsufficientPrivilegeAsync(conn,
+                "CREATE TABLE unauthorized_feedback_table (id int);");
+            await AssertInsufficientPrivilegeAsync(conn,
+                "ALTER TABLE mailer_delivery_events ADD COLUMN rogue text;");
+            await AssertInsufficientPrivilegeAsync(conn,
+                "DROP TABLE mailer_suppressions;");
+        }
+        finally
+        {
+            await DropRestrictedRoleAsync(roleName, schemaName: "public");
+        }
+    }
+
+    [Fact]
+    public async Task Restricted_Role_Resolves_Attempt_Lock_Routine_In_Custom_Deployment_Schema()
+    {
+        const string customSchema = "mailer_feedback_deploy";
+        string roleName = $"mailer_fb_custom_{Guid.NewGuid():N}";
+        string rolePassword = Guid.NewGuid().ToString("N");
+        await _fixture.ExecuteAsync($"""
+            DROP SCHEMA IF EXISTS "{customSchema}" CASCADE;
+            CREATE SCHEMA "{customSchema}";
+            SET search_path TO "{customSchema}";
+            {_fixture.ReadMigration("001_tenancy.sql")}
+            {_fixture.ReadMigration("003_intake.sql")}
+            {_fixture.ReadMigration("005_attempt_lease.sql")}
+            {_fixture.ReadMigration("007_events.sql")}
+            {_fixture.ReadMigration("008_suppression.sql")}
+            {_fixture.ReadMigration("018_feedback_attempt_lock.sql")}
+            INSERT INTO mailer_tenants (tenant_id, created_at) VALUES ('acme', now());
+            INSERT INTO mailer_applications (tenant_id, app_id, created_at) VALUES ('acme', 'billing', now());
+            INSERT INTO mailer_streams (tenant_id, app_id, stream_id, created_at) VALUES ('acme', 'billing', 'transactional', now());
+            INSERT INTO mailer_sender_identities (id, tenant_id, app_id, stream_id, verification_status, verification_method, created_at)
+                VALUES ('11111111-1111-1111-1111-111111111111', 'acme', 'billing', 'transactional', 1, 'dkim', now());
+            SET search_path TO public;
+            """);
+
+        await CreateRestrictedFeedbackRoleAsync(roleName, rolePassword, schemaName: customSchema, allowSuppressionInsert: true);
+        try
+        {
+            string customAdminConn = new NpgsqlConnectionStringBuilder(_fixture.ConnectionString)
+            {
+                SearchPath = customSchema
+            }.ConnectionString;
+            string customRestrictedConn = new NpgsqlConnectionStringBuilder(BuildRoleConnectionString(roleName, rolePassword))
+            {
+                SearchPath = customSchema
+            }.ConnectionString;
+
+            Guid messageId = Guid.NewGuid();
+            Guid recipientId = Guid.NewGuid();
+            Guid attemptId = Guid.NewGuid();
+
+            await using (var adminConn = new NpgsqlConnection(customAdminConn))
+            {
+                await adminConn.OpenAsync();
+                await using var cmd = new NpgsqlCommand("""
+                    INSERT INTO mailer_messages (id, tenant_id, app_id, stream_id, template_id, template_version, content_hash, variables, expires_at, created_at)
+                    VALUES (@messageId, 'acme', 'billing', 'transactional', 'welcome', 1, @contentHash, '{}', @expiresAt, @createdAt);
+                    INSERT INTO mailer_recipients (id, message_id, sequence, address, created_at)
+                    VALUES (@recipientId, @messageId, 0, @address, @createdAt);
+                    INSERT INTO mailer_attempt_leases (attempt_id, fence, lease_owner, claimed_at, lease_expires_at, state, completed_at, terminal_outcome)
+                    VALUES (@attemptId, 1, 'worker-fixture', @createdAt, @expiresAt, 1, @createdAt, 0);
+                    """, adminConn);
+                cmd.Parameters.AddWithValue("messageId", messageId);
+                cmd.Parameters.AddWithValue("contentHash", new string('b', 64));
+                cmd.Parameters.AddWithValue("expiresAt", BaseTime.AddDays(1));
+                cmd.Parameters.AddWithValue("recipientId", recipientId);
+                cmd.Parameters.AddWithValue("address", RecipientAddress);
+                cmd.Parameters.AddWithValue("attemptId", attemptId);
+                cmd.Parameters.AddWithValue("createdAt", BaseTime);
+                await cmd.ExecuteNonQueryAsync();
+            }
+
+            SesFeedbackWorkerOptions adminOptions = SesFeedbackWorkerOptions.Parse(CreateSettings(connectionString: customAdminConn));
+            await using (var adminDb = _fixture.CreateContext(customAdminConn))
+            {
+                var handoffStore = new CallbackCorrelationStore(
+                    adminDb,
+                    adminOptions.CreateRouteVersion(),
+                    HandoffNamespace,
+                    CallbackNamespace,
+                    new FixedClock(BaseTime));
+
+                Assert.Equal(CallbackWriteStatus.Recorded, await handoffStore.RecordHandoffAsync(new DeliveryEvent
+                {
+                    EventId = $"evt-handoff-{attemptId:N}",
+                    TenantId = TenantId,
+                    MessageId = messageId.ToString("D"),
+                    RecipientId = recipientId.ToString("D"),
+                    AttemptId = attemptId.ToString("D"),
+                    RouteVersionId = RouteVersionId,
+                    Type = DeliveryEventType.AcceptedByTransport,
+                    OccurredAt = BaseTime,
+                    ObservedAt = BaseTime,
+                    ProvenanceClass = DeliveryProvenanceClass.ServerObserved,
+                    SourceNamespace = HandoffNamespace,
+                    SourceEventId = $"handoff-{attemptId:N}",
+                    Quarantined = false
+                }));
+            }
+
+            await using (var restrictedDb = _fixture.CreateContext(customRestrictedConn))
+            {
+                var restrictedStore = new CallbackCorrelationStore(
+                    restrictedDb,
+                    adminOptions.CreateRouteVersion(),
+                    HandoffNamespace,
+                    CallbackNamespace,
+                    new FixedClock(BaseTime.AddSeconds(10)));
+
+                var callback = new DeliveryEvent
+                {
+                    EventId = "evt-custom-schema-cmp",
+                    TenantId = TenantId,
+                    MessageId = messageId.ToString("D"),
+                    RecipientId = recipientId.ToString("D"),
+                    AttemptId = attemptId.ToString("D"),
+                    RouteVersionId = RouteVersionId,
+                    Type = DeliveryEventType.Complaint,
+                    OccurredAt = BaseTime.AddSeconds(5),
+                    ObservedAt = BaseTime.AddSeconds(10),
+                    ProvenanceClass = DeliveryProvenanceClass.TransportRemote,
+                    SourceNamespace = CallbackNamespace,
+                    SourceEventId = "sns-custom-schema-1",
+                    Quarantined = false
+                };
+
+                Assert.Equal(
+                    CallbackWriteStatus.Recorded,
+                    await restrictedStore.RecordCallbackAsync(callback, SuppressionReason.Complaint, CancellationToken.None));
+                Assert.Equal(
+                    CallbackWriteStatus.Duplicate,
+                    await restrictedStore.RecordCallbackAsync(callback, SuppressionReason.Complaint, CancellationToken.None));
+            }
+
+            Assert.Equal(1, await _fixture.ScalarAsync<long>($"SELECT count(*) FROM \"{customSchema}\".mailer_delivery_events WHERE provenance_class = 1;"));
+            Assert.Equal(1, await _fixture.ScalarAsync<long>($"SELECT count(*) FROM \"{customSchema}\".mailer_suppressions;"));
+        }
+        finally
+        {
+            await DropRestrictedRoleAsync(roleName, schemaName: customSchema);
+            await _fixture.ExecuteAsync($"DROP SCHEMA IF EXISTS \"{customSchema}\" CASCADE;");
+        }
+    }
+
     private async Task<bool> TableExistsAsync(string tableName)
     {
         long count = await _fixture.ScalarAsync<long>(
             $"SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = '{tableName}'");
         return count > 0;
+    }
+
+    private async Task<bool> RoutineExistsAsync(string routineName)
+    {
+        long count = await _fixture.ScalarAsync<long>(
+            $"SELECT count(*) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = pg_catalog.current_schema() AND p.proname = '{routineName}'");
+        return count > 0;
+    }
+
+    private async Task CreateRestrictedFeedbackRoleAsync(string roleName, string rolePassword, string schemaName, bool allowSuppressionInsert)
+    {
+        string suppressionGrant = allowSuppressionInsert ? "SELECT, INSERT" : "SELECT";
+        await _fixture.ExecuteAsync($"""
+            CREATE ROLE "{roleName}" LOGIN PASSWORD '{rolePassword}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION;
+            REVOKE CREATE ON SCHEMA "{schemaName}" FROM PUBLIC;
+            GRANT USAGE ON SCHEMA "{schemaName}" TO "{roleName}";
+            GRANT EXECUTE ON FUNCTION "{schemaName}".mailer_lock_feedback_attempt(uuid) TO "{roleName}";
+            GRANT SELECT ON TABLE "{schemaName}".mailer_messages, "{schemaName}".mailer_recipients TO "{roleName}";
+            GRANT SELECT, INSERT ON TABLE "{schemaName}".mailer_delivery_events TO "{roleName}";
+            GRANT {suppressionGrant} ON TABLE "{schemaName}".mailer_suppressions TO "{roleName}";
+            REVOKE ALL ON TABLE "{schemaName}".mailer_attempt_leases FROM PUBLIC, "{roleName}";
+            """);
+    }
+
+    private async Task DropRestrictedRoleAsync(string roleName, string schemaName)
+    {
+        try
+        {
+            await _fixture.ExecuteAsync($"""
+                REVOKE ALL ON ALL TABLES IN SCHEMA "{schemaName}" FROM "{roleName}";
+                REVOKE ALL ON ALL FUNCTIONS IN SCHEMA "{schemaName}" FROM "{roleName}";
+                REVOKE ALL ON SCHEMA "{schemaName}" FROM "{roleName}";
+                DROP ROLE IF EXISTS "{roleName}";
+                """);
+        }
+        catch (PostgresException)
+        {
+            // Best-effort cleanup on disposable test database.
+        }
+    }
+
+    private string BuildRoleConnectionString(string roleName, string rolePassword) =>
+        new NpgsqlConnectionStringBuilder(_fixture.ConnectionString)
+        {
+            Username = roleName,
+            Password = rolePassword
+        }.ConnectionString;
+
+    private static async Task AssertInsufficientPrivilegeAsync(NpgsqlConnection connection, string sql)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        PostgresException ex = await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync());
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, ex.SqlState);
     }
 
     private static string CreateSnsEnvelope(string snsMessageId, string topicArn, string innerSesEventJson) =>

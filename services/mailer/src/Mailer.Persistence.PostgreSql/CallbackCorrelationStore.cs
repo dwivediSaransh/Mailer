@@ -84,8 +84,15 @@ public sealed class CallbackCorrelationStore(
 
         // Serialize all facts for an attempt against the existing durable terminal fence.
         // Even a remote acceptance must not reopen an Unknown lease or authorize a resend.
+        // Resolve the narrowly scoped lock routine in the deployment schema when installed;
+        // preserve direct table locking for existing callers that have not applied 018.
+        string? lockRoutineSchema = await ResolveAttemptLockSchemaAsync(connection, sqlTransaction, token).ConfigureAwait(false);
+        string lockSql = lockRoutineSchema is not null
+            ? $"SELECT state, terminal_outcome FROM {QuoteIdentifier(lockRoutineSchema)}.mailer_lock_feedback_attempt(@attempt)"
+            : "SELECT state, terminal_outcome FROM mailer_attempt_leases WHERE attempt_id = @attempt FOR UPDATE";
+
         short terminalOutcome;
-        await using (var lease = new NpgsqlCommand("SELECT state, terminal_outcome FROM mailer_attempt_leases WHERE attempt_id = @attempt FOR UPDATE", connection, sqlTransaction))
+        await using (var lease = new NpgsqlCommand(lockSql, connection, sqlTransaction))
         {
             lease.Parameters.AddWithValue("attempt", attempt);
             await using var reader = await lease.ExecuteReaderAsync(token).ConfigureAwait(false);
@@ -206,6 +213,30 @@ public sealed class CallbackCorrelationStore(
     private static bool ValidSource(string? value, int limit = 100) =>
         !string.IsNullOrWhiteSpace(value) && value.Length <= limit && value == value.Trim()
         && !System.Linq.Enumerable.Any(value, char.IsControl);
+
+    private static async Task<string?> ResolveAttemptLockSchemaAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        CancellationToken token)
+    {
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT n.nspname
+            FROM pg_catalog.pg_proc p
+            JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = pg_catalog.current_schema()
+              AND p.proname = 'mailer_lock_feedback_attempt'
+              AND p.pronargs = 1
+              AND p.proargtypes[0] = 'pg_catalog.uuid'::regtype
+            LIMIT 1
+            """,
+            connection,
+            transaction);
+        return await command.ExecuteScalarAsync(token).ConfigureAwait(false) as string;
+    }
+
+    private static string QuoteIdentifier(string identifier) =>
+        "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
 
     private static string EventId(string sourceNamespace, string sourceId) => "evt-" + Convert.ToHexString(
         SHA256.HashData(Encoding.UTF8.GetBytes(sourceNamespace.Length + ":" + sourceNamespace + sourceId))).ToLowerInvariant();
