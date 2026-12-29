@@ -8,6 +8,7 @@ using Mailer.Api.Security;
 using Mailer.Application.Intake;
 using Mailer.Application.Status;
 using Mailer.Application.Templates;
+using Mailer.Application.Usage;
 using Mailer.Contracts;
 using Mailer.Domain.Security;
 using Mailer.Domain.Messages;
@@ -72,6 +73,7 @@ builder.Services.AddScoped<IIntakeStore, UnconfiguredIntakeStore>();
 builder.Services.AddScoped<IIntakeQuota, UnconfiguredIntakeQuota>();
 builder.Services.AddScoped<IMessageStatusReader, UnconfiguredStatusReader>();
 builder.Services.AddScoped<EventQueryEndpoints.IEventQueryReader, UnconfiguredEventQueryReader>();
+builder.Services.AddScoped<IUsageQueryReader, UnconfiguredUsageQueryReader>();
 builder.Services.AddScoped<ITemplateVersionReader, UnconfiguredTemplateReader>();
 builder.Services.AddSingleton<ISenderIdentityLookup, UnconfiguredSenderLookup>();
 
@@ -82,6 +84,7 @@ app.MapMessageIntakeEndpoints();
 app.MapBatchEndpoints();
 app.MapMessageStatusEndpoints();
 app.MapEventQueryEndpoints();
+app.MapUsageEndpoints();
 if (builder.Configuration.GetValue<bool>("Mailer:Endpoints:UnsubscribeEnabled"))
 {
     app.MapUnsubscribeEndpoints();
@@ -502,6 +505,16 @@ namespace Mailer.Api.Hosting
             CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException(
                 "The event query reader is not configured; refusing to serve events.");
+    }
+
+    /// <summary>Fail-closed default for the scoped usage query reader: refuses when unconfigured.</summary>
+    internal sealed class UnconfiguredUsageQueryReader : IUsageQueryReader
+    {
+        public Task<UsageQueryResult> ReadAsync(
+            UsageQuery query,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException(
+                "The usage query reader is not configured; refusing to serve usage.");
     }
 
     /// <summary>Fail-closed default for template resolution: no unpublished/fabricated version.</summary>
