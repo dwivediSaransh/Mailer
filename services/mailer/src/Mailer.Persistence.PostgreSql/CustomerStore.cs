@@ -50,18 +50,43 @@ public sealed class CustomerStore
     }
 
     /// <summary>
-    /// Persists a <see cref="CustomerProject"/> and its explicit <see cref="CustomerRole"/> rows
-    /// atomically within a database transaction.
+    /// Persists the customer project, roles and onboarding decision in one transaction.
     /// </summary>
-    public async Task SaveProjectAsync(
+    public async Task SaveOnboardingAsync(
         CustomerProject project,
+        StoredCustomerOnboarding record,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(project);
+        ArgumentNullException.ThrowIfNull(record);
+
+        if (project.Id != record.CustomerProjectId || project.Tenant != record.Tenant || project.Project != record.Project)
+        {
+            throw new InvalidOperationException("Customer project and onboarding must have the same identity and scope.");
+        }
+
+        bool matchingStages = (project.State, record.Stage) is
+            (CustomerProjectState.Inactive, "Draft" or "ReadyForReview" or "Denied") or
+            (CustomerProjectState.Active, "Activated") or
+            (CustomerProjectState.Suspended, "Suspended");
+        if (!matchingStages)
+        {
+            throw new InvalidOperationException("Customer project state does not match the onboarding stage.");
+        }
 
         var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await WriteProjectAsync(connection, transaction, project, cancellationToken).ConfigureAwait(false);
+        await WriteOnboardingAsync(connection, transaction, record, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
 
+    private static async Task WriteProjectAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        CustomerProject project,
+        CancellationToken cancellationToken)
+    {
         const string upsertProjectSql = """
             INSERT INTO mailer_customer_projects (
                 id,
@@ -189,8 +214,6 @@ public sealed class CustomerStore
             roleCmd.Parameters.Add(new NpgsqlParameter("revoked_at", NpgsqlDbType.TimestampTz) { Value = (object?)role.RevokedAt ?? DBNull.Value });
             await roleCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
-
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -341,18 +364,12 @@ public sealed class CustomerStore
         return project;
     }
 
-    /// <summary>
-    /// Persists a <see cref="StoredCustomerOnboarding"/> row. Throws <see cref="InvalidOperationException"/>
-    /// if database constraints reject an unapproved or invalid activation state.
-    /// </summary>
-    public async Task SaveOnboardingAsync(
+    private static async Task WriteOnboardingAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
         StoredCustomerOnboarding record,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(record);
-
-        var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-
         const string sql = """
             INSERT INTO mailer_customer_onboarding (
                 customer_project_id,
@@ -428,10 +445,12 @@ public sealed class CustomerStore
                 updated_by = EXCLUDED.updated_by,
                 updated_at = EXCLUDED.updated_at
             WHERE mailer_customer_onboarding.tenant_id = EXCLUDED.tenant_id
-              AND mailer_customer_onboarding.project_id = EXCLUDED.project_id;
+              AND mailer_customer_onboarding.project_id = EXCLUDED.project_id
+              AND mailer_customer_onboarding.updated_at <= EXCLUDED.updated_at;
             """;
 
         await using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
         cmd.CommandText = sql;
         cmd.Parameters.Add(new NpgsqlParameter("customer_project_id", NpgsqlDbType.Uuid) { Value = record.CustomerProjectId });
         cmd.Parameters.Add(new NpgsqlParameter("tenant_id", NpgsqlDbType.Text) { Value = record.Tenant.Value });
@@ -458,7 +477,7 @@ public sealed class CustomerStore
         try
         {
             if (await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
-                throw new InvalidOperationException("Customer onboarding scope or verified domain proof does not match this record.");
+                throw new InvalidOperationException("Customer onboarding is stale or its scope or verified domain proof does not match.");
         }
         catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.CheckViolation or PostgresErrorCodes.ForeignKeyViolation)
         {

@@ -54,8 +54,7 @@ public sealed class CustomerOnboardingTests : IClassFixture<IntakeMigrationFixtu
 
         CustomerStore store = NewStore();
         await SaveVerificationAsync(challenge);
-        await store.SaveProjectAsync(activated.Project);
-        await store.SaveOnboardingAsync(ToRecord(activated));
+        await store.SaveOnboardingAsync(activated.Project, ToRecord(activated));
 
         CustomerProject? loadedProject = await store.GetProjectAsync(activated.Project.Tenant, activated.Project.Project);
         StoredCustomerOnboarding? loadedOnboarding = await store.GetOnboardingByScopeAsync(activated.Project.Tenant, activated.Project.Project);
@@ -69,6 +68,12 @@ public sealed class CustomerOnboardingTests : IClassFixture<IntakeMigrationFixtu
         Assert.Equal("Activated", loadedOnboarding!.Stage);
         Assert.Equal("example.invalid", loadedOnboarding.DomainName);
         Assert.Equal("Approved", loadedOnboarding.DomainControlStatus);
+
+        CustomerOnboardingState suspended = activated.Suspend("ops-approver", BaseTime.AddMinutes(31));
+        await store.SaveOnboardingAsync(suspended.Project, ToRecord(suspended));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveOnboardingAsync(activated.Project, ToRecord(activated)));
+        Assert.Equal(CustomerProjectState.Suspended,
+            (await store.GetProjectAsync(activated.Project.Tenant, activated.Project.Project))?.State);
     }
 
     [Fact]
@@ -148,14 +153,15 @@ public sealed class CustomerOnboardingTests : IClassFixture<IntakeMigrationFixtu
     {
         CustomerOnboardingState unapproved = CreateWithActiveOwner();
         CustomerStore store = NewStore();
-        await store.SaveProjectAsync(unapproved.Project);
-
+        CustomerProject unverifiedProject = unapproved.Project.Activate("ops-approver", BaseTime.AddMinutes(10));
         StoredCustomerOnboarding forgedActivated = ToRecord(unapproved) with
         {
             Stage = "Activated"
         };
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveOnboardingAsync(forgedActivated));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveOnboardingAsync(unverifiedProject, forgedActivated));
+        Assert.Null(await store.GetProjectAsync(unverifiedProject.Tenant, unverifiedProject.Project));
+        Assert.Null(await store.GetOnboardingByScopeAsync(unverifiedProject.Tenant, unverifiedProject.Project));
     }
 
     [Fact]
@@ -164,26 +170,34 @@ public sealed class CustomerOnboardingTests : IClassFixture<IntakeMigrationFixtu
         CustomerOnboardingState ready = CreateReadyState(out DomainChallenge challenge);
         CustomerOnboardingState activated = ready.Activate("ops-approver", BaseTime.AddMinutes(30));
         CustomerStore store = NewStore();
-        await store.SaveProjectAsync(activated.Project);
         StoredCustomerOnboarding record = ToRecord(activated);
+        CustomerOnboardingState draft = ready.ReviewDomain("draft.example.invalid",
+            CustomerOnboardingGateStatus.Pending, "ops-reviewer", BaseTime.AddMinutes(11));
+        await store.SaveOnboardingAsync(draft.Project, ToRecord(draft));
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveOnboardingAsync(record));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveOnboardingAsync(activated.Project, record));
+        Assert.Equal(CustomerProjectState.Inactive, (await store.GetProjectAsync(record.Tenant, record.Project))?.State);
+        Assert.Equal("Draft", (await store.GetOnboardingByScopeAsync(record.Tenant, record.Project))?.Stage);
+
         await SaveVerificationAsync(challenge);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveOnboardingAsync(record with
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveOnboardingAsync(activated.Project, record with
         {
             DomainControlChallengeId = null
         }));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveOnboardingAsync(record with
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveOnboardingAsync(activated.Project, record with
         {
             DomainName = "other.example.invalid"
         }));
-        await store.SaveOnboardingAsync(record);
+        await store.SaveOnboardingAsync(activated.Project, record);
+        Assert.Equal(CustomerProjectState.Active, (await store.GetProjectAsync(record.Tenant, record.Project))?.State);
 
         await using var context = _fixture.CreateContext();
         var domainStore = new DomainChallengeStore(context);
         await domainStore.UpdateAsync(challenge.MarkFailed(BaseTime.AddMinutes(31), "DNS proof was removed."));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveOnboardingAsync(record));
-        await store.SaveOnboardingAsync(ToRecord(activated.Suspend("ops-approver", BaseTime.AddMinutes(32))));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveOnboardingAsync(activated.Project, record));
+        CustomerOnboardingState suspended = activated.Suspend("ops-approver", BaseTime.AddMinutes(32));
+        await store.SaveOnboardingAsync(suspended.Project, ToRecord(suspended));
+        Assert.Equal(CustomerProjectState.Suspended, (await store.GetProjectAsync(record.Tenant, record.Project))?.State);
         Assert.Equal("Suspended", (await store.GetOnboardingByScopeAsync(record.Tenant, record.Project))?.Stage);
     }
 
@@ -193,14 +207,11 @@ public sealed class CustomerOnboardingTests : IClassFixture<IntakeMigrationFixtu
         CustomerOnboardingState state = CreateReadyState(out DomainChallenge challenge);
         CustomerProject project = state.Project;
         CustomerStore store = NewStore();
-        await store.SaveProjectAsync(project);
         await SaveVerificationAsync(challenge);
 
         TenantId foreignTenant = TenantId.Create("other-tenant");
         CustomerProject foreignProject = CustomerProject.CreateInviteOnly(
             project.Id, foreignTenant, project.Project, "Foreign project", "ops-admin", BaseTime);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveProjectAsync(foreignProject));
-
         StoredCustomerOnboarding ownRecord = ToRecord(state);
         StoredCustomerOnboarding foreignRecord = ownRecord with
         {
@@ -210,9 +221,9 @@ public sealed class CustomerOnboardingTests : IClassFixture<IntakeMigrationFixtu
             DomainControlChallengeId = null,
             TermsVersion = "other-terms"
         };
-        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveOnboardingAsync(foreignRecord));
-        await store.SaveOnboardingAsync(ownRecord);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveOnboardingAsync(foreignRecord));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveOnboardingAsync(project, foreignRecord));
+        await store.SaveOnboardingAsync(project, ownRecord);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveOnboardingAsync(foreignProject, foreignRecord));
 
         Assert.Null(await store.GetOnboardingByScopeAsync(foreignTenant, project.Project));
         Assert.Equal(ownRecord.TermsVersion,
