@@ -271,6 +271,7 @@ public sealed class CustomerOnboardingState
         string normalizedDomain = NormalizeDomain(domainName);
         string actor = RequireActor(reviewedBy, nameof(reviewedBy));
         RequireTimestamp(reviewedAt, nameof(reviewedAt));
+        bool domainChanged = !string.Equals(normalizedDomain, DomainName, StringComparison.Ordinal);
 
         string? nextDenial = status == CustomerOnboardingGateStatus.Rejected
             ? RequireReason(denialReason ?? "Domain gate rejected.", nameof(denialReason))
@@ -279,6 +280,7 @@ public sealed class CustomerOnboardingState
         return CopyWith(
             domainName: normalizedDomain,
             domainStatus: status,
+            domainControlStatus: domainChanged ? CustomerOnboardingGateStatus.Pending : null,
             denialReason: nextDenial,
             updatedBy: actor,
             updatedAt: reviewedAt).RecomputeStage();
@@ -326,37 +328,6 @@ public sealed class CustomerOnboardingState
             denialReason: nextDenial,
             updatedBy: actor,
             updatedAt: verifiedAt).RecomputeStage();
-    }
-
-    /// <summary>
-    /// Records the domain control gate status directly (e.g. pending/approved/rejected by control review).
-    /// </summary>
-    public CustomerOnboardingState ReviewDomainControl(
-        CustomerOnboardingGateStatus status,
-        Guid? challengeId,
-        string? reviewedBy,
-        DateTimeOffset reviewedAt,
-        string? denialReason = null)
-    {
-        EnsureMutable();
-        string actor = RequireActor(reviewedBy, nameof(reviewedBy));
-        RequireTimestamp(reviewedAt, nameof(reviewedAt));
-
-        if (status == CustomerOnboardingGateStatus.Approved && (challengeId is null || challengeId == Guid.Empty))
-        {
-            throw new ArgumentException("Approved domain control requires a non-empty challenge identifier.", nameof(challengeId));
-        }
-
-        string? nextDenial = status == CustomerOnboardingGateStatus.Rejected
-            ? RequireReason(denialReason ?? "Domain control gate rejected.", nameof(denialReason))
-            : DenialReason;
-
-        return CopyWith(
-            domainControlStatus: status,
-            domainControlChallengeId: challengeId,
-            denialReason: nextDenial,
-            updatedBy: actor,
-            updatedAt: reviewedAt).RecomputeStage();
     }
 
     /// <summary>
@@ -504,6 +475,10 @@ public sealed class CustomerOnboardingState
         if (DomainControlStatus != CustomerOnboardingGateStatus.Approved)
         {
             reasons.Add($"Domain control gate is not approved ({DomainControlStatus}).");
+        }
+        else if (DomainControlChallengeId is null || DomainControlChallengeId == Guid.Empty)
+        {
+            reasons.Add("Approved domain control requires a verified challenge.");
         }
 
         if (IntendedUseStatus != CustomerOnboardingGateStatus.Approved || string.IsNullOrEmpty(IntendedUse))
@@ -667,7 +642,7 @@ public sealed class CustomerOnboardingState
             domainName ?? DomainName,
             domainStatus ?? DomainStatus,
             domainControlStatus ?? DomainControlStatus,
-            domainControlChallengeId ?? DomainControlChallengeId,
+            domainControlStatus.HasValue ? domainControlChallengeId : DomainControlChallengeId,
             intendedUse ?? IntendedUse,
             intendedUseStatus ?? IntendedUseStatus,
             technicalContactEmail ?? TechnicalContactEmail,

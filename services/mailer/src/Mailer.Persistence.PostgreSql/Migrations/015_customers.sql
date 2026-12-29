@@ -110,6 +110,14 @@ CREATE TABLE mailer_customer_onboarding (
     CONSTRAINT ck_mailer_customer_onboarding_domain_control_status CHECK (
         domain_control_status IN ('Pending', 'Approved', 'Rejected')
     ),
+    CONSTRAINT ck_mailer_customer_onboarding_approved_challenge CHECK (
+        domain_control_status <> 'Approved'
+        OR (
+            domain_name IS NOT NULL
+            AND domain_control_challenge_id IS NOT NULL
+            AND domain_control_challenge_id <> '00000000-0000-0000-0000-000000000000'::uuid
+        )
+    ),
     CONSTRAINT ck_mailer_customer_onboarding_intended_use_status CHECK (
         intended_use_status IN ('Pending', 'Approved', 'Rejected')
     ),

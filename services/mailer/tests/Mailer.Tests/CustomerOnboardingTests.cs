@@ -28,6 +28,7 @@ public sealed class CustomerOnboardingTests : IClassFixture<IntakeMigrationFixtu
         if (await _fixture.ScalarAsync<long>(
                 "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'mailer_customer_onboarding'") == 0)
         {
+            await _fixture.ExecuteAsync(_fixture.ReadMigration("013_domain_challenge.sql"));
             await _fixture.ExecuteAsync(_fixture.ReadMigration("015_customers.sql"));
         }
 
@@ -39,7 +40,7 @@ public sealed class CustomerOnboardingTests : IClassFixture<IntakeMigrationFixtu
     [Fact]
     public async Task AllSixGatesApproved_WithActiveOwner_AllowsLocalActivation_AndPersists()
     {
-        CustomerOnboardingState state = CreateReadyState();
+        CustomerOnboardingState state = CreateReadyState(out DomainChallenge challenge);
 
         Assert.Equal(CustomerOnboardingStage.ReadyForReview, state.Stage);
         OnboardingReadinessResult readiness = state.EvaluateActivationReadiness();
@@ -52,6 +53,7 @@ public sealed class CustomerOnboardingTests : IClassFixture<IntakeMigrationFixtu
         Assert.False(activated.Project.ExternalActivationEnabled);
 
         CustomerStore store = NewStore();
+        await SaveVerificationAsync(challenge);
         await store.SaveProjectAsync(activated.Project);
         await store.SaveOnboardingAsync(ToRecord(activated));
 
@@ -115,6 +117,33 @@ public sealed class CustomerOnboardingTests : IClassFixture<IntakeMigrationFixtu
     }
 
     [Fact]
+    public void ChangingTheDomainInvalidatesThePreviousDomainProof()
+    {
+        CustomerOnboardingState ready = CreateReadyState(out DomainChallenge originalChallenge);
+        CustomerOnboardingState sameDomain = ready.ReviewDomain(
+            "EXAMPLE.INVALID", CustomerOnboardingGateStatus.Approved, "ops-reviewer", BaseTime.AddMinutes(11));
+        Assert.Equal(originalChallenge.Id, sameDomain.DomainControlChallengeId);
+        Assert.True(sameDomain.EvaluateActivationReadiness().IsEligible);
+
+        CustomerOnboardingState changed = sameDomain.ReviewDomain(
+            "new.example.invalid", CustomerOnboardingGateStatus.Approved, "ops-reviewer", BaseTime.AddMinutes(12));
+
+        Assert.Equal(CustomerOnboardingStage.Draft, changed.Stage);
+        Assert.Equal(CustomerOnboardingGateStatus.Pending, changed.DomainControlStatus);
+        Assert.Null(changed.DomainControlChallengeId);
+        Assert.Throws<InvalidOperationException>(() => changed.VerifyDomainControl(
+            originalChallenge, "ops-reviewer", BaseTime.AddMinutes(13)));
+        Assert.Throws<InvalidOperationException>(() => changed.Activate("ops-approver", BaseTime.AddMinutes(14)));
+
+        DomainChallenge replacement = DomainChallenge.CreatePending(
+            Guid.NewGuid(), originalChallenge.Scope, "new.example.invalid", "tok_replacement_abcdef", BaseTime.AddMinutes(13));
+        CustomerOnboardingState pending = changed.VerifyDomainControl(replacement, "ops-reviewer", BaseTime.AddMinutes(14));
+        Assert.False(pending.EvaluateActivationReadiness().IsEligible);
+        Assert.True(pending.VerifyDomainControl(replacement.MarkVerified(BaseTime.AddMinutes(15)),
+            "ops-reviewer", BaseTime.AddMinutes(15)).EvaluateActivationReadiness().IsEligible);
+    }
+
+    [Fact]
     public async Task PersistenceCheckConstraint_RejectsUnapprovedActivatedStage()
     {
         CustomerOnboardingState unapproved = CreateWithActiveOwner();
@@ -130,12 +159,42 @@ public sealed class CustomerOnboardingTests : IClassFixture<IntakeMigrationFixtu
     }
 
     [Fact]
+    public async Task PersistenceRequiresCurrentVerifiedProofForTheSameDomain()
+    {
+        CustomerOnboardingState ready = CreateReadyState(out DomainChallenge challenge);
+        CustomerOnboardingState activated = ready.Activate("ops-approver", BaseTime.AddMinutes(30));
+        CustomerStore store = NewStore();
+        await store.SaveProjectAsync(activated.Project);
+        StoredCustomerOnboarding record = ToRecord(activated);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveOnboardingAsync(record));
+        await SaveVerificationAsync(challenge);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveOnboardingAsync(record with
+        {
+            DomainControlChallengeId = null
+        }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveOnboardingAsync(record with
+        {
+            DomainName = "other.example.invalid"
+        }));
+        await store.SaveOnboardingAsync(record);
+
+        await using var context = _fixture.CreateContext();
+        var domainStore = new DomainChallengeStore(context);
+        await domainStore.UpdateAsync(challenge.MarkFailed(BaseTime.AddMinutes(31), "DNS proof was removed."));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveOnboardingAsync(record));
+        await store.SaveOnboardingAsync(ToRecord(activated.Suspend("ops-approver", BaseTime.AddMinutes(32))));
+        Assert.Equal("Suspended", (await store.GetOnboardingByScopeAsync(record.Tenant, record.Project))?.Stage);
+    }
+
+    [Fact]
     public async Task ProjectAndOnboardingWritesRejectAMismatchedScopeAndPreserveTheOriginal()
     {
-        CustomerOnboardingState state = CreateReadyState();
+        CustomerOnboardingState state = CreateReadyState(out DomainChallenge challenge);
         CustomerProject project = state.Project;
         CustomerStore store = NewStore();
         await store.SaveProjectAsync(project);
+        await SaveVerificationAsync(challenge);
 
         TenantId foreignTenant = TenantId.Create("other-tenant");
         CustomerProject foreignProject = CustomerProject.CreateInviteOnly(
@@ -143,7 +202,14 @@ public sealed class CustomerOnboardingTests : IClassFixture<IntakeMigrationFixtu
         await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveProjectAsync(foreignProject));
 
         StoredCustomerOnboarding ownRecord = ToRecord(state);
-        StoredCustomerOnboarding foreignRecord = ownRecord with { Tenant = foreignTenant, TermsVersion = "other-terms" };
+        StoredCustomerOnboarding foreignRecord = ownRecord with
+        {
+            Tenant = foreignTenant,
+            Stage = "Draft",
+            DomainControlStatus = "Pending",
+            DomainControlChallengeId = null,
+            TermsVersion = "other-terms"
+        };
         await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveOnboardingAsync(foreignRecord));
         await store.SaveOnboardingAsync(ownRecord);
         await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveOnboardingAsync(foreignRecord));
@@ -181,10 +247,24 @@ public sealed class CustomerOnboardingTests : IClassFixture<IntakeMigrationFixtu
         return CustomerOnboardingState.Start(project, "ops-admin", BaseTime.AddMinutes(3));
     }
 
-    private static CustomerOnboardingState CreateReadyState()
+    private async Task SaveVerificationAsync(DomainChallenge challenge)
+    {
+        await _fixture.ExecuteAsync("""
+            INSERT INTO mailer_tenants (tenant_id, created_at) VALUES ('synth-tenant-01', now());
+            INSERT INTO mailer_applications (tenant_id, app_id, created_at)
+            VALUES ('synth-tenant-01', 'synth-project-01', now());
+            INSERT INTO mailer_streams (tenant_id, app_id, stream_id, created_at)
+            VALUES ('synth-tenant-01', 'synth-project-01', 'default', now());
+            """);
+        await using var context = _fixture.CreateContext();
+        var store = new DomainChallengeStore(context);
+        await store.CreateAsync(challenge);
+    }
+
+    private static CustomerOnboardingState CreateReadyState(out DomainChallenge challenge)
     {
         CustomerOnboardingState state = CreateWithActiveOwner();
-        DomainChallenge challenge = CreateVerifiedChallenge(state.Project);
+        challenge = CreateVerifiedChallenge(state.Project);
 
         return state
             .ReviewDomain("example.invalid", CustomerOnboardingGateStatus.Approved, "ops-reviewer", BaseTime.AddMinutes(5))

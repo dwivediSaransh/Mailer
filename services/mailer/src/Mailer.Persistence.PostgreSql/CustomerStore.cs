@@ -375,7 +375,7 @@ public sealed class CustomerStore
                 denial_reason,
                 updated_by,
                 updated_at)
-            VALUES (
+            SELECT
                 @customer_project_id,
                 @tenant_id,
                 @project_id,
@@ -395,7 +395,20 @@ public sealed class CustomerStore
                 @terms_status,
                 @denial_reason,
                 @updated_by,
-                @updated_at)
+                @updated_at
+            WHERE @domain_control_status <> 'Approved'
+               OR @stage IN ('Denied', 'Suspended')
+               OR EXISTS (
+                   SELECT 1
+                   FROM mailer_domain_challenges
+                   WHERE id = @domain_control_challenge_id
+                     AND tenant_id = @tenant_id
+                     AND app_id = @project_id
+                     AND domain = @domain_name
+                     AND status = @verified_challenge_status
+                     AND verified_at <= @updated_at
+                   FOR SHARE
+               )
             ON CONFLICT (customer_project_id) DO UPDATE SET
                 stage = EXCLUDED.stage,
                 domain_name = EXCLUDED.domain_name,
@@ -428,6 +441,7 @@ public sealed class CustomerStore
         cmd.Parameters.Add(new NpgsqlParameter("domain_status", NpgsqlDbType.Text) { Value = record.DomainStatus });
         cmd.Parameters.Add(new NpgsqlParameter("domain_control_status", NpgsqlDbType.Text) { Value = record.DomainControlStatus });
         cmd.Parameters.Add(new NpgsqlParameter("domain_control_challenge_id", NpgsqlDbType.Uuid) { Value = (object?)record.DomainControlChallengeId ?? DBNull.Value });
+        cmd.Parameters.Add(new NpgsqlParameter("verified_challenge_status", NpgsqlDbType.Integer) { Value = (int)DomainVerificationStatus.Verified });
         cmd.Parameters.Add(new NpgsqlParameter("intended_use", NpgsqlDbType.Text) { Value = (object?)record.IntendedUse ?? DBNull.Value });
         cmd.Parameters.Add(new NpgsqlParameter("intended_use_status", NpgsqlDbType.Text) { Value = record.IntendedUseStatus });
         cmd.Parameters.Add(new NpgsqlParameter("technical_contact_email", NpgsqlDbType.Text) { Value = (object?)record.TechnicalContactEmail ?? DBNull.Value });
@@ -444,7 +458,7 @@ public sealed class CustomerStore
         try
         {
             if (await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
-                throw new InvalidOperationException("Customer onboarding is already bound to another scope.");
+                throw new InvalidOperationException("Customer onboarding scope or verified domain proof does not match this record.");
         }
         catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.CheckViolation or PostgresErrorCodes.ForeignKeyViolation)
         {
