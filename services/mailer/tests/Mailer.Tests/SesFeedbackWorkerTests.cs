@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -334,6 +337,180 @@ public sealed class SesFeedbackWorkerTests : IClassFixture<IntakeMigrationFixtur
         Assert.Equal([SesFeedbackMessageOutcome.DuplicateAcknowledged], replayRun);
         Assert.Equal(["rh-retry-2"], restartedQueue.AcknowledgedHandles);
         Assert.Equal(2, await CountDeliveryEventsAsync());
+    }
+
+    [Fact]
+    public async Task WorkerHost_DisabledStartup_Halts_Safely_Without_Aws_Or_Database_Client()
+    {
+        string workerDllPath = typeof(SesFeedbackWorkerOptions).Assembly.Location;
+        Assert.True(File.Exists(workerDllPath), $"Expected worker assembly at '{workerDllPath}'.");
+
+        string tempWorkDir = Path.Combine(Path.GetTempPath(), $"mailer-disabled-startup-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempWorkDir);
+        try
+        {
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = "dotnet",
+                WorkingDirectory = tempWorkDir,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            startInfo.ArgumentList.Add(workerDllPath);
+
+            foreach (KeyValuePair<string, string?> setting in CreateSettings(
+                runtimeMode: "Local",
+                connectionString: "Host=127.0.0.1;Port=1;Database=mailer_disabled_startup;Username=mailer;Password=not-used;SslMode=Disable"))
+            {
+                if (setting.Value is not null)
+                {
+                    startInfo.Environment[setting.Key.Replace(":", "__", StringComparison.Ordinal)] = setting.Value;
+                }
+            }
+            startInfo.Environment["Mailer__Feedback__LiveProviderRouteEnabled"] = "false";
+
+            using Process? process = Process.Start(startInfo);
+            Assert.NotNull(process);
+
+            Task<string> stdoutTask = process!.StandardOutput.ReadToEndAsync();
+            Task<string> stderrTask = process.StandardError.ReadToEndAsync();
+            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await process.WaitForExitAsync(timeoutCts.Token);
+
+            string stdout = (await stdoutTask).Trim();
+            string stderr = (await stderrTask).Trim();
+
+            Assert.Equal(0, process.ExitCode);
+            Assert.Equal(string.Empty, stderr);
+            Assert.Contains("live provider route is disabled at release. Halting safely before creating AWS clients.", stdout, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempWorkDir))
+            {
+                Directory.Delete(tempWorkDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task PublishFeedbackWorkerScript_Produces_FrameworkDependent_WinX64_Artifact_Digest_And_DisabledStartup()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        string serviceRoot = FindMailerServiceRoot();
+        string scriptPath = Path.Combine(serviceRoot, "scripts", "publish-feedback-worker.ps1");
+        Assert.True(File.Exists(scriptPath), $"Expected publish script at '{scriptPath}'.");
+
+        string disposableOutput = Path.Combine(Path.GetTempPath(), $"mailer-publish-rehearsal-{Guid.NewGuid():N}");
+        try
+        {
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                WorkingDirectory = serviceRoot,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            startInfo.ArgumentList.Add("-NoProfile");
+            startInfo.ArgumentList.Add("-NonInteractive");
+            startInfo.ArgumentList.Add("-ExecutionPolicy");
+            startInfo.ArgumentList.Add("Bypass");
+            startInfo.ArgumentList.Add("-File");
+            startInfo.ArgumentList.Add(scriptPath);
+            startInfo.ArgumentList.Add("-OutputPath");
+            startInfo.ArgumentList.Add(disposableOutput);
+
+            using Process? process = Process.Start(startInfo);
+            Assert.NotNull(process);
+
+            Task<string> stdoutTask = process!.StandardOutput.ReadToEndAsync();
+            Task<string> stderrTask = process.StandardError.ReadToEndAsync();
+            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            await process.WaitForExitAsync(timeoutCts.Token);
+
+            string stdout = await stdoutTask;
+            string stderr = await stderrTask;
+
+            Assert.True(process.ExitCode == 0, $"publish-feedback-worker.ps1 exited with {process.ExitCode}.\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+
+            string exePath = Path.Combine(disposableOutput, "Mailer.Feedback.Worker.exe");
+            string dllPath = Path.Combine(disposableOutput, "Mailer.Feedback.Worker.dll");
+            string runtimeConfigPath = Path.Combine(disposableOutput, "Mailer.Feedback.Worker.runtimeconfig.json");
+            string manifestPath = Path.Combine(disposableOutput, "publish-manifest.json");
+
+            Assert.True(File.Exists(exePath));
+            Assert.True(File.Exists(dllPath));
+            Assert.True(File.Exists(runtimeConfigPath));
+            Assert.True(File.Exists(manifestPath));
+            Assert.False(File.Exists(Path.Combine(disposableOutput, "coreclr.dll")));
+
+            using JsonDocument runtimeConfig = JsonDocument.Parse(await File.ReadAllTextAsync(runtimeConfigPath));
+            JsonElement runtimeOptions = runtimeConfig.RootElement.GetProperty("runtimeOptions");
+            Assert.Equal("net11.0", runtimeOptions.GetProperty("tfm").GetString());
+            Assert.Equal("Microsoft.NETCore.App", runtimeOptions.GetProperty("framework").GetProperty("name").GetString());
+            Assert.StartsWith("11.", runtimeOptions.GetProperty("framework").GetProperty("version").GetString(), StringComparison.Ordinal);
+
+            using JsonDocument manifest = JsonDocument.Parse(await File.ReadAllTextAsync(manifestPath));
+            JsonElement root = manifest.RootElement;
+            Assert.Equal("MLR-0272", root.GetProperty("story").GetString());
+            Assert.Equal("net11.0", root.GetProperty("framework").GetString());
+            Assert.Equal("win-x64", root.GetProperty("runtimeIdentifier").GetString());
+            Assert.Equal("framework-dependent", root.GetProperty("deploymentMode").GetString());
+            Assert.False(root.GetProperty("selfContained").GetBoolean());
+
+            JsonElement prereq = root.GetProperty("runtimePrerequisite");
+            Assert.Equal("net11.0", prereq.GetProperty("tfm").GetString());
+            Assert.Equal("Microsoft.NETCore.App", prereq.GetProperty("frameworkName").GetString());
+            Assert.StartsWith("11.", prereq.GetProperty("frameworkVersion").GetString(), StringComparison.Ordinal);
+
+            JsonElement artifacts = root.GetProperty("artifacts");
+            Assert.Equal(ComputeSha256Hex(exePath), artifacts.GetProperty("exeSha256").GetString());
+            Assert.Equal(ComputeSha256Hex(dllPath), artifacts.GetProperty("dllSha256").GetString());
+
+            JsonElement startupCheck = root.GetProperty("disabledStartupCheck");
+            Assert.True(startupCheck.GetProperty("executed").GetBoolean());
+            Assert.Equal(0, startupCheck.GetProperty("exitCode").GetInt32());
+            Assert.False(startupCheck.GetProperty("liveProviderRouteEnabled").GetBoolean());
+            Assert.False(startupCheck.GetProperty("windowsServiceRegistered").GetBoolean());
+        }
+        finally
+        {
+            if (Directory.Exists(disposableOutput))
+            {
+                Directory.Delete(disposableOutput, recursive: true);
+            }
+        }
+    }
+
+    private static string FindMailerServiceRoot()
+    {
+        DirectoryInfo? dir = new(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            string candidate = Path.Combine(dir.FullName, "Mailer.sln");
+            if (File.Exists(candidate))
+            {
+                return dir.FullName;
+            }
+            dir = dir.Parent;
+        }
+
+        throw new DirectoryNotFoundException("Could not locate services/mailer root containing Mailer.sln.");
+    }
+
+    private static string ComputeSha256Hex(string filePath)
+    {
+        using FileStream stream = File.OpenRead(filePath);
+        byte[] hash = SHA256.HashData(stream);
+        return Convert.ToHexStringLower(hash);
     }
 
     private Dictionary<string, string?> CreateSettings(
