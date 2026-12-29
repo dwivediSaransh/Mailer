@@ -355,6 +355,38 @@ public sealed class RestartAndReplayE2eTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Concurrent_Callback_Redelivery_After_Restart_Persists_One_Event()
+    {
+        var (messageId, recipientId, _) = await SubmitAndAcceptViaTransportAsync(
+            $"replay@{FakeTransportFixture.AcceptedHost}",
+            "cb-concurrent-key-1");
+        const string eventId = "cb-concurrent-delivery-001";
+        var envelope = CreateEnvelope(eventId);
+        var callback = CreateRawFeedback("Delivery", eventId, messageId, recipientId, BaseTime.AddSeconds(5));
+
+        await RestartHostAsync();
+
+        await using (var first = await CallbackWorkerHost.CreateAsync(_fixture.ConnectionString, CreateSourcePolicy()))
+        await using (var second = await CallbackWorkerHost.CreateAsync(_fixture.ConnectionString, CreateSourcePolicy()))
+        {
+            var results = await Task.WhenAll(
+                first.ProcessSyntheticCallbackAsync(envelope, callback, BaseTime.AddMinutes(1)),
+                second.ProcessSyntheticCallbackAsync(envelope, callback, BaseTime.AddMinutes(1)));
+
+            Assert.Single(results, result => result.Outcome == CallbackOutcome.Applied);
+            Assert.Single(results, result => result.Outcome == CallbackOutcome.Duplicate);
+        }
+
+        Assert.Equal(1, await _fixture.ScalarAsync<long>(
+            $"SELECT count(*) FROM mailer_delivery_events WHERE source_event_id = '{eventId}';"));
+
+        await using var restartedWorker = await CallbackWorkerHost.CreateAsync(_fixture.ConnectionString, CreateSourcePolicy());
+        var recipient = Assert.Single(restartedWorker.ProjectMessage(messageId).Recipients);
+        Assert.True(recipient.HasRemoteAcceptance);
+        Assert.Single(recipient.RemoteFacts);
+    }
+
+    [Fact]
     public async Task Late_Out_Of_Order_Callback_Across_Restart_Does_Not_Roll_Back_Accepted_State()
     {
         var (messageId, recipientId, dispatchId) = await SubmitAndAcceptViaTransportAsync(
