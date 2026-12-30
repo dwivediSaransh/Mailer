@@ -25,6 +25,9 @@ public sealed class OutboxStoreTests : IClassFixture<IntakeMigrationFixture>, IA
 
     private static readonly DateTimeOffset CreatedAt = Now.AddMinutes(-10);
 
+    private static readonly Scope BillingStream =
+        Scope.Create(TenantId.Create("acme"), AppId.Create("billing"), StreamId.Create("transactional"));
+
     private const int PendingState = 0;
     private const int InProgressState = 1;
     private const int SentState = 2;
@@ -42,6 +45,69 @@ public sealed class OutboxStoreTests : IClassFixture<IntakeMigrationFixture>, IA
     }
 
     public Task DisposeAsync() => Task.CompletedTask;
+
+    [Fact]
+    public async Task ScopedClaimFiltersTenantApplicationAndStreamBeforeChoosingTheNextRow()
+    {
+        await _fixture.ExecuteAsync("""
+            INSERT INTO mailer_applications (tenant_id, app_id, created_at) VALUES ('acme', 'marketing', now());
+            INSERT INTO mailer_streams (tenant_id, app_id, stream_id, created_at)
+            VALUES ('acme', 'marketing', 'transactional', now()), ('acme', 'billing', 'alerts', now());
+            """);
+        var foreignTenant = await SeedAsync("globex", "billing", "transactional", Now.AddMinutes(-5));
+        var foreignApp = await SeedAsync("acme", "marketing", "transactional", Now.AddMinutes(-4));
+        var foreignStream = await SeedAsync("acme", "billing", "alerts", Now.AddMinutes(-3));
+        var intended = await SeedAsync("acme", "billing", "transactional", Now.AddMinutes(-1), Now.AddMinutes(1));
+
+        await using var context = _fixture.CreateContext();
+        var store = new OutboxStore(context);
+        var result = await store.ClaimScopedAsync(BillingStream, "worker-scoped", TimeSpan.FromSeconds(30), Now);
+        var claim = Assert.IsType<OutboxClaim>(result.Claim);
+        Assert.Equal(intended.DispatchIds[0], claim.DispatchId);
+        Assert.Equal(Now.AddSeconds(30), claim.LeaseExpiresAt);
+        foreach (var unchanged in new[] { foreignTenant.DispatchIds[0], foreignApp.DispatchIds[0],
+            foreignStream.DispatchIds[0], intended.DispatchIds[1] })
+        {
+            Assert.Equal(PendingState, await StateAsync(unchanged));
+        }
+
+        var legacy = await store.ClaimAsync("acme", "worker-tenant", TimeSpan.FromSeconds(30), Now);
+        Assert.Equal(foreignApp.DispatchIds[0], Assert.IsType<OutboxClaim>(legacy.Claim).DispatchId);
+    }
+
+    [Fact]
+    public async Task ScopedClaimWithNoMatchOrDefaultScopeLeavesPendingRowsUntouched()
+    {
+        var pending = await SeedAsync("acme", "billing", "transactional", Now.AddMinutes(-1));
+        var missingStream = Scope.Create(BillingStream.Tenant, BillingStream.App, StreamId.Create("missing"));
+        await using var context = _fixture.CreateContext();
+        var store = new OutboxStore(context);
+        var result = await store.ClaimScopedAsync(missingStream, "worker-scoped", TimeSpan.FromSeconds(30), Now);
+
+        Assert.Equal(OutboxClaimStatus.NotAvailable, result.Status);
+        Assert.Null(result.Claim);
+        await Assert.ThrowsAsync<ArgumentException>(async () =>
+            await store.ClaimScopedAsync(default, "worker-scoped", TimeSpan.FromSeconds(30), Now));
+        Assert.Equal(PendingState, await StateAsync(pending.DispatchIds[0]));
+        Assert.Equal(Now.AddMinutes(-1), await AvailableAtAsync(pending.DispatchIds[0]));
+    }
+
+    [Fact]
+    public async Task ConcurrentScopedWorkersCannotLeaseTheSameDispatch()
+    {
+        var intended = await SeedAsync("acme", "billing", "transactional", Now.AddMinutes(-1));
+        var foreign = await SeedAsync("globex", "billing", "transactional", Now.AddMinutes(-2));
+        await using var first = _fixture.CreateContext();
+        await using var second = _fixture.CreateContext();
+        var claims = await Task.WhenAll(
+            new OutboxStore(first).ClaimScopedAsync(BillingStream, "scoped-first", TimeSpan.FromSeconds(30), Now),
+            new OutboxStore(second).ClaimScopedAsync(BillingStream, "scoped-second", TimeSpan.FromSeconds(30), Now));
+
+        var winner = Assert.Single(claims, result => result.IsClaimed);
+        Assert.Equal(intended.DispatchIds[0], Assert.IsType<OutboxClaim>(winner.Claim).DispatchId);
+        Assert.Equal(PendingState, await StateAsync(foreign.DispatchIds[0]));
+        Assert.Equal(InProgressState, await StateAsync(intended.DispatchIds[0]));
+    }
 
     [Fact]
     public async Task Claim_Takes_One_Due_Pending_Row_And_Leases_It_With_A_Deadline()

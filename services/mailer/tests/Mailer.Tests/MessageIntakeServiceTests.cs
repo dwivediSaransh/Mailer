@@ -350,6 +350,49 @@ public sealed class MessageIntakeServiceTests
         Assert.Empty(_store.Submissions);
     }
 
+    [Theory]
+    [InlineData("tenant-b", "app-a", "transactional", "welcome", 1)]
+    [InlineData("tenant-a", "app-b", "transactional", "welcome", 1)]
+    [InlineData("tenant-a", "app-a", "marketing", "welcome", 1)]
+    [InlineData("tenant-a", "app-a", "transactional", "other-template", 1)]
+    [InlineData("tenant-a", "app-a", "transactional", "Welcome", 1)]
+    [InlineData("tenant-a", "app-a", "transactional", "welcome", 2)]
+    public async Task Mismatched_Template_Resolves_As_Missing_Without_Read_Or_Write_Side_Effects(
+        string tenant, string app, string stream, string templateId, int version)
+    {
+        _senders.Add("sender-1", SenderIdentity.Create(Scope, SenderVerificationStatus.Verified, "dns"));
+        var templateScope = Scope.Create(TenantId.Create(tenant), AppId.Create(app), StreamId.Create(stream));
+        _templates.Published = PublishTemplate(templateScope, templateId, version, "Hello {{name}}");
+
+        IntakeOutcome outcome = await Submit("key-template-mismatch", Request("key-template-mismatch", "Ada"));
+
+        Assert.True(outcome.IsRejected);
+        Assert.Equal(IntakeFailureKind.TemplateNotFound, outcome.Failure!.Kind);
+        Assert.Equal(422, outcome.StatusCode);
+        Assert.Equal("urn:mailer:problem:template-not-found", outcome.ProblemType);
+        Assert.Equal("Template 'welcome' version 1 does not exist.", outcome.Failure.Detail);
+        Assert.Equal(0, _templates.SchemaLookupCount);
+        Assert.Empty(_quota.Reservations);
+        Assert.Empty(_store.Submissions);
+    }
+
+    [Fact]
+    public async Task Matching_Draft_Keeps_The_Not_Published_Response()
+    {
+        _senders.Add("sender-1", SenderIdentity.Create(Scope, SenderVerificationStatus.Verified, "dns"));
+        var definition = TemplateDefinition.Create("welcome", Scope, Now.AddMinutes(-5));
+        _templates.Published = TemplateVersion.CreateDraft(definition, 1, "Hello {{name}}", Now.AddMinutes(-4));
+
+        IntakeOutcome outcome = await Submit("key-template-draft", Request("key-template-draft", "Ada"));
+
+        Assert.True(outcome.IsRejected);
+        Assert.Equal(IntakeFailureKind.TemplateNotPublished, outcome.Failure!.Kind);
+        Assert.Equal(422, outcome.StatusCode);
+        Assert.Equal(0, _templates.SchemaLookupCount);
+        Assert.Empty(_quota.Reservations);
+        Assert.Empty(_store.Submissions);
+    }
+
     [Fact]
     public async Task Template_Render_Failure_Is_Unprocessable_And_Commits_Nothing()
     {
@@ -525,6 +568,7 @@ public sealed class MessageIntakeServiceTests
     {
         public TemplateVersion? Published { get; set; }
         public TemplateVariableSchema? Schema { get; set; }
+        public int SchemaLookupCount { get; private set; }
 
         public Task<TemplateVersion?> GetPublishedVersionAsync(
             string templateId,
@@ -535,7 +579,10 @@ public sealed class MessageIntakeServiceTests
         public Task<TemplateVariableSchema?> GetSchemaAsync(
             string templateId,
             int templateVersion,
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult(Schema);
+            CancellationToken cancellationToken = default)
+        {
+            SchemaLookupCount++;
+            return Task.FromResult(Schema);
+        }
     }
 }

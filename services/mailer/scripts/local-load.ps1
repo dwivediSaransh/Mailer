@@ -44,6 +44,7 @@ try {
 "@ | Set-Content -LiteralPath (Join-Path $scratch 'LocalLoad.csproj') -Encoding utf8
 
     @'
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Net;
 using System.Runtime.InteropServices;
@@ -62,6 +63,7 @@ using Mailer.Persistence.PostgreSql;
 using Mailer.Tests;
 using Mailer.Tests.Fixtures;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Win32.SafeHandles;
 using Npgsql;
 
 if (args.Length != 2 || !int.TryParse(args[0], out int sustained) || sustained is < 1 or > 1800
@@ -181,7 +183,20 @@ static async Task<int> RunAsync(int sustained, int burst)
     }
 }
 
-static async Task<Phase> MeasureAsync(HttpClient client, object body, string name, int seconds, int rate)
+static Task<Phase> MeasureAsync(HttpClient client, object body, string name, int seconds, int rate)
+{
+    if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17134))
+        return MeasurePhaseAsync(client, body, name, seconds, rate, null);
+
+    return Task.Factory.StartNew(async () =>
+    {
+        using var timer = new WindowsSlotTimer();
+        return await MeasurePhaseAsync(client, body, name, seconds, rate, timer);
+    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+}
+
+static async Task<Phase> MeasurePhaseAsync(
+    HttpClient client, object body, string name, int seconds, int rate, WindowsSlotTimer? timer)
 {
     const int maxInFlight = 32;
     const double latencyLimitMilliseconds = 300;
@@ -202,11 +217,15 @@ static async Task<Phase> MeasureAsync(HttpClient client, object body, string nam
     {
         double scheduled = slot * interval;
         double remaining;
-        // Leave a short margin for coarse Windows timers, then wait for the absolute slot.
-        while ((remaining = scheduled - clock.Elapsed.TotalMilliseconds) > 2)
-            await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(1, remaining - 4)));
-        while (clock.Elapsed.TotalMilliseconds < scheduled)
-            Thread.SpinWait(32);
+        while ((remaining = scheduled - clock.Elapsed.TotalMilliseconds) > 0)
+        {
+            if (timer is not null)
+                timer.WaitUntilDue(remaining);
+            else if (remaining > 2)
+                await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(1, remaining - 4)));
+            else
+                Thread.SpinWait(32);
+        }
 
         double elapsed = clock.Elapsed.TotalMilliseconds;
         longestSchedulingGap = Math.Max(longestSchedulingGap, elapsed - lastSlot);
@@ -302,6 +321,46 @@ sealed record Phase(string Name, int Seconds, int TargetPerSecond, int Offered, 
     double ObservedPerSecond, double ElapsedSeconds, double? P95Milliseconds,
     double LongestSchedulingGapMilliseconds, bool Interrupted, IReadOnlyDictionary<int, int> Failures, bool Passed);
 
+// A process-local, one-shot timer on the sender thread. It leaves the host timer resolution
+// alone and cannot change the slot deadlines or the accounting for missed requests.
+sealed class WindowsSlotTimer : WaitHandle
+{
+    private const uint HighResolution = 0x00000002;
+    private const uint SynchronizeAndSetTimer = 0x00100002;
+
+    public WindowsSlotTimer()
+    {
+        SafeWaitHandle timer = CreateWaitableTimerExW(IntPtr.Zero, null, HighResolution, SynchronizeAndSetTimer);
+        if (timer.IsInvalid)
+        {
+            int error = Marshal.GetLastWin32Error();
+            timer.Dispose();
+            throw new Win32Exception(error);
+        }
+
+        SafeWaitHandle = timer;
+    }
+
+    public void WaitUntilDue(double milliseconds)
+    {
+        long dueTime = -Math.Max(1L, (long)Math.Ceiling(milliseconds * TimeSpan.TicksPerMillisecond));
+        if (!SetWaitableTimer(SafeWaitHandle, ref dueTime, 0, IntPtr.Zero, IntPtr.Zero, false))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        if (!WaitOne(TimeSpan.FromSeconds(5)))
+            throw new TimeoutException("The Windows load sender timer did not signal.");
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern SafeWaitHandle CreateWaitableTimerExW(
+        IntPtr attributes, string? name, uint flags, uint desiredAccess);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWaitableTimer(
+        SafeWaitHandle timer, ref long dueTime, int period, IntPtr completion, IntPtr argument,
+        [MarshalAs(UnmanagedType.Bool)] bool resume);
+}
+
 static class WindowsSleepGuard
 {
     private const uint Continuous = 0x80000000;
@@ -390,10 +449,10 @@ sealed class FixtureStatus(MailerDbContext db) : IMessageStatusReader
 }
 '@ | Set-Content -LiteralPath (Join-Path $scratch 'Program.cs') -Encoding utf8
 
-    & dotnet build (Join-Path $scratch 'LocalLoad.csproj') --nologo -m:2 -v quiet
+    & dotnet build (Join-Path $scratch 'LocalLoad.csproj') --configuration Release --nologo -m:2 -v quiet
     $result = $LASTEXITCODE
     if ($result -eq 0) {
-        & dotnet (Join-Path $scratch 'bin/Debug/net11.0/LocalLoad.dll') $SustainedSeconds $BurstSeconds
+        & dotnet (Join-Path $scratch 'bin/Release/net11.0/LocalLoad.dll') $SustainedSeconds $BurstSeconds
         $result = $LASTEXITCODE
     }
 }

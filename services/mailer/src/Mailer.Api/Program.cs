@@ -53,7 +53,23 @@ builder.Services
         _ => { });
 builder.Services.AddAuthorization();
 builder.Services.AddSingleton<IApiCredentialLookup>(new ConfigurationApiCredentialLookup(builder.Configuration));
-builder.Services.AddSingleton<RenderSnapshotService>();
+bool localIntakeEnabled = builder.Configuration.GetValue<bool>("Mailer:Intake:LocalPostgreSqlEnabled");
+bool protectedSnapshotsEnabled = builder.Configuration.GetValue<bool>("Mailer:Intake:LocalProtectedSnapshotsEnabled");
+if (protectedSnapshotsEnabled)
+{
+    if (!localIntakeEnabled)
+    {
+        throw new InvalidOperationException("Protected render snapshots require local PostgreSQL intake.");
+    }
+
+    builder.Services.AddScoped<RenderSnapshotService>();
+    PostgresIntakeSnapshotWriter.Register(builder.Services);
+}
+else
+{
+    builder.Services.AddSingleton<RenderSnapshotService>();
+}
+
 builder.Services.AddScoped<MessageIntakeService>(serviceProvider => new MessageIntakeService(
     serviceProvider.GetRequiredService<ISenderIdentityLookup>(),
     serviceProvider.GetRequiredService<IIntakeStore>(),
@@ -62,18 +78,29 @@ builder.Services.AddScoped<MessageIntakeService>(serviceProvider => new MessageI
     serviceProvider.GetRequiredService<RenderSnapshotService>(),
     IntakeLimits.Default,
     RecipientValidationMode.Local,
-    serviceProvider.GetService<IIntakeTransaction>()));
+    serviceProvider.GetService<IIntakeTransaction>(),
+    serviceProvider.GetService<IScopedSenderIdentityReader>(),
+    serviceProvider.GetService<IScopedTemplateVersionReader>(),
+    serviceProvider.GetService<IIntakeRenderSnapshotWriter>()));
 builder.Services.AddScoped<BatchIntakeService>(serviceProvider => new BatchIntakeService(
     serviceProvider.GetRequiredService<MessageIntakeService>(),
     serviceProvider.GetRequiredService<IMessageStatusReader>(),
     BatchLimits.Default));
 
-// Fail-closed defaults for the durable ports. Until the host supplies their authorized
-// implementations, intake and status requests cannot silently succeed (the store/quota throw, the status reader
-// reports null, the template reader reports unpublished, the sender lookup reports unknown).
-builder.Services.AddScoped<IIntakeStore, UnconfiguredIntakeStore>();
-builder.Services.AddScoped<IIntakeQuota, UnconfiguredIntakeQuota>();
-builder.Services.AddScoped<IMessageStatusReader, UnconfiguredStatusReader>();
+if (localIntakeEnabled)
+{
+    PostgresIntakePorts.Register(builder.Services,
+        builder.Configuration.GetConnectionString("MailerIntake"),
+        builder.Configuration["Mailer:Intake:LocalQuotaLimit"]);
+}
+else
+{
+    builder.Services.AddScoped<IIntakeStore, UnconfiguredIntakeStore>();
+    builder.Services.AddScoped<IIntakeQuota, UnconfiguredIntakeQuota>();
+    builder.Services.AddScoped<IMessageStatusReader, UnconfiguredStatusReader>();
+}
+
+// Default lookup implementations fail closed when an authorized host binding is absent.
 builder.Services.AddScoped<EventQueryEndpoints.IEventQueryReader, UnconfiguredEventQueryReader>();
 builder.Services.AddScoped<IUsageQueryReader, UnconfiguredUsageQueryReader>();
 builder.Services.AddScoped<DomainEndpoints.IDomainChallengePort, UnconfiguredDomainChallengePort>();
@@ -127,6 +154,10 @@ if (portalEnabled &&
 }
 
 var app = builder.Build();
+if (protectedSnapshotsEnabled)
+{
+    PostgresIntakeSnapshotWriter.RequireDedicatedProvider(app.Services);
+}
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapMessageIntakeEndpoints();

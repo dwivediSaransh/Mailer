@@ -75,6 +75,73 @@ public sealed class RetentionStoreTests : IClassFixture<IntakeMigrationFixture>,
     public Task DisposeAsync() => Task.CompletedTask;
 
     [Fact]
+    public async Task ForwardScopeConstraintPreservesLegacyRowsAndProtectsNewPayloads()
+    {
+        var renderedAt = Now.AddDays(-8);
+        var recipients = new[] { (OutboxState.Sent, (DateTimeOffset?)Now.AddDays(-7).AddMinutes(-5), (Guid?)null) };
+        var legacyId = await SeedMessageWithRecipientsAsync(AcmeScope, renderedAt, recipients);
+        var freshId = await SeedMessageWithRecipientsAsync(AcmeScope, renderedAt, recipients);
+        await _fixture.ExecuteAsync($"""
+            UPDATE mailer_rendered_payloads SET tenant_id = 'globex' WHERE message_id = '{legacyId}';
+            DELETE FROM mailer_rendered_payloads WHERE message_id = '{freshId}';
+            """);
+
+        // The old independent foreign keys accepted a wrong tenant. Migration 023 preserves that
+        // row for remediation and protects new writes without making the legacy payload readable.
+        await _fixture.ExecuteAsync(_fixture.ReadMigration("023_rendered_payload_message_scope.sql"));
+        await using var context = _fixture.CreateContext();
+        var store = new RetentionStore(context);
+        foreach (var scope in new[] { AcmeScope, GlobexScope })
+        {
+            Assert.False(await store.HasEncryptedPayloadAsync(legacyId, scope));
+            Assert.Null(await store.ReadEncryptedPayloadAsync(legacyId, scope));
+            var refusal = await store.ExpireEligiblePayloadAsync(legacyId, scope, ExplicitTtl, new FixedTimeProvider(Now));
+            Assert.Equal(RetentionExpiryBlockReason.ScopeMismatch, refusal.Reason);
+            Assert.Empty(await store.GetAuditForMessageAsync(legacyId, scope));
+        }
+
+        Assert.Equal(1, await _fixture.ScalarAsync<int>(
+            $"SELECT count(*)::int FROM mailer_rendered_payloads WHERE message_id = '{legacyId}';"));
+        byte[] ciphertext = [2, 5, 7, 11];
+        const string reference = "fixture:v1";
+        var foreign = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            store.StoreEncryptedPayloadAsync(freshId, GlobexScope, ciphertext, reference, renderedAt));
+        var missing = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            store.StoreEncryptedPayloadAsync(Guid.NewGuid(), AcmeScope, ciphertext, reference, renderedAt));
+        Assert.Equal(missing.Message, foreign.Message);
+        Assert.Null(await store.ReadEncryptedPayloadAsync(freshId, AcmeScope));
+        Assert.Null(await store.ReadEncryptedPayloadAsync(freshId, GlobexScope));
+
+        await _fixture.AssertSqlStateAsync(() => _fixture.ExecuteAsync($"""
+            INSERT INTO mailer_rendered_payloads
+                (message_id, tenant_id, app_id, stream_id, encrypted_payload, key_id, rendered_at, created_at)
+            VALUES ('{freshId}', 'globex', 'billing', 'transactional',
+                decode('0102', 'hex'), 'fixture:v1', now(), now());
+            """), PostgresErrorCodes.ForeignKeyViolation);
+
+        await store.StoreEncryptedPayloadAsync(freshId, AcmeScope, ciphertext, reference, renderedAt);
+        await _fixture.AssertSqlStateAsync(() =>
+            store.StoreEncryptedPayloadAsync(freshId, AcmeScope, ciphertext, reference, renderedAt), PostgresErrorCodes.UniqueViolation);
+        await _fixture.AssertSqlStateAsync(() => _fixture.ExecuteAsync($"""
+            UPDATE mailer_rendered_payloads SET tenant_id = 'globex' WHERE message_id = '{freshId}';
+            """), PostgresErrorCodes.ForeignKeyViolation);
+
+        Assert.True(await store.HasEncryptedPayloadAsync(freshId, AcmeScope));
+        Assert.False(await store.HasEncryptedPayloadAsync(freshId, GlobexScope));
+        Assert.Null(await store.ReadEncryptedPayloadAsync(freshId, GlobexScope));
+        Assert.Null(await store.ReadEncryptedPayloadAsync(freshId, default));
+        var payload = Assert.IsType<EncryptedRenderedPayload>(await store.ReadEncryptedPayloadAsync(freshId, AcmeScope));
+        Assert.Equal(ciphertext, payload.Ciphertext.ToArray());
+        Assert.Equal(reference, payload.KeyId);
+        Assert.Equal(renderedAt, payload.RenderedAt);
+
+        var expired = await store.ExpireEligiblePayloadAsync(freshId, AcmeScope, ExplicitTtl, new FixedTimeProvider(Now));
+        Assert.Equal(RetentionExpiryStatus.Expired, expired.Status);
+        Assert.Single(await store.GetAuditForMessageAsync(freshId, AcmeScope));
+        Assert.Null(await store.ReadEncryptedPayloadAsync(freshId, AcmeScope));
+    }
+
+    [Fact]
     public async Task Eligible_Payload_Expires_Transactionally_And_Preserves_Minimal_Facts()
     {
         DateTimeOffset renderedAt = Now.AddDays(-8);

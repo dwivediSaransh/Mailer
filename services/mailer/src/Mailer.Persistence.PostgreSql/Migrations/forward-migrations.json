@@ -85,6 +85,26 @@
     {
       "file": "020_portal_session_selections.sql",
       "sha256": "d69dffeb2367f717318b31522c8c4ed5d5064514bad624df6097d642f66f8ba1"
+    },
+    {
+      "file": "021_template_variable_schema.sql",
+      "sha256": "36056715288e636819488803e4b48cc56dfb853155ea4195aa655b8e25e795dc"
+    },
+    {
+      "file": "022_route_versions.sql",
+      "sha256": "888883193a4b5f3abd9b813eee9d7452bca01b0491897f337a68fa5b704bc747"
+    },
+    {
+      "file": "023_rendered_payload_message_scope.sql",
+      "sha256": "c00b29f2359710237642c9c6fb4a9feb93badab8de0b47ad3f71e21dc1d72e13"
+    },
+    {
+      "file": "024_message_sender_bindings.sql",
+      "sha256": "afc87fa8cdb2844ecb966ded95e65d2fbec47a2f5b94d5b793f2d834b96bf1e1"
+    },
+    {
+      "file": "025_outbox_route_assignments.sql",
+      "sha256": "def7ae10bcc32ecc0136e1ec04a2f1ca2927fd47f305c804339d0ddae97893f2"
     }
   ],
   "rollbackOnly": [

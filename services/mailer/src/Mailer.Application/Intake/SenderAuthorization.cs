@@ -1,5 +1,7 @@
 using System;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Mailer.Domain.Tenancy;
 
 namespace Mailer.Application.Intake;
@@ -67,6 +69,13 @@ public interface ISenderIdentityLookup
     bool TryGet(string? senderIdentityId, out SenderIdentity identity);
 }
 
+/// <summary>Reads a verified sender inside the server-issued scope.</summary>
+public interface IScopedSenderIdentityReader
+{
+    Task<SenderIdentity?> FindVerifiedAsync(
+        Scope scope, string senderIdentityId, CancellationToken cancellationToken);
+}
+
 /// <summary>
 /// Validates the logical sender of an intake request. The sender must be a verified identity owned
 /// by exactly the server-issued request scope, and every supplied message header must be free of
@@ -101,10 +110,7 @@ public static class SenderAuthorization
 
         if (string.IsNullOrWhiteSpace(senderIdentityId))
         {
-            return SenderAuthorizationResult.Authorize(
-                SenderAuthorizationStatus.InvalidHeader,
-                null,
-                "sender identity id is required.");
+            return MissingSenderId();
         }
 
         if (!TryValidateHeader(fromHeader, "From", out string? fromReason))
@@ -123,7 +129,30 @@ public static class SenderAuthorization
                 replyToReason ?? "Reply-To header is malformed.");
         }
 
-        if (!lookup.TryGet(senderIdentityId.Trim(), out SenderIdentity identity) || identity == default)
+        return AuthorizeResolved(requestScope,
+            lookup.TryGet(senderIdentityId.Trim(), out SenderIdentity identity) ? identity : default);
+    }
+
+    internal static async Task<SenderAuthorizationResult> AuthorizeScopedAsync(
+        string? senderIdentityId, Scope requestScope, IScopedSenderIdentityReader reader,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(senderIdentityId))
+        {
+            return MissingSenderId();
+        }
+
+        SenderIdentity? identity = await reader.FindVerifiedAsync(requestScope, senderIdentityId.Trim(), cancellationToken)
+            .ConfigureAwait(false);
+        return AuthorizeResolved(requestScope, identity ?? default);
+    }
+
+    private static SenderAuthorizationResult MissingSenderId() =>
+        SenderAuthorizationResult.Authorize(SenderAuthorizationStatus.InvalidHeader, null, "sender identity id is required.");
+
+    private static SenderAuthorizationResult AuthorizeResolved(Scope requestScope, SenderIdentity identity)
+    {
+        if (identity == default)
         {
             return SenderAuthorizationResult.Authorize(
                 SenderAuthorizationStatus.UnknownSender,

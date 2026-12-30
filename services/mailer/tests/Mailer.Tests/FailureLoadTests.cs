@@ -51,10 +51,7 @@ public sealed class FailureLoadTests(IntakeMigrationFixture fixture) : IClassFix
 
             // A separate session sees only the committed intake while the second is in flight.
             await AssertDurableIntakeAsync(1);
-            int pid = ((NpgsqlConnection)interrupted.Database.GetDbConnection()).ProcessID;
-            var terminated = await fixture.ScalarAsync<bool>(
-                $"SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE pid = {pid} AND datname = current_database()");
-            Assert.True(terminated);
+            await TerminateFixtureBackendAsync(interrupted);
             await Assert.ThrowsAnyAsync<NpgsqlException>(() => transaction.CommitAsync());
         }
 
@@ -67,6 +64,33 @@ public sealed class FailureLoadTests(IntakeMigrationFixture fixture) : IClassFix
         Assert.True(retried.IsNew);
         Assert.Equal(pending.Id, retried.MessageId);
         await AssertDurableIntakeAsync(2);
+    }
+
+    [Fact]
+    public async Task Disconnect_After_Commit_Replays_The_Original_Without_Duplicate_Intake()
+    {
+        const string key = "committed-before-disconnect";
+        var original = CreateMessage("committed@example.invalid");
+        await using (var interrupted = fixture.CreateContext())
+        {
+            await interrupted.Database.OpenConnectionAsync();
+            Assert.True((await SubmitAsync(interrupted, original, key)).IsNew);
+
+            // The database committed. Model a caller that lost the response and must reconnect.
+            await TerminateFixtureBackendAsync(interrupted);
+            await using var probe = interrupted.Database.GetDbConnection().CreateCommand();
+            probe.CommandText = "SELECT 1";
+            await Assert.ThrowsAnyAsync<NpgsqlException>(() => probe.ExecuteScalarAsync());
+        }
+
+        await using var reconnected = fixture.CreateContext();
+        var replay = await SubmitAsync(reconnected, original, key);
+        Assert.True(replay.IsDuplicate);
+        Assert.Equal(original.Id, replay.MessageId);
+        var conflict = await SubmitAsync(reconnected, CreateMessage("changed@example.invalid"), key);
+        Assert.True(conflict.IsConflict);
+        Assert.Equal(original.Id, conflict.MessageId);
+        await AssertDurableIntakeAsync(1);
     }
 
     [Fact]
@@ -106,6 +130,14 @@ public sealed class FailureLoadTests(IntakeMigrationFixture fixture) : IClassFix
         Assert.False((await relay.RunOnceAsync(original.LeaseExpiresAt.AddSeconds(1))).Claimed);
         Assert.Equal(2, queue.AcceptedPublishes.Count);
         await AssertDurableIntakeAsync(1);
+    }
+
+    private async Task TerminateFixtureBackendAsync(MailerDbContext context)
+    {
+        int pid = ((NpgsqlConnection)context.Database.GetDbConnection()).ProcessID;
+        var terminated = await fixture.ScalarAsync<bool>(
+            $"SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE pid = {pid} AND datname = current_database()");
+        Assert.True(terminated);
     }
 
     private async Task AssertDurableIntakeAsync(int expected)

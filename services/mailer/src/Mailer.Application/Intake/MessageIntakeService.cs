@@ -52,6 +52,19 @@ public interface ITemplateVersionReader
         CancellationToken cancellationToken = default);
 }
 
+/// <summary>Resolves one exact published version and its declarations in the authorized intake scope.</summary>
+public interface IScopedTemplateVersionReader
+{
+    Task<(TemplateVersion? Version, TemplateVariableSchema? Schema)> ReadPublishedAsync(
+        Scope scope, string templateId, int templateVersion, CancellationToken cancellationToken);
+}
+
+/// <summary>Persists a newly accepted render inside the host's intake transaction.</summary>
+public interface IIntakeRenderSnapshotWriter
+{
+    Task StoreAsync(Guid messageId, Scope scope, RenderedContent rendered, CancellationToken cancellationToken);
+}
+
 /// <summary>
 /// Typed, non-sensitive outcome of rejecting an intake before the durable commit. The transport
 /// maps <see cref="StatusCode"/> to the HTTP response and <see cref="ProblemType"/> to the
@@ -164,13 +177,16 @@ public sealed class MessageIntakeService
     private static readonly string QuotaReservationPrefix = "intake:";
 
     private readonly ISenderIdentityLookup _senderLookup;
+    private readonly IScopedSenderIdentityReader? _scopedSenderReader;
     private readonly IIntakeStore _store;
     private readonly IIntakeQuota _quota;
     private readonly ITemplateVersionReader _templates;
+    private readonly IScopedTemplateVersionReader? _scopedTemplateReader;
     private readonly RenderSnapshotService _renderer;
     private readonly IntakeLimits _limits;
     private readonly RecipientValidationMode _recipientMode;
     private readonly IIntakeTransaction? _transaction;
+    private readonly IIntakeRenderSnapshotWriter? _snapshotWriter;
 
     /// <summary>
     /// Creates the service. The renderer is the pinned-snapshot service so a commit or a retry
@@ -187,15 +203,71 @@ public sealed class MessageIntakeService
         IntakeLimits limits,
         RecipientValidationMode recipientMode = RecipientValidationMode.Remote,
         IIntakeTransaction? transaction = null)
+        : this(senderLookup, store, quota, templates, renderer, limits, recipientMode, transaction, null)
+    {
+    }
+
+    /// <summary>Creates intake with a scoped sender reader when the host has configured one.</summary>
+    public MessageIntakeService(
+        ISenderIdentityLookup senderLookup,
+        IIntakeStore store,
+        IIntakeQuota quota,
+        ITemplateVersionReader templates,
+        RenderSnapshotService renderer,
+        IntakeLimits limits,
+        RecipientValidationMode recipientMode,
+        IIntakeTransaction? transaction,
+        IScopedSenderIdentityReader? scopedSenderReader)
+        : this(senderLookup, store, quota, templates, renderer, limits, recipientMode, transaction, scopedSenderReader, null)
+    {
+    }
+
+    /// <summary>Creates intake with the host's scoped sender and template readers.</summary>
+    public MessageIntakeService(
+        ISenderIdentityLookup senderLookup,
+        IIntakeStore store,
+        IIntakeQuota quota,
+        ITemplateVersionReader templates,
+        RenderSnapshotService renderer,
+        IntakeLimits limits,
+        RecipientValidationMode recipientMode,
+        IIntakeTransaction? transaction,
+        IScopedSenderIdentityReader? scopedSenderReader,
+        IScopedTemplateVersionReader? scopedTemplateReader)
+        : this(senderLookup, store, quota, templates, renderer, limits, recipientMode, transaction, scopedSenderReader, scopedTemplateReader, null)
+    {
+    }
+
+    /// <summary>Creates intake with the host's scoped readers and transactional render writer.</summary>
+    public MessageIntakeService(
+        ISenderIdentityLookup senderLookup,
+        IIntakeStore store,
+        IIntakeQuota quota,
+        ITemplateVersionReader templates,
+        RenderSnapshotService renderer,
+        IntakeLimits limits,
+        RecipientValidationMode recipientMode,
+        IIntakeTransaction? transaction,
+        IScopedSenderIdentityReader? scopedSenderReader,
+        IScopedTemplateVersionReader? scopedTemplateReader,
+        IIntakeRenderSnapshotWriter? snapshotWriter)
     {
         _senderLookup = senderLookup ?? throw new ArgumentNullException(nameof(senderLookup));
+        _scopedSenderReader = scopedSenderReader;
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _quota = quota ?? throw new ArgumentNullException(nameof(quota));
         _templates = templates ?? throw new ArgumentNullException(nameof(templates));
+        _scopedTemplateReader = scopedTemplateReader;
         _renderer = renderer ?? throw new ArgumentNullException(nameof(renderer));
         _limits = limits ?? throw new ArgumentNullException(nameof(limits));
         _recipientMode = recipientMode;
         _transaction = transaction;
+        if (snapshotWriter is not null && transaction is null)
+        {
+            throw new ArgumentException("Protected render snapshots require an intake transaction.", nameof(transaction));
+        }
+
+        _snapshotWriter = snapshotWriter;
     }
 
     /// <summary>
@@ -261,10 +333,10 @@ public sealed class MessageIntakeService
         }
 
         // Sender authorization runs first: no render, reservation or commit for an unauthorized caller.
-        SenderAuthorizationResult authorization = SenderAuthorization.Authorize(
-            request.SenderIdentityId,
-            scope.Scope,
-            _senderLookup);
+        SenderAuthorizationResult authorization = _scopedSenderReader is null
+            ? SenderAuthorization.Authorize(request.SenderIdentityId, scope.Scope, _senderLookup)
+            : await SenderAuthorization.AuthorizeScopedAsync(
+                request.SenderIdentityId, scope.Scope, _scopedSenderReader, cancellationToken).ConfigureAwait(false);
 
         if (!authorization.IsAuthorized)
         {
@@ -307,11 +379,23 @@ public sealed class MessageIntakeService
         string canonicalJson = CanonicalRequestHasher.BuildCanonicalJson(request);
         int bodyBytes = Encoding.UTF8.GetByteCount(canonicalJson);
 
-        TemplateVersion? version = await _templates
-            .GetPublishedVersionAsync(request.TemplateId, request.TemplateVersion, cancellationToken)
-            .ConfigureAwait(false);
+        TemplateVersion? version;
+        TemplateVariableSchema? schema = null;
+        if (_scopedTemplateReader is null)
+        {
+            version = await _templates.GetPublishedVersionAsync(request.TemplateId, request.TemplateVersion, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            (version, schema) = await _scopedTemplateReader
+                .ReadPublishedAsync(scope.Scope, request.TemplateId, request.TemplateVersion, cancellationToken)
+                .ConfigureAwait(false);
+        }
 
-        if (version is null)
+        if (version is null || !version.Template.Scope.Equals(scope.Scope) ||
+            !string.Equals(version.Template.TemplateId, request.TemplateId, StringComparison.Ordinal) ||
+            version.Version != request.TemplateVersion)
         {
             return Reject(IntakeFailureKind.TemplateNotFound, 422,
                 "urn:mailer:problem:template-not-found",
@@ -325,9 +409,11 @@ public sealed class MessageIntakeService
                 $"Template '{request.TemplateId}' version {request.TemplateVersion} is not published.");
         }
 
-        TemplateVariableSchema? schema = await _templates
-            .GetSchemaAsync(request.TemplateId, request.TemplateVersion, cancellationToken)
-            .ConfigureAwait(false);
+        if (_scopedTemplateReader is null)
+        {
+            schema = await _templates.GetSchemaAsync(request.TemplateId, request.TemplateVersion, cancellationToken)
+                .ConfigureAwait(false);
+        }
 
         if (schema is null)
         {
@@ -394,7 +480,10 @@ public sealed class MessageIntakeService
                 CreateRecipients(addresses, now),
                 preCheck.ResolvedExpiry ?? requestedExpiry,
                 now);
-            command = IntakeCommand.Create(message, idempotencyKey, keyExpiresAt, now);
+            command = IntakeCommand.Create(message, idempotencyKey, keyExpiresAt, now) with
+            {
+                VerifiedSenderIdentityId = _scopedSenderReader is null ? null : request.SenderIdentityId?.Trim()
+            };
         }
         catch (ArgumentException exception)
         {
@@ -420,6 +509,12 @@ public sealed class MessageIntakeService
                     if (!outcome.IsAccepted || outcome.Decision == IntakeDecision.Duplicate)
                     {
                         return outcome;
+                    }
+
+                    if (_snapshotWriter is not null)
+                    {
+                        await _snapshotWriter.StoreAsync(outcome.MessageId, command.Message.Scope, rendered, ct)
+                            .ConfigureAwait(false);
                     }
 
                     var failure = await ReserveQuotaAsync(command, reservationKey, bodyBytes, compiledBodyBytes,
@@ -528,8 +623,16 @@ public sealed class MessageIntakeService
             Failure: null);
     }
 
-    private static int CompiledBodyBytes(RenderedContent rendered) =>
-        rendered.PlainByteLength > int.MaxValue ? int.MaxValue : (int)rendered.PlainByteLength;
+    private int CompiledBodyBytes(RenderedContent rendered)
+    {
+        long bytes = rendered.PlainByteLength;
+        if (_snapshotWriter is not null)
+        {
+            bytes += rendered.HtmlByteLength;
+        }
+
+        return (int)Math.Min(bytes, int.MaxValue);
+    }
 
     private static QuotaReservationResult GrantedReservation(int units) => new(
         Guid.Empty,

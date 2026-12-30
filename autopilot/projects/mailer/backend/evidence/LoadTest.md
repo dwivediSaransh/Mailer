@@ -86,3 +86,47 @@ MLR-0279 was independently accepted at `6a356d9d1e544d93a05501af0d131886fa35dafd
 The checkpointed full run started at `05:44:51Z` on December 30, 2026 with source `6a356d9d1e544d93a05501af0d131886fa35dafd` and script SHA-256 `c3f2a8be522e9544cb25115d75d323ffa91ef546e1bdad62600fe6d630a751db`. It built with zero warnings and errors and exited 1. The sustained phase stopped on the first scheduler miss at 25.63 seconds, including the drain of in-flight requests. At that point 249 requests had been accepted, 17,750 slots had been left unattempted, and the partial p95 was 310.84 ms. The longest scheduling gap was 202.56 ms. Peak in flight was seven and no slots were missed at the sender capacity limit. The burst was skipped. All four persistence counts were 252 with warmups.
 
 This result leaves the full throughput and latency qualification open. Before another full run, isolate the sender scheduling delay and verify a correction that addresses the missed slots and partial latency. The exact smoke and full outputs remain in the local run state.
+
+### Release build and sender timer qualification
+
+The Release build alone accepted all 100 sustained requests but stopped the 3-second burst after 51 of 150 accepted requests. The sender missed a scheduled slot with only three requests in flight. Measured p95 was 55.11 ms sustained and 45.31 ms in the partial burst. The Debug control accepted all 100 and 150 with p95 of 62.47 ms and 52.48 ms. All accepted requests persisted in both runs. These short comparisons did not establish Release alone as a correction.
+
+A disposable Release pilot paced requests on a dedicated Windows thread using a high-resolution waitable timer. It passed a 30-second sustained window and the full 10-second burst. It retained the same slot deadlines, concurrency cap, intake path, latency threshold and persistence checks.
+
+| Phase | Target requests/sec | Offered | Accepted | Scheduler misses | Sender capacity misses | p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sustained | 10 | 300 | 300 | 0 | 0 | 51.41 ms |
+| Burst | 50 | 500 | 500 | 0 | 0 | 37.39 ms |
+
+The pilot built with zero errors and one inherited Visual Studio LIB path warning and exited 0. All four persistence counts were 803 including three warmup requests. This exceeded the previous failing sustained interval of 25.63 seconds and exercised the entire burst. It qualifies the revised harness for exact-source smoke and full validation. The full 30-minute acceptance remains open until that run completes.
+
+### Exact-source full qualification after the sender timer correction
+
+The tracked harness at 3ba878f3dcb8a92b956d59a670f3507ad6ed2d9b, SHA-256 BE7197B2BAB609F4D6799B33E9EFB6FA76FDC8750D1E11F26BA17E2774FB0C71, passed the 10-second sustained and 3-second burst smoke. It accepted 100 and 150 requests with no misses and p95 of 103.16 ms and 83.82 ms. Each of the four persistence counts was 253 including warmups.
+
+The subsequent default full run started at 15:29:43 UTC on 30 December 2026. The Release build completed with one inherited Visual Studio LIB search-path warning and zero errors. The test exited 1 after 860.49 seconds of sustained measurement when one 100 ms request slot was missed.
+
+| Phase | Offered | Sent and accepted | Scheduler misses | Sender capacity misses | Unattempted after stop | Partial p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sustained | 18,000 | 8,603 | 1 | 0 | 9,396 | 267.00 ms |
+
+The longest gap was 205.37 ms and peak in flight was 14, below the limit of 32. The burst was skipped. Every submitted request received HTTP 202. Each of messages, recipients, outbox and quota reservations contained 8,606 rows including three warmups. Windows recorded no Kernel-Power event in the three minutes before the stop. The local fixture reported zero restarts and no OOM kill. The final CPU sample was 67.9%. This run establishes neither the cause of the scheduling gap nor the full 30-minute throughput result. Preserve the exact receipt under the local run checkpoint and qualify the sender/host before another full run.
+
+### Owner-approved local smoke acceptance
+
+The owner-approved split assigns the full dedicated-server run to MLR-0302. The prior shared-host failure above remains part of the record. This result is the local MLR-0171 acceptance only.
+
+At Mailer source ea3da853aefeb6a280dc641afcede7643ced4d68, the unchanged harness ran from services/mailer using:
+
+~~~powershell
+pwsh -NoProfile -File scripts/local-load.ps1 -SustainedSeconds 10 -BurstSeconds 3
+~~~
+
+The labeled loopback PostgreSQL 16 fixture was running. The harness exited 0. The build recorded zero errors and inherited Visual Studio LIB search-path warnings.
+
+| Phase | Requested rate | Offered and accepted | Missed | p95 intake |
+| --- | ---: | ---: | ---: | ---: |
+| Sustained smoke (10 seconds) | 10/sec | 100 | 0 | 47.21 ms |
+| Burst smoke (3 seconds) | 50/sec | 150 | 0 | 41.43 ms |
+
+Messages, recipients, outbox rows and quota reservations each counted 253 including three warmups. The exact source, script digest, output and exit code are preserved in the local smoke checkpoint. Dedicated load qualification remains Pending in MLR-0302.
