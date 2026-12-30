@@ -1,7 +1,7 @@
 # Epic backlog manifest
 
 Canonical source: `MASTER_ISSUES.csv`
-Story membership SHA-256: `85b6be83d2094e25dbccf28417800aa535ccf79181d77d5371353bb0abc4a1ea`
+Story membership SHA-256: `cd8510d5a48a96cac323c98bede5bd5c345b322ad62ebfa3204b5489ff56d314`
 
 | Epic | Source | Total | Done | Done Candidate | Remaining |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -16,7 +16,7 @@ Story membership SHA-256: `85b6be83d2094e25dbccf28417800aa535ccf79181d77d5371353
 | 07 Operations | Master CSV (`07-operations`) | 18 | 17 | 0 | 1 |
 | 08 Test gate | Master CSV (`08-test-gate`) | 15 | 12 | 0 | 3 |
 | 09 Brand pilot | Master CSV (`09-brand-pilot`) | 15 | 1 | 0 | 14 |
-| 10 SaaS gated beta | Master CSV (`10-saas-gated-beta`) | 27 | 16 | 0 | 11 |
+| 10 SaaS gated beta | Master CSV (`10-saas-gated-beta`) | 28 | 17 | 0 | 11 |
 | 11 Later options | Master CSV (`11-later-options`) | 5 | 0 | 0 | 5 |
 | 12 Transport independence | Master CSV (`12-transport-independence`) | 6 | 6 | 0 | 0 |
 | 12 Transport portability | Master CSV (`12-transport-portability`) | 32 | 28 | 0 | 4 |
