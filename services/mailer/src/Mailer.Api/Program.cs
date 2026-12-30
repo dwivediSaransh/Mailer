@@ -95,6 +95,18 @@ if (portalEnabled &&
 {
     PostgresPortalEventQueryReader.Register(builder.Services, eventReadConnection);
 }
+if (portalEnabled &&
+    builder.Configuration.GetConnectionString("MailerPortalDomainRead") is { } domainReadConnection &&
+    !string.IsNullOrWhiteSpace(domainReadConnection))
+{
+    PostgresPortalDomainStatusReader.Register(builder.Services, domainReadConnection);
+}
+if (portalEnabled &&
+    builder.Configuration.GetConnectionString("MailerPortalUsageRead") is { } usageReadConnection &&
+    !string.IsNullOrWhiteSpace(usageReadConnection))
+{
+    PostgresPortalUsageQueryReader.Register(builder.Services, usageReadConnection);
+}
 
 var app = builder.Build();
 

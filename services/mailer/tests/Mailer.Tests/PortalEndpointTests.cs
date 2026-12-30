@@ -12,6 +12,8 @@ using Mailer.Domain.Customers;
 using Mailer.Domain.Security;
 using Mailer.Domain.Suppression;
 using Mailer.Domain.Tenancy;
+using Mailer.Domain.Usage;
+using Mailer.Persistence.PostgreSql;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -19,6 +21,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Npgsql;
 using Xunit;
 
 using static Mailer.Api.Endpoints.PortalEndpoints;
@@ -228,7 +231,8 @@ public sealed class PortalEndpointTests
 
     internal static WebApplicationFactory<Program> Host(
         Fixture? fixture, string? suppressionReadConnection = null, string? eventReadConnection = null,
-        bool enableCoreEventFixture = false) =>
+        bool enableCoreEventFixture = false, string? domainReadConnection = null,
+        string? usageReadConnection = null) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseSetting("Mailer:Endpoints:PortalEnabled", "true");
@@ -236,6 +240,10 @@ public sealed class PortalEndpointTests
                 builder.UseSetting("ConnectionStrings:MailerSuppressionRead", suppressionReadConnection);
             if (eventReadConnection is not null)
                 builder.UseSetting("ConnectionStrings:MailerPortalEventRead", eventReadConnection);
+            if (domainReadConnection is not null)
+                builder.UseSetting("ConnectionStrings:MailerPortalDomainRead", domainReadConnection);
+            if (usageReadConnection is not null)
+                builder.UseSetting("ConnectionStrings:MailerPortalUsageRead", usageReadConnection);
             if (fixture is null)
                 return;
 
@@ -247,11 +255,15 @@ public sealed class PortalEndpointTests
                 services.AddSingleton<IPortalGrantResolver>(fixture);
                 services.AddSingleton<IPortalSupportReader>(fixture);
                 services.AddSingleton<DomainEndpoints.IDomainChallengePort>(fixture);
+                if (domainReadConnection is null)
+                    services.AddSingleton<IPortalDomainStatusReader>(fixture);
                 if (eventReadConnection is null)
                     services.AddKeyedSingleton<EventQueryEndpoints.IEventQueryReader>(typeof(PortalEndpoints), fixture);
                 if (enableCoreEventFixture)
                     services.AddSingleton<EventQueryEndpoints.IEventQueryReader>(fixture);
                 services.AddSingleton<IUsageQueryReader>(fixture);
+                if (usageReadConnection is null)
+                    services.AddKeyedSingleton<IUsageQueryReader>(typeof(PortalEndpoints), fixture);
                 if (suppressionReadConnection is null)
                     services.AddSingleton<ISuppressionQueryReader>(fixture);
             });
@@ -269,7 +281,8 @@ public sealed class PortalEndpointTests
     }
 
     internal sealed class Fixture : IPortalGrantResolver, IPortalSupportReader, IApiCredentialLookup,
-        DomainEndpoints.IDomainChallengePort, EventQueryEndpoints.IEventQueryReader, IUsageQueryReader, ISuppressionQueryReader
+        DomainEndpoints.IDomainChallengePort, IPortalDomainStatusReader, EventQueryEndpoints.IEventQueryReader,
+        IUsageQueryReader, ISuppressionQueryReader
     {
         public bool Authenticated { get; set; } = true;
         public PortalGrant? Grant { get; set; } = new(Project, "fixture-project-member", CustomerProjectRole.Viewer);
@@ -298,6 +311,15 @@ public sealed class PortalEndpointTests
         {
             DomainScope = scope;
             return Task.FromResult(Domain);
+        }
+
+        public async Task<DomainStatusRead?> ReadAsync(Scope scope, Guid id, CancellationToken cancellationToken)
+        {
+            var domain = await GetChallengeAsync(scope, id, cancellationToken);
+            return domain is null
+                ? null
+                : new DomainStatusRead(domain.Id, domain.Scope, domain.Domain, domain.Status, domain.LastCheckedAt,
+                    domain.VerifiedAt);
         }
 
         public Task<DomainChallenge> CreateChallengeAsync(DomainChallenge challenge, CancellationToken cancellationToken) =>
@@ -346,5 +368,176 @@ public sealed class PortalEndpointTests
             SupportAudits.Add((caseId, actorId, tenant, app));
             return Task.FromResult<SupportCaseRead?>(new(caseId, tenant, app, SupportCaseState.Open, SupportDiagnosis.DeliveryPending));
         }
+    }
+}
+
+public sealed class PostgresPortalEndpointTests(IntakeMigrationFixture database) : IClassFixture<IntakeMigrationFixture>
+{
+    [Fact]
+    public async Task DomainStatusUsesItsOwnReadOnlyPostgresReader()
+    {
+        await database.ResetAsync();
+        await database.ExecuteAsync(database.ReadMigration("013_domain_challenge.sql"));
+        var tenant = TenantId.Create("acme");
+        var app = AppId.Create("billing");
+        var stream = StreamId.Create("transactional");
+        var project = Scope.Create(tenant, app, stream);
+        var now = new DateTimeOffset(2026, 12, 30, 0, 0, 0, TimeSpan.Zero);
+        const string verificationToken = "domain-portal-fixture-value";
+        var id = Guid.NewGuid();
+        var challenge = DomainChallenge.CreatePending(id, project, "portal.example.invalid", verificationToken, now)
+            .MarkVerified(now.AddMinutes(1));
+        await using (var db = database.CreateContext())
+            await new DomainChallengeStore(db).CreateAsync(challenge);
+
+        var readConnection = new NpgsqlConnectionStringBuilder(database.ConnectionString)
+        {
+            Options = "-c default_transaction_read_only=on"
+        }.ConnectionString;
+        var member = new PortalGrant(project, "portal-fixture-member", CustomerProjectRole.Viewer);
+        var auth = new PortalEndpointTests.Fixture
+        {
+            Grant = null,
+            Domain = DomainChallenge.CreatePending(id, project, "core.example.invalid", verificationToken, now),
+        };
+        using var host = PortalEndpointTests.Host(auth, domainReadConnection: readConnection);
+        using var http = host.CreateClient();
+        var endpoint = BasePath + $"/domains/{id:D}";
+        using var denied = await http.GetAsync(endpoint);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        auth.Grant = member;
+        var body = await http.GetStringAsync(endpoint);
+        using var page = JsonDocument.Parse(body);
+        var item = page.RootElement;
+        Assert.Equal(id, item.GetProperty("id").GetGuid());
+        Assert.Equal(challenge.Domain, item.GetProperty("domain").GetString());
+        Assert.Equal("verified", item.GetProperty("status").GetString());
+        Assert.Equal(challenge.VerifiedAt, item.GetProperty("verifiedAt").GetDateTimeOffset());
+        Assert.Equal(JsonValueKind.Null, item.GetProperty("driftDetected").ValueKind);
+        Assert.Equal(JsonValueKind.Null, item.GetProperty("routeDisabled").ValueKind);
+        Assert.DoesNotContain(verificationToken, body, StringComparison.Ordinal);
+        Assert.DoesNotContain("requiredRecords", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("failureReason", body, StringComparison.Ordinal);
+        Assert.Null(auth.DomainScope);
+
+        foreach (var other in new[]
+        {
+            Scope.Create(TenantId.Create("globex"), app, stream),
+            Scope.Create(tenant, AppId.Create("alerts"), stream),
+            Scope.Create(tenant, app, StreamId.Create("reports")),
+        })
+        {
+            auth.Grant = member with { Scope = other };
+            using var foreign = await http.GetAsync(endpoint);
+            Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+        }
+
+        auth.Grant = member;
+        using var unconfigured = PortalEndpointTests.Host(auth, domainReadConnection: string.Empty);
+        using var unconfiguredHttp = unconfigured.CreateClient();
+        using var unavailable = await unconfiguredHttp.GetAsync(endpoint);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailable.StatusCode);
+        Assert.Null(auth.DomainScope);
+
+        await using var request = host.Services.CreateAsyncScope();
+        var core = request.ServiceProvider.GetRequiredService<DomainEndpoints.IDomainChallengePort>();
+        Assert.Same(auth.Domain, await core.GetChallengeAsync(project, id));
+    }
+
+    [Fact]
+    public async Task UsageReadsBoundedUtcBucketsAndWholeWindowCounts()
+    {
+        await database.ResetAsync();
+        await database.ExecuteAsync(database.ReadMigration("012_usage.sql"));
+        await database.ExecuteAsync("""
+            INSERT INTO mailer_applications (tenant_id, app_id, created_at) VALUES ('acme', 'alerts', now());
+            INSERT INTO mailer_streams (tenant_id, app_id, stream_id, created_at) VALUES
+              ('acme', 'alerts', 'transactional', now()), ('acme', 'billing', 'reports', now());
+            """);
+
+        var tenant = TenantId.Create("acme");
+        var app = AppId.Create("billing");
+        var stream = StreamId.Create("transactional");
+        var project = Scope.Create(tenant, app, stream);
+        var start = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+        var stop = start.AddDays(2);
+        const string repeatedRecipient = "opaque-portal-recipient-a";
+        await using (var db = database.CreateContext())
+        {
+            var store = new UsageStore(db);
+            async Task Record(Scope scope, string eventId, string recipient, UsageCategory category, DateTimeOffset occurredAt)
+            {
+                var fact = UsageFact.Create(Guid.NewGuid(), scope, "portal-usage-fixture", eventId,
+                    recipient, category, "fixture-event-digest", occurredAt);
+                Assert.True((await store.RecordAsync(fact, stop.AddDays(1))).IsRecorded);
+            }
+
+            await Record(project, "start", repeatedRecipient, UsageCategory.Accepted, start);
+            await Record(project, "second-day", repeatedRecipient, UsageCategory.Rejected, start.AddDays(1));
+            await Record(project, "second-day-other", "opaque-recipient-b", UsageCategory.Suppressed, stop.AddTicks(-10));
+            await Record(project, "before-start", "opaque-earlier", UsageCategory.Accepted, start.AddTicks(-10));
+            await Record(project, "at-stop", "opaque-later", UsageCategory.Accepted, stop);
+            await Record(Scope.Create(TenantId.Create("globex"), app, stream), "foreign-tenant", "opaque-foreign",
+                UsageCategory.Accepted, start);
+            await Record(Scope.Create(tenant, AppId.Create("alerts"), stream), "foreign-app", "opaque-foreign",
+                UsageCategory.Accepted, start);
+            await Record(Scope.Create(tenant, app, StreamId.Create("reports")), "foreign-stream", "opaque-foreign",
+                UsageCategory.Accepted, start);
+        }
+
+        var readConnection = new NpgsqlConnectionStringBuilder(database.ConnectionString)
+        {
+            Options = "-c default_transaction_read_only=on -c timezone=Pacific/Honolulu"
+        }.ConnectionString;
+        var auth = new PortalEndpointTests.Fixture
+        {
+            Grant = new PortalGrant(project, "portal-fixture-member", CustomerProjectRole.Viewer),
+            UsageResponseScope = project,
+        };
+        using var host = PortalEndpointTests.Host(auth, usageReadConnection: readConnection);
+        using var http = host.CreateClient();
+        const string window = BasePath + "/usage?from=2026-12-01T00:00:00Z&to=2026-12-03T00:00:00Z&limit=1";
+        var firstBody = await http.GetStringAsync(window);
+        Assert.DoesNotContain(repeatedRecipient, firstBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("fixture-event-digest", firstBody, StringComparison.Ordinal);
+        using var firstPage = JsonDocument.Parse(firstBody);
+        var first = firstPage.RootElement;
+        var totals = first.GetProperty("totals");
+        Assert.Equal(3, totals.GetProperty("totalEvents").GetInt64());
+        Assert.Equal(2, totals.GetProperty("distinctRecipients").GetInt64());
+        Assert.Equal(1, totals.GetProperty("acceptedEvents").GetInt64());
+        Assert.Equal(1, totals.GetProperty("rejectedEvents").GetInt64());
+        Assert.Equal(1, totals.GetProperty("suppressedEvents").GetInt64());
+        Assert.True(first.GetProperty("totalsReconcile").GetBoolean());
+        Assert.True(first.GetProperty("hasMore").GetBoolean());
+        var firstDay = Assert.Single(first.GetProperty("items").EnumerateArray());
+        Assert.Equal("2026-12-01", firstDay.GetProperty("periodDate").GetString());
+        Assert.Equal(1, firstDay.GetProperty("totals").GetProperty("distinctRecipients").GetInt64());
+
+        var cursor = Assert.IsType<string>(first.GetProperty("nextCursor").GetString());
+        using var secondPage = JsonDocument.Parse(await http.GetStringAsync(window + "&cursor=" + Uri.EscapeDataString(cursor)));
+        var second = secondPage.RootElement;
+        Assert.Equal(totals.GetRawText(), second.GetProperty("totals").GetRawText());
+        var secondDay = Assert.Single(second.GetProperty("items").EnumerateArray());
+        Assert.Equal("2026-12-02", secondDay.GetProperty("periodDate").GetString());
+        Assert.Equal(2, secondDay.GetProperty("totals").GetProperty("distinctRecipients").GetInt64());
+        Assert.False(second.GetProperty("hasMore").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, second.GetProperty("nextCursor").ValueKind);
+
+        var exhaustedCursor = UsagePageCursor.Create(new DateOnly(2026, 12, 2), stream.Value).Encode();
+        using var exhaustedPage = JsonDocument.Parse(await http.GetStringAsync(
+            window + "&cursor=" + Uri.EscapeDataString(exhaustedCursor)));
+        Assert.Empty(exhaustedPage.RootElement.GetProperty("items").EnumerateArray());
+        Assert.Equal(totals.GetRawText(), exhaustedPage.RootElement.GetProperty("totals").GetRawText());
+        using var emptyPage = JsonDocument.Parse(await http.GetStringAsync(
+            BasePath + "/usage?from=2026-12-08T00:00:00Z&to=2026-12-09T00:00:00Z"));
+        Assert.Empty(emptyPage.RootElement.GetProperty("items").EnumerateArray());
+        Assert.Equal(0, emptyPage.RootElement.GetProperty("totals").GetProperty("totalEvents").GetInt64());
+
+        using var unconfigured = PortalEndpointTests.Host(auth, usageReadConnection: string.Empty);
+        using var unconfiguredHttp = unconfigured.CreateClient();
+        using var unavailable = await unconfiguredHttp.GetAsync(window);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailable.StatusCode);
+        Assert.Null(auth.LastUsageQuery);
     }
 }

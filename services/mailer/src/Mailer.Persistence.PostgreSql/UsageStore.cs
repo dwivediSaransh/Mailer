@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Data;
 using System.Threading;
 using System.Threading.Tasks;
@@ -44,6 +45,17 @@ public sealed record UsageRecordResult(
 /// </summary>
 public sealed class UsageStore
 {
+    private const string SummaryCounts = """
+        COUNT(*) FILTER (WHERE category = 'accepted'),
+        COUNT(*) FILTER (WHERE category = 'rejected'),
+        COUNT(*) FILTER (WHERE category = 'suppressed'),
+        COUNT(*),
+        COUNT(DISTINCT recipient_key) FILTER (WHERE category = 'accepted'),
+        COUNT(DISTINCT recipient_key) FILTER (WHERE category = 'rejected'),
+        COUNT(DISTINCT recipient_key) FILTER (WHERE category = 'suppressed'),
+        COUNT(DISTINCT recipient_key)
+        """;
+
     private readonly MailerDbContext _context;
 
     public UsageStore(MailerDbContext context)
@@ -160,16 +172,8 @@ public sealed class UsageStore
         }
 
         await using var command = new NpgsqlCommand(
-            """
-            SELECT
-                COUNT(*) FILTER (WHERE category = 'accepted')::bigint,
-                COUNT(*) FILTER (WHERE category = 'rejected')::bigint,
-                COUNT(*) FILTER (WHERE category = 'suppressed')::bigint,
-                COUNT(*)::bigint,
-                COUNT(DISTINCT recipient_key) FILTER (WHERE category = 'accepted')::bigint,
-                COUNT(DISTINCT recipient_key) FILTER (WHERE category = 'rejected')::bigint,
-                COUNT(DISTINCT recipient_key) FILTER (WHERE category = 'suppressed')::bigint,
-                COUNT(DISTINCT recipient_key)::bigint
+            $"""
+            SELECT {SummaryCounts}
             FROM mailer_usage_facts
             WHERE tenant_id = @tenant_id
               AND app_id = @app_id
@@ -193,17 +197,72 @@ public sealed class UsageStore
             return new UsageSummary(scope, 0, 0, 0, 0, 0, 0, 0, 0);
         }
 
-        return new UsageSummary(
-            scope,
-            reader.GetInt64(0),
-            reader.GetInt64(1),
-            reader.GetInt64(2),
-            reader.GetInt64(3),
-            reader.GetInt64(4),
-            reader.GetInt64(5),
-            reader.GetInt64(6),
-            reader.GetInt64(7));
+        return ReadSummary(reader, scope, 0);
     }
+
+    /// <summary>
+    /// Reads a complete scoped period's totals and a limited page of UTC-day summaries from
+    /// one statement snapshot. The day cursor only affects which buckets are returned.
+    /// </summary>
+    public async Task<(UsageSummary Totals, IReadOnlyList<(DateOnly Date, UsageSummary Summary)> Days)> GetWindowPageAsync(
+        Scope scope, DateTimeOffset fromInclusive, DateTimeOffset toExclusive, DateOnly? afterDate,
+        int dayLimit, CancellationToken cancellationToken = default)
+    {
+        if (scope == default)
+            throw new ArgumentException("Usage requires a non-default tenancy scope.", nameof(scope));
+        if (fromInclusive >= toExclusive)
+            throw new ArgumentOutOfRangeException(nameof(toExclusive), "The end must follow the start.");
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(dayLimit);
+
+        var database = (NpgsqlConnection)_context.Database.GetDbConnection();
+        if (database.State != ConnectionState.Open)
+            await database.OpenAsync(cancellationToken).ConfigureAwait(false);
+
+        await using var command = new NpgsqlCommand(
+            $"""
+            WITH scoped AS (
+                SELECT (occurred_at AT TIME ZONE 'UTC')::date AS usage_day, category, recipient_key
+                FROM mailer_usage_facts
+                WHERE tenant_id = @tenant_id AND app_id = @app_id AND stream_id = @stream_id
+                  AND occurred_at >= @from_inclusive AND occurred_at < @to_exclusive
+            )
+            SELECT usage_day, {SummaryCounts}
+            FROM scoped
+            GROUP BY GROUPING SETS ((), (usage_day))
+            HAVING usage_day IS NULL OR @after_date IS NULL OR usage_day > @after_date
+            ORDER BY usage_day ASC NULLS FIRST
+            LIMIT @row_limit
+            """, database);
+        command.Parameters.Add("@tenant_id", NpgsqlDbType.Text).Value = scope.Tenant.Value;
+        command.Parameters.Add("@app_id", NpgsqlDbType.Text).Value = scope.App.Value;
+        command.Parameters.Add("@stream_id", NpgsqlDbType.Text).Value = scope.Stream.Value;
+        command.Parameters.Add("@from_inclusive", NpgsqlDbType.TimestampTz).Value = fromInclusive.ToUniversalTime();
+        command.Parameters.Add("@to_exclusive", NpgsqlDbType.TimestampTz).Value = toExclusive.ToUniversalTime();
+        command.Parameters.Add("@after_date", NpgsqlDbType.Date).Value = afterDate.HasValue ? afterDate.Value : DBNull.Value;
+        command.Parameters.Add("@row_limit", NpgsqlDbType.Integer).Value = checked(dayLimit + 1);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false) || !reader.IsDBNull(0))
+            throw new InvalidOperationException("Usage window totals were unavailable.");
+
+        var totals = ReadSummary(reader, scope, 1);
+        var days = new List<(DateOnly, UsageSummary)>();
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            days.Add((reader.GetFieldValue<DateOnly>(0), ReadSummary(reader, scope, 1)));
+
+        return (totals, days);
+    }
+
+    private static UsageSummary ReadSummary(NpgsqlDataReader reader, Scope scope, int start) => new(
+        scope,
+        reader.GetInt64(start),
+        reader.GetInt64(start + 1),
+        reader.GetInt64(start + 2),
+        reader.GetInt64(start + 3),
+        reader.GetInt64(start + 4),
+        reader.GetInt64(start + 5),
+        reader.GetInt64(start + 6),
+        reader.GetInt64(start + 7));
 
     private static async Task<Guid?> TryInsertAsync(
         UsageFact fact,
