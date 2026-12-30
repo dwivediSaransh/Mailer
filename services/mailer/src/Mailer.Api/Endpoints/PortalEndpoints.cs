@@ -17,6 +17,7 @@ public static class PortalEndpoints
 {
     public const string BasePath = "/v1/portal";
     public const string SessionScheme = "MailerPortalSession";
+    public const string SessionSelectionClaimType = "urn:mailer:portal-session-selection-id";
     internal const string SkipApiKeyScheme = "MailerPortalSkipApiKey";
     private const int DefaultSuppressionPageSize = 25;
     private const int MaxSuppressionPageSize = 100;

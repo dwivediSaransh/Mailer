@@ -233,7 +233,7 @@ public sealed class PortalEndpointTests
     internal static WebApplicationFactory<Program> Host(
         Fixture? fixture, string? suppressionReadConnection = null, string? eventReadConnection = null,
         bool enableCoreEventFixture = false, string? domainReadConnection = null,
-        string? usageReadConnection = null, string? supportConnection = null) =>
+        string? usageReadConnection = null, string? supportConnection = null, string? authorizationReadConnection = null) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseSetting("Mailer:Endpoints:PortalEnabled", "true");
@@ -247,6 +247,8 @@ public sealed class PortalEndpointTests
                 builder.UseSetting("ConnectionStrings:MailerPortalUsageRead", usageReadConnection);
             if (supportConnection is not null)
                 builder.UseSetting("ConnectionStrings:MailerPortalSupport", supportConnection);
+            if (authorizationReadConnection is not null)
+                builder.UseSetting("ConnectionStrings:MailerPortalAuthorizationRead", authorizationReadConnection);
             if (fixture is null)
                 return;
 
@@ -255,7 +257,8 @@ public sealed class PortalEndpointTests
                 services.AddSingleton(fixture);
                 services.AddAuthentication().AddScheme<AuthenticationSchemeOptions, FixtureSession>(SessionScheme, _ => { });
                 services.AddSingleton<IApiCredentialLookup>(fixture);
-                services.AddSingleton<IPortalGrantResolver>(fixture);
+                if (authorizationReadConnection is null)
+                    services.AddSingleton<IPortalGrantResolver>(fixture);
                 if (supportConnection is null)
                     services.AddSingleton<IPortalSupportReader>(fixture);
                 services.AddSingleton<DomainEndpoints.IDomainChallengePort>(fixture);
@@ -279,7 +282,8 @@ public sealed class PortalEndpointTests
     {
         protected override Task<AuthenticateResult> HandleAuthenticateAsync() => Task.FromResult(fixture.Authenticated
             ? AuthenticateResult.Success(new AuthenticationTicket(
-                new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "fixture-session")], Scheme.Name)),
+                fixture.Principal ?? new ClaimsPrincipal(
+                    new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "fixture-session")], Scheme.Name)),
                 Scheme.Name))
             : AuthenticateResult.NoResult());
     }
@@ -289,6 +293,7 @@ public sealed class PortalEndpointTests
         IUsageQueryReader, ISuppressionQueryReader
     {
         public bool Authenticated { get; set; } = true;
+        public ClaimsPrincipal? Principal { get; set; }
         public PortalGrant? Grant { get; set; } = new(Project, "fixture-project-member", CustomerProjectRole.Viewer);
         public DomainChallenge? Domain { get; set; }
         public SuppressionRecord? Suppression { get; set; }
@@ -378,6 +383,134 @@ public sealed class PortalEndpointTests
 public sealed class PostgresPortalEndpointTests(IntakeMigrationFixture database) : IClassFixture<IntakeMigrationFixture>
 {
     [Fact]
+    public async Task AuthenticationUsesCurrentServerSelectionMembershipAndExplicitCapabilities()
+    {
+        await database.ResetAsync();
+        if (!await database.ScalarAsync<bool>("SELECT to_regclass('mailer_domain_challenges') IS NOT NULL;"))
+            await database.ExecuteAsync(database.ReadMigration("013_domain_challenge.sql"));
+        await database.ExecuteAsync(database.ReadMigration("015_customers.sql"));
+        await database.ExecuteAsync(database.ReadMigration("020_portal_session_selections.sql"));
+        await database.ExecuteAsync("""
+            INSERT INTO mailer_customer_projects
+                (id, tenant_id, project_id, display_name, onboarding_mode, project_state, external_activation_enabled,
+                 external_activation_approval_ref, external_activated_by, external_activated_at, created_by, created_at)
+            VALUES ('35000000-0000-4000-8000-000000000001', 'acme', 'billing', 'Fixture customer', 'InviteOnly',
+                    'Active', true, 'fixture-approval', 'fixture-owner', now(), 'fixture-owner', now());
+            INSERT INTO mailer_customer_roles
+                (id, customer_project_id, tenant_id, project_id, member_id, role, status, invited_by, invited_at, accepted_at)
+            VALUES ('35000000-0000-4000-8000-000000000002', '35000000-0000-4000-8000-000000000001', 'acme',
+                    'billing', 'fixture-member', 'Viewer', 'Active', 'fixture-owner', now(), now());
+            INSERT INTO mailer_portal_session_selections
+                (id, identity_issuer, identity_subject, actor_id, tenant_id, app_id, stream_id, is_support_operator,
+                 can_read_project_log, valid_from, expires_at)
+            VALUES
+                ('35000000-0000-4000-8000-000000000003', 'https://identity.example.invalid', 'member-a',
+                 'fixture-member', 'acme', 'billing', 'transactional', false, false, now() - interval '5 minutes',
+                 now() + interval '1 hour'),
+                ('35000000-0000-4000-8000-000000000004', 'https://identity.example.invalid', 'operator-b',
+                 'fixture-operator', 'acme', 'billing', 'transactional', true, false, now() - interval '5 minutes',
+                 now() + interval '1 hour');
+            """);
+
+        var selected = Scope.Create(TenantId.Create("acme"), AppId.Create("billing"), StreamId.Create("transactional"));
+        const string issuer = "https://identity.example.invalid";
+        const string memberHandle = "35000000-0000-4000-8000-000000000003";
+        const string operatorHandle = "35000000-0000-4000-8000-000000000004";
+        static ClaimsPrincipal Session(string sessionIssuer, string subject, string handle) => new(new ClaimsIdentity(
+        [
+            new Claim(ClaimTypes.NameIdentifier, subject, ClaimValueTypes.String, sessionIssuer),
+            new Claim(SessionSelectionClaimType, handle, ClaimValueTypes.String, sessionIssuer),
+        ], SessionScheme));
+
+        var auth = new PortalEndpointTests.Fixture { Authenticated = false, UsageResponseScope = selected };
+        var readConnection = new NpgsqlConnectionStringBuilder(database.ConnectionString)
+        {
+            Options = "-c default_transaction_read_only=on",
+        }.ConnectionString;
+        using var host = PortalEndpointTests.Host(auth, authorizationReadConnection: readConnection);
+        using var http = host.CreateClient();
+        const string usage = BasePath + "/usage";
+        const string events = BasePath + "/events";
+        string support = BasePath + $"/support/cases/{auth.CaseId:D}";
+        async Task Expect(HttpStatusCode status, string path)
+        {
+            using var response = await http.GetAsync(path);
+            Assert.Equal(status, response.StatusCode);
+        }
+
+        await Expect(HttpStatusCode.Unauthorized, usage);
+        auth.Authenticated = true;
+        auth.Principal = Session(issuer, "member-a", memberHandle);
+        await Expect(HttpStatusCode.OK, usage);
+        Assert.Equal(selected, auth.LastUsageQuery?.Scope);
+        await Expect(HttpStatusCode.Forbidden, events);
+        await Expect(HttpStatusCode.Forbidden, support);
+        auth.Principal = Session("https://wrong-issuer.example.invalid", "member-a", memberHandle);
+        await Expect(HttpStatusCode.Forbidden, usage);
+        auth.Principal = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim(ClaimTypes.NameIdentifier, "member-a", ClaimValueTypes.String, issuer),
+            new Claim(SessionSelectionClaimType, memberHandle, ClaimValueTypes.String, "https://wrong-issuer.example.invalid"),
+        ], SessionScheme));
+        await Expect(HttpStatusCode.Forbidden, usage);
+        auth.Principal = Session(issuer, "member-a", operatorHandle);
+        await Expect(HttpStatusCode.Forbidden, usage);
+
+        var duplicate = Session(issuer, "member-a", memberHandle);
+        ((ClaimsIdentity)duplicate.Identity!).AddClaim(new Claim(
+            SessionSelectionClaimType, operatorHandle, ClaimValueTypes.String, issuer));
+        auth.Principal = duplicate;
+        await Expect(HttpStatusCode.Forbidden, usage);
+        var multipleIdentities = Session(issuer, "member-a", memberHandle);
+        multipleIdentities.AddIdentities(Session(issuer, "operator-b", operatorHandle).Identities);
+        auth.Principal = multipleIdentities;
+        await Expect(HttpStatusCode.Forbidden, usage);
+
+        auth.Principal = Session(issuer, "operator-b", operatorHandle);
+        await Expect(HttpStatusCode.Forbidden, usage);
+        await Expect(HttpStatusCode.Forbidden, events);
+        await Expect(HttpStatusCode.NotFound, support);
+
+        auth.Principal = Session(issuer, "member-a", memberHandle);
+        await database.ExecuteAsync("""
+            UPDATE mailer_portal_session_selections SET can_read_project_log = true
+            WHERE id = '35000000-0000-4000-8000-000000000003';
+            """);
+        await Expect(HttpStatusCode.OK, events);
+        await database.ExecuteAsync("""
+            UPDATE mailer_customer_projects SET external_activation_enabled = false,
+                external_activation_approval_ref = NULL, external_activated_by = NULL, external_activated_at = NULL
+            WHERE id = '35000000-0000-4000-8000-000000000001';
+            """);
+        await Expect(HttpStatusCode.Forbidden, usage);
+        await database.ExecuteAsync("""
+            UPDATE mailer_customer_projects SET external_activation_enabled = true,
+                external_activation_approval_ref = 'fixture-approval', external_activated_by = 'fixture-owner',
+                external_activated_at = now()
+            WHERE id = '35000000-0000-4000-8000-000000000001';
+            UPDATE mailer_customer_roles SET status = 'Revoked', revoked_by = 'fixture-owner', revoked_at = now()
+            WHERE member_id = 'fixture-member';
+            """);
+        await Expect(HttpStatusCode.Forbidden, usage);
+
+        await database.ExecuteAsync("""
+            UPDATE mailer_portal_session_selections SET revoked_at = now()
+            WHERE id = '35000000-0000-4000-8000-000000000004';
+            """);
+        auth.Principal = Session(issuer, "operator-b", operatorHandle);
+        await Expect(HttpStatusCode.Forbidden, support);
+
+        using var unconfigured = PortalEndpointTests.Host(auth, authorizationReadConnection: string.Empty);
+        using var unconfiguredHttp = unconfigured.CreateClient();
+        using var unavailable = await unconfiguredHttp.GetAsync(usage);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailable.StatusCode);
+        using var withoutScheme = PortalEndpointTests.Host(null, authorizationReadConnection: readConnection);
+        using var withoutSchemeHttp = withoutScheme.CreateClient();
+        using var noScheme = await withoutSchemeHttp.GetAsync(usage);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, noScheme.StatusCode);
+    }
+
+    [Fact]
     public async Task SupportRouteReturnsOnlyTheAssignedCaseWithACommittedAudit()
     {
         await database.ResetAsync();
@@ -455,7 +588,8 @@ public sealed class PostgresPortalEndpointTests(IntakeMigrationFixture database)
     public async Task DomainStatusUsesItsOwnReadOnlyPostgresReader()
     {
         await database.ResetAsync();
-        await database.ExecuteAsync(database.ReadMigration("013_domain_challenge.sql"));
+        if (!await database.ScalarAsync<bool>("SELECT to_regclass('mailer_domain_challenges') IS NOT NULL;"))
+            await database.ExecuteAsync(database.ReadMigration("013_domain_challenge.sql"));
         var tenant = TenantId.Create("acme");
         var app = AppId.Create("billing");
         var stream = StreamId.Create("transactional");
