@@ -1,4 +1,5 @@
 using System.Data.Common;
+using Mailer.Api.Endpoints;
 using Mailer.Application.Suppression;
 using Mailer.Domain.Suppression;
 using Mailer.Domain.Tenancy;
@@ -7,7 +8,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Mailer.Api.Hosting;
 
-internal sealed class PostgresSuppressionQueryReader(MailerDbContext context) : ISuppressionQueryReader, IAsyncDisposable
+internal sealed class PostgresSuppressionQueryReader(MailerDbContext context)
+    : PortalEndpoints.IPortalSuppressionPageReader, IAsyncDisposable
 {
     private readonly SuppressionStore _store = new(context);
 
@@ -23,6 +25,11 @@ internal sealed class PostgresSuppressionQueryReader(MailerDbContext context) : 
 
     public Task<SuppressionRecord?> FindByIdAsync(Guid id, Scope scope, CancellationToken cancellationToken = default) =>
         ReadAsync(() => _store.FindByIdAsync(id, scope, cancellationToken));
+
+    public Task<IReadOnlyList<SuppressionRecord>> ReadPageAsync(
+        Scope scope, SuppressionReason? reason, (DateTimeOffset CreatedAt, Guid Id)? after, int limit,
+        CancellationToken cancellationToken) =>
+        ReadAsync(() => _store.ListPageAsync(scope, reason, after, limit, cancellationToken));
 
     public ValueTask DisposeAsync() => context.DisposeAsync();
 

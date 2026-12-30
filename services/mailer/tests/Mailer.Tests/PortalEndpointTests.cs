@@ -43,6 +43,7 @@ public sealed class PortalEndpointTests
         using var factory = new WebApplicationFactory<Program>();
         using var http = factory.CreateClient();
         Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync(BasePath + "/usage")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync(BasePath + "/suppressions")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await http.GetAsync("/health")).StatusCode);
     }
 
@@ -225,10 +226,12 @@ public sealed class PortalEndpointTests
         Assert.Equal(3, result.EnumerateObject().Count());
     }
 
-    private static WebApplicationFactory<Program> Host(Fixture? fixture) =>
+    internal static WebApplicationFactory<Program> Host(Fixture? fixture, string? suppressionReadConnection = null) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseSetting("Mailer:Endpoints:PortalEnabled", "true");
+            if (suppressionReadConnection is not null)
+                builder.UseSetting("ConnectionStrings:MailerSuppressionRead", suppressionReadConnection);
             if (fixture is null)
                 return;
 
@@ -242,7 +245,8 @@ public sealed class PortalEndpointTests
                 services.AddSingleton<DomainEndpoints.IDomainChallengePort>(fixture);
                 services.AddSingleton<EventQueryEndpoints.IEventQueryReader>(fixture);
                 services.AddSingleton<IUsageQueryReader>(fixture);
-                services.AddSingleton<ISuppressionQueryReader>(fixture);
+                if (suppressionReadConnection is null)
+                    services.AddSingleton<ISuppressionQueryReader>(fixture);
             });
         });
 
@@ -257,7 +261,7 @@ public sealed class PortalEndpointTests
             : AuthenticateResult.NoResult());
     }
 
-    private sealed class Fixture : IPortalGrantResolver, IPortalSupportReader, IApiCredentialLookup,
+    internal sealed class Fixture : IPortalGrantResolver, IPortalSupportReader, IApiCredentialLookup,
         DomainEndpoints.IDomainChallengePort, EventQueryEndpoints.IEventQueryReader, IUsageQueryReader, ISuppressionQueryReader
     {
         public bool Authenticated { get; set; } = true;

@@ -175,9 +175,17 @@ public sealed class SuppressionStore
     /// rows; global enforcement rows are excluded from tenant-scoped inventory), ordered
     /// deterministically by creation time and id, bounded by <paramref name="limit"/>.
     /// </summary>
-    public async Task<IReadOnlyList<SuppressionRecord>> ListAsync(
+    public Task<IReadOnlyList<SuppressionRecord>> ListAsync(
         Scope scope,
         int limit = DefaultQueryLimit,
+        CancellationToken cancellationToken = default) =>
+        ListPageAsync(scope, null, null, limit, cancellationToken);
+
+    public async Task<IReadOnlyList<SuppressionRecord>> ListPageAsync(
+        Scope scope,
+        SuppressionReason? reason,
+        (DateTimeOffset CreatedAt, Guid Id)? after,
+        int limit,
         CancellationToken cancellationToken = default)
     {
         if (scope == default)
@@ -200,15 +208,21 @@ public sealed class SuppressionStore
             SELECT id, scope_kind, tenant_id, app_id, stream_id, recipient, reason,
                    source_namespace, source_event_id, created_at
             FROM mailer_suppressions
-            WHERE (scope_kind = 'tenant' AND tenant_id = @tenant_id)
+            WHERE ((scope_kind = 'tenant' AND tenant_id = @tenant_id)
                OR (scope_kind = 'app' AND tenant_id = @tenant_id AND app_id = @app_id)
-               OR (scope_kind = 'stream' AND tenant_id = @tenant_id AND app_id = @app_id AND stream_id = @stream_id)
+               OR (scope_kind = 'stream' AND tenant_id = @tenant_id AND app_id = @app_id AND stream_id = @stream_id))
+              AND (@reason IS NULL OR reason = @reason)
+              AND (@after_time IS NULL OR (created_at, id) > (@after_time, @after_id))
             ORDER BY created_at, id
             LIMIT @limit
             """,
             database);
 
         AddScopeParameters(command, scope);
+        command.Parameters.Add("@reason", NpgsqlDbType.Text).Value = reason is { } value ? ReasonText(value) : DBNull.Value;
+        command.Parameters.Add("@after_time", NpgsqlDbType.TimestampTz).Value =
+            after is { } position ? position.CreatedAt.ToUniversalTime() : DBNull.Value;
+        command.Parameters.Add("@after_id", NpgsqlDbType.Uuid).Value = after is { } marker ? marker.Id : DBNull.Value;
         command.Parameters.Add("@limit", NpgsqlDbType.Integer).Value = limit;
 
         return await ReadRecordsAsync(command, cancellationToken).ConfigureAwait(false);

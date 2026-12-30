@@ -18,6 +18,8 @@ public static class PortalEndpoints
     public const string BasePath = "/v1/portal";
     public const string SessionScheme = "MailerPortalSession";
     internal const string SkipApiKeyScheme = "MailerPortalSkipApiKey";
+    private const int DefaultSuppressionPageSize = 25;
+    private const int MaxSuppressionPageSize = 100;
 
     internal static string? SelectDefaultAuthentication(HttpContext context) =>
         context.GetEndpoint()?.Metadata.GetMetadata<PortalRoute>() is null ? null : SkipApiKeyScheme;
@@ -67,6 +69,15 @@ public static class PortalEndpoints
             Guid caseId, string actorId, TenantId tenant, AppId app, CancellationToken cancellationToken);
     }
 
+    internal interface IPortalSuppressionPageReader : ISuppressionQueryReader
+    {
+        Task<IReadOnlyList<SuppressionRecord>> ReadPageAsync(
+            Scope scope, SuppressionReason? reason, (DateTimeOffset CreatedAt, Guid Id)? after, int limit,
+            CancellationToken cancellationToken);
+    }
+
+    private sealed record SuppressionItem(Guid Id, string Reason, DateTimeOffset CreatedAt, string MaskedRecipient);
+
     private enum Access { Member, ProjectLog, Support }
 
     public static IEndpointRouteBuilder MapPortalEndpoints(this IEndpointRouteBuilder endpoints)
@@ -75,6 +86,7 @@ public static class PortalEndpoints
         group.MapGet("/domains/{id:guid}", ReadDomainAsync).AddEndpointFilter(Authorize(Access.Member));
         group.MapGet("/events", ReadEventsAsync).AddEndpointFilter(Authorize(Access.ProjectLog));
         group.MapGet("/usage", ReadUsageAsync).AddEndpointFilter(Authorize(Access.Member));
+        group.MapGet("/suppressions", ReadSuppressionsAsync).AddEndpointFilter(Authorize(Access.Member));
         group.MapGet("/suppressions/{id:guid}", ReadSuppressionAsync).AddEndpointFilter(Authorize(Access.Member));
         group.MapGet("/support/cases/{id:guid}", ReadSupportAsync).AddEndpointFilter(Authorize(Access.Support));
         return endpoints;
@@ -249,6 +261,63 @@ public static class PortalEndpoints
         });
     }
 
+    private static async Task<IResult> ReadSuppressionsAsync(
+        string? reason, string? cursor, int? limit, HttpContext context, CancellationToken cancellationToken)
+    {
+        if (!AcceptsQuery(context, "reason", "cursor", "limit") || limit is < 1 or > MaxSuppressionPageSize || cursor?.Length > 4096)
+            return BadQuery(context);
+
+        SuppressionReason? selectedReason = null;
+        if (reason is not null)
+        {
+            if (!SuppressionRecord.TryParseReason(reason, out var value))
+                return BadQuery(context);
+            selectedReason = value;
+        }
+
+        var scope = context.Features.Get<PortalGrant>()!.Scope;
+        var protection = context.RequestServices.GetService<IDataProtectionProvider>();
+        if (context.RequestServices.GetService<ISuppressionQueryReader>() is not IPortalSuppressionPageReader reader ||
+            protection is null)
+            return Unavailable(context);
+
+        var protector = protection.CreateProtector("Mailer.Portal.SuppressionCursor.v1",
+            scope.Tenant.Value, scope.App.Value, scope.Stream.Value, selectedReason?.ToString() ?? "all");
+        (DateTimeOffset CreatedAt, Guid Id)? after = null;
+        if (cursor is not null)
+        {
+            string token;
+            try
+            {
+                token = protector.Unprotect(cursor);
+            }
+            catch (CryptographicException)
+            {
+                return BadQuery(context);
+            }
+
+            if (!EventPageCursor.TryParse(token, out var marker) || marker is null ||
+                !Guid.TryParseExact(marker.EventId, "D", out var id) || id == Guid.Empty)
+                return BadQuery(context);
+            after = (marker.Timestamp, id);
+        }
+
+        var pageSize = limit ?? DefaultSuppressionPageSize;
+        var records = await reader.ReadPageAsync(scope, selectedReason, after, pageSize + 1, cancellationToken);
+        if (records.Count > pageSize + 1 || records.Any(record =>
+            !IsVisibleSuppression(record, scope) || (selectedReason is { } filter && record.Reason != filter)))
+            return Unavailable(context);
+
+        var hasMore = records.Count > pageSize;
+        var last = hasMore ? records[pageSize - 1] : null;
+        return Results.Ok(new
+        {
+            items = records.Take(pageSize).Select(ProjectSuppression).ToArray(),
+            nextCursor = last is null ? null : protector.Protect(EventPageCursor.Create(last.CreatedAt, last.Id.ToString("D")).Encode()),
+            hasMore,
+        });
+    }
+
     private static async Task<IResult> ReadSuppressionAsync(Guid id, HttpContext context, CancellationToken cancellationToken)
     {
         if (!AcceptsQuery(context))
@@ -259,17 +328,17 @@ public static class PortalEndpoints
             return Unavailable(context);
 
         var record = await reader.FindByIdAsync(id, scope, cancellationToken);
-        if (record is null || record.Id != id || record.ScopeKind == SuppressionScopeKind.Global || !record.AppliesTo(scope))
+        if (record is null || record.Id != id || !IsVisibleSuppression(record, scope))
             return NotFound(context);
 
-        return Results.Ok(new
-        {
-            record.Id,
-            reason = record.Reason.ToString(),
-            record.CreatedAt,
-            maskedRecipient = SuppressionQuery.MaskRecipient(record.Recipient),
-        });
+        return Results.Ok(ProjectSuppression(record));
     }
+
+    private static bool IsVisibleSuppression(SuppressionRecord record, Scope scope) =>
+        record.ScopeKind != SuppressionScopeKind.Global && record.AppliesTo(scope);
+
+    private static SuppressionItem ProjectSuppression(SuppressionRecord record) =>
+        new(record.Id, record.Reason.ToString(), record.CreatedAt, SuppressionQuery.MaskRecipient(record.Recipient));
 
     private static async Task<IResult> ReadSupportAsync(Guid id, HttpContext context, CancellationToken cancellationToken)
     {
