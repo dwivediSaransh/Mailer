@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Mailer.Domain.Billing;
 using Mailer.Domain.Tenancy;
+using Mailer.Domain.Usage;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
@@ -43,12 +44,18 @@ public sealed class BillingStore(MailerDbContext context)
 
         const string sql = """
             WITH requested AS (
-                SELECT * FROM unnest(@facts::uuid[], @versions::text[], @rates::bigint[])
-                    AS input(usage_fact_id, price_version, unit_micros)
+                SELECT * FROM unnest(@facts::uuid[], @sources::text[], @events::text[], @recipients::text[],
+                    @digests::text[], @times::timestamptz[], @versions::text[], @rates::bigint[])
+                    AS input(usage_fact_id, source_namespace, source_event_id, recipient_key, payload_digest,
+                        occurred_at, price_version, unit_micros)
             ), billable AS (
-                SELECT requested.* FROM requested JOIN mailer_usage_facts AS fact ON fact.id = requested.usage_fact_id
+                SELECT requested.usage_fact_id, requested.price_version, requested.unit_micros
+                FROM requested JOIN mailer_usage_facts AS fact ON fact.id = requested.usage_fact_id
                 WHERE fact.tenant_id = @tenant AND fact.app_id = @app AND fact.stream_id = @stream
                   AND fact.category = 'accepted' AND fact.occurred_at >= @start AND fact.occurred_at < @stop
+                  AND fact.source_namespace = requested.source_namespace AND fact.source_event_id = requested.source_event_id
+                  AND fact.recipient_key = requested.recipient_key AND fact.payload_digest = requested.payload_digest
+                  AND fact.occurred_at = requested.occurred_at
             ), verified AS (
                 SELECT count(*) AS units, coalesce(sum(unit_micros), 0) AS gross FROM billable
                 HAVING count(DISTINCT usage_fact_id) = @units AND count(*) = @units
@@ -68,7 +75,7 @@ public sealed class BillingStore(MailerDbContext context)
             """;
 
         var charges = invoice.Charges.ToArray();
-        if (charges.Any(charge => charge is null || charge.Usage.Scope != invoice.Scope
+        if (charges.Any(charge => charge is null || charge.Usage.Scope != invoice.Scope || charge.Usage.Category != UsageCategory.Accepted
                 || charge.Price.Version.Length > 128 || charge.Price.Version.Any(char.IsControl)))
             return false;
 
@@ -76,6 +83,11 @@ public sealed class BillingStore(MailerDbContext context)
         await database.OpenAsync(ct).ConfigureAwait(false);
         await using var command = ScopedCommand(database, sql, invoice.Scope, invoice.Id);
         command.Parameters.AddWithValue("facts", charges.Select(charge => charge.Usage.Id).ToArray());
+        command.Parameters.AddWithValue("sources", charges.Select(charge => charge.Usage.SourceNamespace).ToArray());
+        command.Parameters.AddWithValue("events", charges.Select(charge => charge.Usage.SourceEventId).ToArray());
+        command.Parameters.AddWithValue("recipients", charges.Select(charge => charge.Usage.RecipientKey).ToArray());
+        command.Parameters.AddWithValue("digests", charges.Select(charge => charge.Usage.PayloadDigest).ToArray());
+        command.Parameters.AddWithValue("times", charges.Select(charge => charge.Usage.OccurredAt.ToUniversalTime()).ToArray());
         command.Parameters.AddWithValue("versions", charges.Select(charge => charge.Price.Version).ToArray());
         command.Parameters.AddWithValue("rates", charges.Select(charge => charge.Price.UnitPriceMicros).ToArray());
         command.Parameters.AddWithValue("start", invoice.From);

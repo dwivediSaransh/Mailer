@@ -81,6 +81,22 @@ public sealed class BillingReconciliationTests(IntakeMigrationFixture fixture) :
         {
             Charges = new[] { firstCharge, Charge(new OverageMeter(Other, 80), foreign, "renewed", 80) }
         }));
+
+        UsageFact[] inconsistent =
+        [
+            UsageFact.Create(first.Id, Owner, first.SourceNamespace, "different-event", first.RecipientKey,
+                first.Category, first.PayloadDigest, first.OccurredAt),
+            UsageFact.Create(first.Id, Owner, first.SourceNamespace, first.SourceEventId, first.RecipientKey,
+                first.Category, "different-digest", first.OccurredAt),
+            UsageFact.Create(first.Id, Owner, first.SourceNamespace, first.SourceEventId, first.RecipientKey,
+                first.Category, first.PayloadDigest, first.OccurredAt.AddMinutes(1))
+        ];
+        foreach (var substitute in inconsistent)
+            Assert.False(await store.RecordInvoiceAsync(invoice with
+            {
+                Charges = new[] { Charge(new OverageMeter(Owner, 40), substitute, "original", 40), secondCharge }
+            }));
+
         Assert.Null(await store.GetInvoiceAsync(Owner, invoice.Id));
         Assert.True(await store.RecordInvoiceAsync(invoice));
         Assert.False(await store.RecordInvoiceAsync(invoice));
