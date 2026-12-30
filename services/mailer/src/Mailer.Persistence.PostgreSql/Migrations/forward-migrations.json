@@ -93,6 +93,10 @@
     {
       "file": "022_route_versions.sql",
       "sha256": "888883193a4b5f3abd9b813eee9d7452bca01b0491897f337a68fa5b704bc747"
+    },
+    {
+      "file": "023_rendered_payload_message_scope.sql",
+      "sha256": "c00b29f2359710237642c9c6fb4a9feb93badab8de0b47ad3f71e21dc1d72e13"
     }
   ],
   "rollbackOnly": [

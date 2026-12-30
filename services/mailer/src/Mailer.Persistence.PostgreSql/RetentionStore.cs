@@ -62,6 +62,9 @@ public sealed record RetentionAuditRecord(
     DateTimeOffset CutoffAt,
     DateTimeOffset RecordedAt);
 
+/// <summary>The stored ciphertext and its opaque key reference, retrieved within the message scope.</summary>
+public sealed record EncryptedRenderedPayload(ReadOnlyMemory<byte> Ciphertext, string KeyId, DateTimeOffset RenderedAt);
+
 /// <summary>
 /// Result of one transactional <see cref="RetentionStore.ExpireEligiblePayloadAsync"/> call.
 /// </summary>
@@ -94,10 +97,13 @@ public sealed class RetentionStore
             message_id, tenant_id, app_id, stream_id,
             encrypted_payload, key_id, rendered_at,
             is_held, hold_reason, created_at)
-        VALUES (
-            @message_id, @tenant_id, @app_id, @stream_id,
+        SELECT m.id, m.tenant_id, m.app_id, m.stream_id,
             @encrypted_payload, @key_id, @rendered_at,
-            @is_held, @hold_reason, @created_at);
+            @is_held, @hold_reason, @created_at
+        FROM mailer_messages m
+        WHERE m.id = @message_id AND m.tenant_id = @tenant_id
+          AND m.app_id = @app_id AND m.stream_id = @stream_id
+        FOR KEY SHARE OF m;
         """;
 
     private const string LockPayloadSql = """
@@ -167,16 +173,16 @@ public sealed class RetentionStore
         ORDER BY recorded_at ASC, id ASC;
         """;
 
-    private const string HasPayloadSql = """
-        SELECT EXISTS (
-            SELECT 1
-            FROM mailer_rendered_payloads
-            WHERE message_id = @message_id
-              AND tenant_id = @tenant_id
-              AND app_id = @app_id
-              AND stream_id = @stream_id
-        );
+    private const string ScopedPayloadFilter = """
+        FROM mailer_rendered_payloads p
+        INNER JOIN mailer_messages m
+          ON (m.id, m.tenant_id, m.app_id, m.stream_id) = (p.message_id, p.tenant_id, p.app_id, p.stream_id)
+        WHERE p.message_id = @message_id AND p.tenant_id = @tenant_id
+          AND p.app_id = @app_id AND p.stream_id = @stream_id
         """;
+
+    private const string HasPayloadSql = "SELECT EXISTS (SELECT 1 " + ScopedPayloadFilter + ");";
+    private const string ReadPayloadSql = "SELECT p.encrypted_payload, p.key_id, p.rendered_at " + ScopedPayloadFilter + ";";
 
     private readonly MailerDbContext _context;
 
@@ -247,7 +253,10 @@ public sealed class RetentionStore
         cmd.Parameters.Add("@hold_reason", NpgsqlDbType.Text).Value = (object?)holdReason?.Trim() ?? DBNull.Value;
         cmd.Parameters.Add("@created_at", NpgsqlDbType.TimestampTz).Value = renderedAt;
 
-        await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        if (await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
+        {
+            throw new InvalidOperationException("The rendered payload has no message in the supplied scope.");
+        }
     }
 
     /// <summary>
@@ -560,6 +569,11 @@ public sealed class RetentionStore
         Scope expectedScope,
         CancellationToken cancellationToken = default)
     {
+        if (messageId == Guid.Empty || expectedScope == default)
+        {
+            return false;
+        }
+
         var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(HasPayloadSql, connection);
         cmd.Parameters.Add("@message_id", NpgsqlDbType.Uuid).Value = messageId;
@@ -567,6 +581,27 @@ public sealed class RetentionStore
 
         object? scalar = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
         return scalar is true;
+    }
+
+    /// <summary>Reads the opaque encrypted payload only when both records match the supplied scope.</summary>
+    public async Task<EncryptedRenderedPayload?> ReadEncryptedPayloadAsync(
+        Guid messageId, Scope expectedScope, CancellationToken cancellationToken = default)
+    {
+        if (messageId == Guid.Empty || expectedScope == default)
+        {
+            return null;
+        }
+
+        var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand(ReadPayloadSql, connection);
+        cmd.Parameters.Add("@message_id", NpgsqlDbType.Uuid).Value = messageId;
+        AddScopeParameters(cmd, expectedScope);
+
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
+            ? new EncryptedRenderedPayload(reader.GetFieldValue<byte[]>(0), reader.GetString(1),
+                reader.GetFieldValue<DateTimeOffset>(2))
+            : null;
     }
 
     private async Task<NpgsqlConnection> OpenConnectionAsync(CancellationToken cancellationToken)
