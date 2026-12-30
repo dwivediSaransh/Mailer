@@ -249,7 +249,7 @@ public static class PortalEndpoints
             return BadQuery(context);
         }
 
-        var reader = context.RequestServices.GetService<IUsageQueryReader>();
+        var reader = context.RequestServices.GetKeyedService<IUsageQueryReader>(typeof(PortalEndpoints));
         if (reader is null)
             return Unavailable(context);
 

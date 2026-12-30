@@ -101,6 +101,12 @@ if (portalEnabled &&
 {
     PostgresPortalDomainStatusReader.Register(builder.Services, domainReadConnection);
 }
+if (portalEnabled &&
+    builder.Configuration.GetConnectionString("MailerPortalUsageRead") is { } usageReadConnection &&
+    !string.IsNullOrWhiteSpace(usageReadConnection))
+{
+    PostgresPortalUsageQueryReader.Register(builder.Services, usageReadConnection);
+}
 
 var app = builder.Build();
 
