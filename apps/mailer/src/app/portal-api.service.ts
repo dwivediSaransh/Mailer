@@ -46,6 +46,16 @@ export interface DeliveryLogPage {
   hasMore: boolean;
 }
 
+export interface FeedbackHealthSummary {
+  fromInclusive: string;
+  toExclusive: string;
+  latestObservedAt: string | null;
+  remoteAccepted: number;
+  delays: number;
+  bounces: number;
+  complaints: number;
+}
+
 export type PortalRead<T> =
   | { kind: 'idle' | 'loading' | 'empty' | 'denied' | 'unavailable' }
   | { kind: 'ready'; value: T };
@@ -70,6 +80,10 @@ export function readPortal<T>(
 @Injectable({ providedIn: 'root' })
 export class PortalApiService {
   private readonly http = inject(HttpClient);
+
+  readFeedbackHealth(): Observable<PortalRead<FeedbackHealthSummary>> {
+    return readPortal(this.http.get<FeedbackHealthSummary>('/v1/portal/feedback-health'));
+  }
 
   readDomain(id: string): Observable<PortalRead<DomainStatus>> {
     return readPortal(this.http.get<DomainStatus>(`/v1/portal/domains/${encodeURIComponent(id)}`), { missingAsEmpty: true });
