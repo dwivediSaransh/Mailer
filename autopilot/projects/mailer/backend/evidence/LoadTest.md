@@ -41,4 +41,26 @@ On December 30, 2026, `.\scripts\local-load.ps1 -SustainedSeconds 10 -BurstSecon
 | Sustained | 100 | 100 | 100 | 0 | 423.62 ms |
 | Burst | 150 | 73 | 73 | 77 | 4,000.57 ms |
 
-The immediate post-run Windows CPU sample was 79%. The smoke missed the stated latency and burst targets. Repeat the bounded smoke when the local fixture has capacity for the load. A passing smoke qualifies the host for a fresh full run at the original rates and durations.
+The immediate post-run Windows CPU sample was 79%. The smoke missed the stated latency and burst targets.
+
+### Full run after the Windows sleep fix
+
+The two rates passed in the preceding 13-second smoke with p95 of 42.46 ms sustained and 65.47 ms burst. The full run started at `2026-12-30T03:45:51Z` from `8d31e3920bb915db8c555d0dbbd87a1dcf2df0c4` with script SHA-256 `af7631f1fc0b70f1e8f48009ff32266da333ff2b218590974b860cf1e19cb645`. The harness built with zero warnings and errors and exited 1. Neither phase reported a host interruption. The fixture persisted 17,717 rows in each of messages, recipients, quota reservations, and outbox, including the three warmup requests. Every request that reached the server received HTTP 202.
+
+| Phase | Offered | Sent | Accepted | Missed | Observed requests/sec | p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sustained | 18,000 | 17,214 | 17,214 | 786 | 9.56 | 2,387.09 ms |
+| Burst | 500 | 500 | 500 | 0 | 50 | 875.87 ms |
+
+The full run missed the sustained rate and both latency targets. The shared test container reported no restarts or out-of-memory kill. The result does not isolate the source of intake delay.
+
+### Bounded diagnostic run
+
+The harness now distinguishes elapsed scheduling slots, missed slots at the 32-request sender limit, and slots left unattempted after an interruption. It records peak in-flight requests and uses the same acceptance criteria. The 10-second sustained and 3-second burst diagnostic at script SHA-256 `98d143b5f0e79d53854b6896861ad44e8223fa16797a6df685385f2d6d15bd80` built with zero warnings and errors and exited 1.
+
+| Phase | Offered | Accepted | Scheduler misses | Sender capacity misses | Interrupted slots | Peak in flight | p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sustained | 100 | 100 | 0 | 0 | 0 | 3 | 224.92 ms |
+| Burst | 150 | 74 | 16 | 60 | 0 | 32 | 4,236.05 ms |
+
+All 174 requests reached HTTP 202. Including three warmups, 177 rows appeared in each of the four persistence counts. Sender saturation accounted for 60 of 76 burst misses in this short run. Resume full qualification after a measured correction in the intake path or a qualified change to the test host. Keep the original source checkpoint and logs.

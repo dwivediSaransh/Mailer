@@ -191,6 +191,9 @@ static async Task<Phase> MeasureAsync(HttpClient client, object body, string nam
     var clock = Stopwatch.StartNew();
     double lastSlot = 0;
     double longestSchedulingGap = 0;
+    int schedulerMisses = 0;
+    int senderCapacityMisses = 0;
+    int peakInFlight = 0;
     for (int slot = 0; slot < offered; slot++)
     {
         double scheduled = slot * interval;
@@ -208,14 +211,23 @@ static async Task<Phase> MeasureAsync(HttpClient client, object body, string nam
         if (longestSchedulingGap > 5_000)
             break;
 
-        pending.RemoveAll(task => task.IsCompleted);
         // There is no catch-up queue after a missed slot or a saturated sender.
-        if (pending.Count == maxInFlight || elapsed >= scheduled + interval)
+        if (elapsed >= scheduled + interval)
+        {
+            schedulerMisses++;
             continue;
+        }
+        pending.RemoveAll(task => task.IsCompleted);
+        if (pending.Count == maxInFlight)
+        {
+            senderCapacityMisses++;
+            continue;
+        }
 
         var request = SendAsync(client, body, TimeSpan.FromSeconds(30));
         tasks.Add(request);
         pending.Add(request);
+        peakInFlight = Math.Max(peakInFlight, pending.Count);
     }
 
     var samples = await Task.WhenAll(tasks);
@@ -223,9 +235,11 @@ static async Task<Phase> MeasureAsync(HttpClient client, object body, string nam
     double? p95 = durations.Length == 0 ? null : durations[(int)Math.Ceiling(durations.Length * 0.95) - 1];
     int accepted = samples.Count(sample => sample.Accepted);
     int missed = offered - samples.Length;
+    int interruptedSlots = missed - schedulerMisses - senderCapacityMisses;
     double elapsedSeconds = clock.Elapsed.TotalSeconds;
     bool interrupted = longestSchedulingGap > 5_000 || elapsedSeconds > seconds + 35;
     return new Phase(name, seconds, rate, offered, samples.Length, accepted, missed,
+        schedulerMisses, senderCapacityMisses, interruptedSlots, peakInFlight,
         Math.Round(samples.Length / (double)seconds, 2), elapsedSeconds, p95, longestSchedulingGap, interrupted,
         samples.Where(sample => !sample.Accepted).GroupBy(sample => sample.Status).ToDictionary(group => group.Key, group => group.Count()),
         !interrupted && missed == 0 && accepted == offered && p95 is <= 300);
@@ -252,7 +266,8 @@ static async Task<Sample> SendAsync(HttpClient client, object body, TimeSpan tim
 
 sealed record Sample(int Status, bool Accepted, double Milliseconds);
 sealed record Phase(string Name, int Seconds, int TargetPerSecond, int Offered, int Sent, int Accepted,
-    int Missed, double ObservedPerSecond, double ElapsedSeconds, double? P95Milliseconds,
+    int Missed, int SchedulerMisses, int SenderCapacityMisses, int InterruptedSlots, int PeakInFlight,
+    double ObservedPerSecond, double ElapsedSeconds, double? P95Milliseconds,
     double LongestSchedulingGapMilliseconds, bool Interrupted, IReadOnlyDictionary<int, int> Failures, bool Passed);
 
 static class WindowsSleepGuard
