@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text.Encodings.Web;
 using Mailer.Application.Status;
 using Mailer.Application.Suppression;
@@ -7,6 +8,7 @@ using Mailer.Domain.Customers;
 using Mailer.Domain.Suppression;
 using Mailer.Domain.Tenancy;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Options;
 
 namespace Mailer.Api.Endpoints;
@@ -107,7 +109,8 @@ public static class PortalEndpoints
                 context.Features.Set(grant);
                 return await next(invocation);
             }
-            catch (Exception exception) when (exception is InvalidOperationException or TimeoutException or System.Data.Common.DbException)
+            catch (Exception exception) when (exception is InvalidOperationException or TimeoutException
+                or System.Data.Common.DbException or CryptographicException)
             {
                 // Match the existing core reads' closed behavior for missing or failing readers.
                 return Unavailable(context);
@@ -153,22 +156,49 @@ public static class PortalEndpoints
         Guid? messageId, string? cursor, int? limit, HttpContext context, CancellationToken cancellationToken)
     {
         if (!AcceptsQuery(context, "messageId", "cursor", "limit") ||
-            messageId == Guid.Empty || limit is < 1 or > EventPageCursor.MaxPageSize ||
-            (cursor is not null && !EventPageCursor.TryParse(cursor, out _)))
+            messageId == Guid.Empty || limit is < 1 or > EventPageCursor.MaxPageSize || cursor?.Length > 4096)
             return BadQuery(context);
 
         var scope = context.Features.Get<PortalGrant>()!.Scope;
         var reader = context.RequestServices.GetService<EventQueryEndpoints.IEventQueryReader>();
-        if (reader is null)
+        var protection = context.RequestServices.GetService<IDataProtectionProvider>();
+        if (reader is null || protection is null)
             return Unavailable(context);
 
+        // A stored event ID may incorporate a provider identifier. Keep the event key and
+        // the core continuation behind separate portal-only protection purposes.
+        var cursorProtector = protection.CreateProtector("Mailer.Portal.EventCursor.v1",
+            scope.Tenant.Value, scope.App.Value, messageId?.ToString("D") ?? "all");
+        string? readerCursor = null;
+        if (cursor is not null)
+        {
+            try
+            {
+                readerCursor = cursorProtector.Unprotect(cursor);
+            }
+            catch (CryptographicException)
+            {
+                return BadQuery(context);
+            }
+            if (!EventPageCursor.TryParse(readerCursor, out _))
+                return BadQuery(context);
+        }
+
         var query = new EventQueryEndpoints.EventQueryRequest(
-            scope.Tenant, scope.App, messageId, null, cursor, EventPageCursor.ResolveLimit(limit));
+            scope.Tenant, scope.App, messageId, null, readerCursor, EventPageCursor.ResolveLimit(limit));
         var page = await reader.ReadAsync(query, cancellationToken);
+        var eventProtector = protection.CreateProtector("Mailer.Portal.EventId.v1", scope.Tenant.Value, scope.App.Value);
         return Results.Ok(new
         {
-            items = page.Items.Select(item => new { item.EventId, item.MessageId, item.Type, item.OccurredAt, item.ObservedAt }),
-            page.NextCursor,
+            items = page.Items.Select(item => new
+            {
+                eventId = eventProtector.Protect(item.EventId),
+                item.MessageId,
+                item.Type,
+                item.OccurredAt,
+                item.ObservedAt,
+            }).ToArray(),
+            nextCursor = page.NextCursor is null ? null : cursorProtector.Protect(page.NextCursor),
             page.HasMore,
         });
     }

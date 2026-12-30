@@ -35,6 +35,7 @@ public sealed class PortalEndpointTests
     private const string DomainToken = "fixture-private-domain-token";
     private const string Recipient = "fixture-person@example.invalid";
     private const string SendKey = "mailer-fixture-" + "portal-send-key-only";
+    private const string SourceEventId = "fixture-ses:provider-reference-fixture";
 
     [Fact]
     public async Task RealHostKeepsThePortalOffByDefault()
@@ -121,22 +122,47 @@ public sealed class PortalEndpointTests
 
         fixture.Grant = fixture.Grant! with { CanReadProjectLog = true };
         var messageId = Guid.NewGuid();
-        var cursor = EventPageCursor.Create(Now, "event-before").Encode();
-        using var page = await http.GetAsync(BasePath + $"/events?messageId={messageId}&limit=3&cursor={cursor}");
+        using var page = await http.GetAsync(BasePath + $"/events?messageId={messageId}&limit=3");
         Assert.Equal(HttpStatusCode.OK, page.StatusCode);
-        Assert.Equal(new EventQueryEndpoints.EventQueryRequest(Project.Tenant, Project.App, messageId, null, cursor, 3),
+        Assert.Equal(new EventQueryEndpoints.EventQueryRequest(Project.Tenant, Project.App, messageId, null, null, 3),
             fixture.LastEventQuery);
         var body = await page.Content.ReadAsStringAsync();
-        Assert.Contains("fixture-event-id", body);
+        Assert.DoesNotContain("provider-reference-fixture", body);
         Assert.DoesNotContain("attemptId", body);
         Assert.DoesNotContain("recipientId", body);
         Assert.DoesNotContain("streamId", body);
         Assert.DoesNotContain("private-diagnostic", body);
-        Assert.Equal(HttpStatusCode.BadRequest, (await http.GetAsync(BasePath + "/events?cursor=malformed!")).StatusCode);
+
+        var coreCursor = EventPageCursor.Create(Now, SourceEventId).Encode();
+        using var json = JsonDocument.Parse(body);
+        var eventId = json.RootElement.GetProperty("items")[0].GetProperty("eventId").GetString();
+        var cursor = json.RootElement.GetProperty("nextCursor").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(eventId));
+        Assert.False(string.IsNullOrWhiteSpace(cursor));
+        Assert.NotEqual(SourceEventId, eventId);
+        Assert.NotEqual(coreCursor, cursor);
+        Assert.False(EventPageCursor.TryParse(cursor, out _));
+
+        using var next = await http.GetAsync(BasePath + $"/events?messageId={messageId}&limit=3&cursor={cursor}");
+        Assert.Equal(HttpStatusCode.OK, next.StatusCode);
+        Assert.Equal(coreCursor, fixture.LastEventQuery!.Cursor);
 
         fixture.LastEventQuery = null;
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.GetAsync(BasePath + "/events?cursor=malformed!")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await http.GetAsync(BasePath + $"/events?messageId={messageId}&cursor={coreCursor}")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await http.GetAsync(BasePath + $"/events?messageId={messageId}&cursor={eventId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await http.GetAsync(BasePath + $"/events?messageId={Guid.NewGuid()}&cursor={cursor}")).StatusCode);
+        Assert.Null(fixture.LastEventQuery);
+
         fixture.Grant = new PortalGrant(OtherProject, "fixture-project-member", CustomerProjectRole.Viewer);
-        Assert.Equal(HttpStatusCode.Forbidden, (await http.GetAsync(BasePath + $"/events?cursor={cursor}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await http.GetAsync(BasePath + $"/events?messageId={messageId}&cursor={cursor}")).StatusCode);
+        fixture.Grant = fixture.Grant with { CanReadProjectLog = true };
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await http.GetAsync(BasePath + $"/events?messageId={messageId}&cursor={cursor}")).StatusCode);
         Assert.Null(fixture.LastEventQuery);
     }
 
@@ -286,9 +312,9 @@ public sealed class PortalEndpointTests
         {
             LastEventQuery = query;
             return Task.FromResult(new EventQueryEndpoints.EventQueryResponse(
-                [new("fixture-event-id", query.MessageId ?? Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+                [new(SourceEventId, query.MessageId ?? Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
                     "remote_accepted", Now, Now, "private-diagnostic", Project.Stream.Value)],
-                null, false, query.Limit));
+                EventPageCursor.Create(Now, SourceEventId).Encode(), true, query.Limit));
         }
 
         public Task<UsageQueryResult> ReadAsync(UsageQuery query, CancellationToken cancellationToken)
