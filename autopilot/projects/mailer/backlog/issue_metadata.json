@@ -2440,13 +2440,13 @@
   "MLR-0120": {
     "Issue Type": "Story",
     "kind": "Story",
-    "Entry Gate": "AWS_PROVISION",
+    "Entry Gate": "AWS_PROVISION_MLR_0120_VISIONSCAN_IMPORT",
     "requiresScopeSplit": false,
     "plannedFiles": [
       "autopilot/projects/mailer/backend/evidence/SesIdentityProvisioning.md"
     ],
-    "executionQueue": "held",
-    "executionApproved": false,
+    "executionQueue": "backend",
+    "executionApproved": true,
     "parentV3": "04.02",
     "wave": "W2",
     "roleId": "A03",
@@ -2454,7 +2454,7 @@
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0120.md",
     "testCommand": "Run git diff --check; inspect the exact artifact against listed inputs/criterion; record actual source/decision/evidence references. Independent reviewer verifies claims; no placeholder approval.",
     "lastParentUnit": false,
-    "operatorOnly": true
+    "operatorOnly": false
   },
   "MLR-0121": {
     "Issue Type": "Story",
