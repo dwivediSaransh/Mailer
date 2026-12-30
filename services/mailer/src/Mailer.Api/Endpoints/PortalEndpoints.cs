@@ -172,7 +172,7 @@ public static class PortalEndpoints
             return BadQuery(context);
 
         var scope = context.Features.Get<PortalGrant>()!.Scope;
-        var reader = context.RequestServices.GetService<EventQueryEndpoints.IEventQueryReader>();
+        var reader = context.RequestServices.GetKeyedService<EventQueryEndpoints.IEventQueryReader>(typeof(PortalEndpoints));
         var protection = context.RequestServices.GetService<IDataProtectionProvider>();
         if (reader is null || protection is null)
             return Unavailable(context);

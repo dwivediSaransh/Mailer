@@ -45,7 +45,9 @@
         "apps/mailer/src/app/suppressions.component.ts",
         "apps/mailer/src/app/support.component.ts",
         "apps/mailer/src/app/suppressions.component.spec.ts",
-        "apps/mailer/src/app/support.component.spec.ts"
+        "apps/mailer/src/app/support.component.spec.ts",
+        "apps/mailer/src/app/delivery-log.component.ts",
+        "apps/mailer/src/app/delivery-log.component.spec.ts"
       ],
       "execution_policies": {
         "backend": "autopilot/projects/mailer/automation/BACKEND_EXECUTION.json"

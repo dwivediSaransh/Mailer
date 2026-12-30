@@ -26,6 +26,26 @@ export interface UsagePage {
   items: readonly { periodDate: string; totals: UsageTotals }[];
 }
 
+export type SuppressionFilter = '' | 'complaint' | 'invalid_recipient';
+
+export interface SuppressionPage {
+  items: readonly { id: string; reason: 'Complaint' | 'InvalidRecipient'; createdAt: string; maskedRecipient: string }[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
+export interface SupportCase {
+  id: string;
+  state: 'Open' | 'Investigating' | 'Resolved';
+  diagnosis: 'DeliveryPending' | 'DeliveryReported' | 'ConsentOrSuppression' | 'UsageQuestion';
+}
+
+export interface DeliveryLogPage {
+  items: readonly { eventId: string; messageId: string; type: string; occurredAt: string; observedAt: string }[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
 export type PortalRead<T> =
   | { kind: 'idle' | 'loading' | 'empty' | 'denied' | 'unavailable' }
   | { kind: 'ready'; value: T };
@@ -57,6 +77,27 @@ export class PortalApiService {
 
   readUsage(from: string, to: string): Observable<PortalRead<UsagePage>> {
     return readPortal(this.http.get<UsagePage>('/v1/portal/usage', { params: { from, to, limit: 7 } }),
+      { isEmpty: (page) => page.items.length === 0 });
+  }
+
+  readSuppressions(reason: SuppressionFilter, cursor: string | null): Observable<PortalRead<SuppressionPage>> {
+    const params: Record<string, string> = {};
+    if (reason) params['reason'] = reason;
+    if (cursor) params['cursor'] = cursor;
+    return readPortal(this.http.get<SuppressionPage>('/v1/portal/suppressions', { params }),
+      { isEmpty: (page) => page.items.length === 0 });
+  }
+
+  readSupportCase(id: string): Observable<PortalRead<SupportCase>> {
+    return readPortal(this.http.get<SupportCase>(`/v1/portal/support/cases/${encodeURIComponent(id)}`),
+      { missingAsEmpty: true });
+  }
+
+  readDeliveryLog(messageId: string | null, cursor: string | null): Observable<PortalRead<DeliveryLogPage>> {
+    const params: Record<string, string> = { limit: '25' };
+    if (messageId) params['messageId'] = messageId;
+    if (cursor) params['cursor'] = cursor;
+    return readPortal(this.http.get<DeliveryLogPage>('/v1/portal/events', { params }),
       { isEmpty: (page) => page.items.length === 0 });
   }
 }
