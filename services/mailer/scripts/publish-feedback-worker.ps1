@@ -166,15 +166,49 @@ function Get-PublishFileSha256 {
     }
 }
 
+function Get-PublishPathSpelling {
+    param([string]$Path)
+
+    $pathOnDisk = Get-LocalPublishPath $Path
+    if (-not (Test-Path -LiteralPath $pathOnDisk)) {
+        throw "Publish path not found: $pathOnDisk"
+    }
+    $parent = [System.IO.Path]::GetPathRoot($pathOnDisk)
+    $parts = $pathOnDisk.Substring($parent.Length).Split(
+        [char[]]@([System.IO.Path]::DirectorySeparatorChar), [StringSplitOptions]::RemoveEmptyEntries)
+    foreach ($part in $parts) {
+        $candidates = @(Get-ChildItem -LiteralPath $parent -Force | Where-Object {
+            [string]::Equals($_.Name, $part, [StringComparison]::OrdinalIgnoreCase)
+        })
+        $exact = @($candidates | Where-Object { [string]::Equals($_.Name, $part, [StringComparison]::Ordinal) })
+        if ($exact.Count -eq 1) {
+            $parent = $exact[0].FullName
+        }
+        elseif ($candidates.Count -eq 1) {
+            $parent = $candidates[0].FullName
+        }
+        else {
+            throw "Could not determine the exact publish path: $pathOnDisk"
+        }
+    }
+    return $parent
+}
+
 function Get-PublishInventory {
     param([string]$Directory, [string[]]$ExcludedPaths)
 
-    $rootPath = (Get-Item -LiteralPath (Get-LocalPublishPath $Directory)).FullName
+    $rootPath = Get-PublishPathSpelling $Directory
     $separator = [System.IO.Path]::DirectorySeparatorChar
     $prefix = $rootPath.TrimEnd($separator) + $separator
     $pending = [System.Collections.Generic.Stack[string]]::new()
     $pending.Push($rootPath)
     $files = [System.Collections.Generic.SortedDictionary[string,System.IO.FileInfo]]::new([StringComparer]::Ordinal)
+    $excluded = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($path in $ExcludedPaths) {
+        if ($path -and (Test-Path -LiteralPath $path -PathType Leaf)) {
+            $null = $excluded.Add((Get-PublishPathSpelling $path))
+        }
+    }
     while ($pending.Count -gt 0) {
         foreach ($item in Get-ChildItem -LiteralPath ($pending.Pop()) -Force) {
             if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
@@ -183,7 +217,7 @@ function Get-PublishInventory {
             if ($item.PSIsContainer) {
                 $pending.Push($item.FullName)
             }
-            elseif ($item.FullName -notin $ExcludedPaths) {
+            elseif (-not $excluded.Contains($item.FullName)) {
                 $relative = $item.FullName.Substring($prefix.Length).Replace($separator, [char]'/')
                 $files.Add($relative, $item)
             }
@@ -205,13 +239,31 @@ function Confirm-PublishInventory {
     if (-not (Test-Path -LiteralPath $Directory -PathType Container)) {
         throw "Publish output directory not found: $Directory"
     }
+    $ReceiptPath = Get-PublishPathSpelling $ReceiptPath
     $receipt = Get-Content -LiteralPath $ReceiptPath -Raw | ConvertFrom-Json
     if ($receipt.artifactInventoryVersion -ne 1 -or -not $receipt.artifactInventory) {
         throw 'Publish receipt has an unsupported or empty artifact inventory.'
     }
 
+    $markerPath = $null
+    if ($null -ne $receipt.artifactCleanupMarker) {
+        if ($receipt.artifactCleanupMarker -isnot [string] -or
+            $receipt.artifactCleanupMarker -cnotmatch '\A\.mailer-publish-([0-9a-f]{32})\.owner\z') {
+            throw 'Publish receipt has an invalid cleanup marker.'
+        }
+        $ownerId = $Matches[1]
+        $markerPath = Get-LocalPublishPath (Join-Path $Directory $receipt.artifactCleanupMarker)
+        if (Test-Path -LiteralPath $markerPath) {
+            $marker = Get-Item -LiteralPath $markerPath -Force
+            if ($marker.PSIsContainer -or $marker.Length -ne 32 -or
+                -not [string]::Equals([System.IO.File]::ReadAllText($markerPath), $ownerId, [StringComparison]::Ordinal)) {
+                throw 'Publish cleanup marker does not match the receipt.'
+            }
+        }
+    }
+
     $expected = @($receipt.artifactInventory)
-    $actual = @(Get-PublishInventory -Directory $Directory -ExcludedPaths @($ReceiptPath))
+    $actual = @(Get-PublishInventory -Directory $Directory -ExcludedPaths @($ReceiptPath, $markerPath))
     if ($expected.Count -ne $actual.Count) {
         throw "Publish inventory count changed. Expected $($expected.Count), found $($actual.Count)."
     }
@@ -219,9 +271,11 @@ function Confirm-PublishInventory {
     for ($index = 0; $index -lt $actual.Count; $index++) {
         $file = $actual[$index]
         $record = $expected[$index]
-        if ($record.path -cne $file.path -or
+        if ($record.path -isnot [string] -or
+            -not [string]::Equals($record.path, $file.path, [StringComparison]::Ordinal) -or
             ($record.bytes -isnot [int] -and $record.bytes -isnot [long]) -or
-            $record.bytes -ne $file.bytes -or $record.sha256 -cne $file.sha256) {
+            $record.bytes -ne $file.bytes -or $record.sha256 -isnot [string] -or
+            -not [string]::Equals($record.sha256, $file.sha256, [StringComparison]::Ordinal)) {
             throw "Publish inventory differs at $($file.path)."
         }
     }
@@ -419,6 +473,9 @@ try {
     $manifest = [ordered]@{
         story                = 'MLR-0272'
         artifactInventoryVersion = 1
+        artifactCleanupMarker = if ($null -ne $publishDirectory) {
+            [System.IO.Path]::GetFileName($publishDirectory.MarkerPath)
+        } else { $null }
         artifactInventory    = @(Get-PublishInventory -Directory $OutputPath -ExcludedPaths @(
             $ManifestPath, $publishDirectory.MarkerPath))
         publishedAtUtc       = (Get-Date).ToUniversalTime().ToString('O')

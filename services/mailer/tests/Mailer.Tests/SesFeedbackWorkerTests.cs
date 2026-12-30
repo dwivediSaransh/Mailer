@@ -553,6 +553,70 @@ public sealed class SesFeedbackWorkerTests : IClassFixture<IntakeMigrationFixtur
     }
 
     [Fact]
+    public async Task PublishFeedbackWorkerScript_VerifyResolvesReceiptSpellingAndOnlyExcludesItsOwnMarker()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var tempRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
+        var scratch = Path.Combine(tempRoot, $"mailer-publish-inventory-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(scratch);
+        try
+        {
+            const string payloadName = "plain.dll";
+            var payload = Path.Combine(scratch, payloadName);
+            var actualReceipt = Path.Combine(scratch, "MiXeD-Receipt.json");
+            var owner = Guid.NewGuid().ToString("N");
+            var markerName = $".mailer-publish-{owner}.owner";
+            var markerPath = Path.Combine(scratch, markerName);
+            await File.WriteAllTextAsync(payload, "fixture content");
+            await File.WriteAllTextAsync(markerPath, owner);
+
+            Task WriteReceiptAsync(string listedName) => File.WriteAllTextAsync(actualReceipt, JsonSerializer.Serialize(new
+            {
+                artifactInventoryVersion = 1,
+                artifactCleanupMarker = markerName,
+                artifactInventory = new[] { new
+                {
+                    path = listedName, bytes = new FileInfo(payload).Length, sha256 = ComputeSha256Hex(payload),
+                } },
+            }));
+
+            Task<(int ExitCode, string Stdout, string Stderr)> VerifyAsync()
+            {
+                var startInfo = CreatePublisherStartInfo(FindMailerServiceRoot());
+                startInfo.ArgumentList.Add("-Verify");
+                startInfo.ArgumentList.Add("-OutputPath");
+                startInfo.ArgumentList.Add(scratch);
+                startInfo.ArgumentList.Add("-ManifestPath");
+                startInfo.ArgumentList.Add(Path.Combine(scratch, "mixed-receipt.JSON"));
+                return RunPublisherProbeAsync(startInfo, TimeSpan.FromSeconds(30));
+            }
+
+            await WriteReceiptAsync(payloadName);
+            var intact = await VerifyAsync();
+            Assert.True(intact.ExitCode == 0, intact.Stdout + "\n" + intact.Stderr);
+            Assert.Equal(owner, await File.ReadAllTextAsync(markerPath));
+
+            await WriteReceiptAsync("pl\u00adain.dll");
+            var distinctName = await VerifyAsync();
+            Assert.NotEqual(0, distinctName.ExitCode);
+            Assert.Contains("Publish inventory differs", distinctName.Stderr);
+
+            await WriteReceiptAsync(payloadName);
+            await File.WriteAllTextAsync(markerPath, new string('0', 32));
+            var wrongMarker = await VerifyAsync();
+            Assert.NotEqual(0, wrongMarker.ExitCode);
+            Assert.Contains("cleanup marker does not match", wrongMarker.Stderr);
+        }
+        finally
+        {
+            if (Directory.Exists(scratch) && Path.GetDirectoryName(Path.GetFullPath(scratch)) == tempRoot)
+                Directory.Delete(scratch, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task PublishFeedbackWorkerScript_CleanupPreservesAReplacementDirectory()
     {
         if (!OperatingSystem.IsWindows())
