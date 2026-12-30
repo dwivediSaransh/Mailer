@@ -61,6 +61,20 @@ public static class PortalEndpoints
         Task<DomainStatusRead?> ReadAsync(Scope scope, Guid id, CancellationToken cancellationToken);
     }
 
+    internal sealed record FeedbackHealthRead(
+        DateTimeOffset FromInclusive,
+        DateTimeOffset ToExclusive,
+        DateTimeOffset? LatestObservedAt,
+        long RemoteAccepted,
+        long Delays,
+        long Bounces,
+        long Complaints);
+
+    internal interface IPortalFeedbackHealthReader
+    {
+        Task<FeedbackHealthRead> ReadAsync(Scope scope, CancellationToken cancellationToken);
+    }
+
     public enum SupportCaseState { Open = 1, Investigating, Resolved }
 
     public enum SupportDiagnosis { DeliveryPending = 1, DeliveryReported, ConsentOrSuppression, UsageQuestion }
@@ -96,6 +110,7 @@ public static class PortalEndpoints
         group.MapGet("/domains/{id:guid}", ReadDomainAsync).AddEndpointFilter(Authorize(Access.Member));
         group.MapGet("/events", ReadEventsAsync).AddEndpointFilter(Authorize(Access.ProjectLog));
         group.MapGet("/usage", ReadUsageAsync).AddEndpointFilter(Authorize(Access.Member));
+        group.MapGet("/feedback-health", ReadFeedbackHealthAsync).AddEndpointFilter(Authorize(Access.Member));
         group.MapGet("/suppressions", ReadSuppressionsAsync).AddEndpointFilter(Authorize(Access.Member));
         group.MapGet("/suppressions/{id:guid}", ReadSuppressionAsync).AddEndpointFilter(Authorize(Access.Member));
         group.MapGet("/support/cases/{id:guid}", ReadSupportAsync).AddEndpointFilter(Authorize(Access.Support));
@@ -269,6 +284,19 @@ public static class PortalEndpoints
             page.NextCursor,
             page.HasMore,
         });
+    }
+
+    private static async Task<IResult> ReadFeedbackHealthAsync(HttpContext context, CancellationToken cancellationToken)
+    {
+        if (!AcceptsQuery(context))
+            return BadQuery(context);
+
+        var reader = context.RequestServices.GetService<IPortalFeedbackHealthReader>();
+        if (reader is null)
+            return Unavailable(context);
+
+        var scope = context.Features.Get<PortalGrant>()!.Scope;
+        return Results.Ok(await reader.ReadAsync(scope, cancellationToken));
     }
 
     private static async Task<IResult> ReadSuppressionsAsync(

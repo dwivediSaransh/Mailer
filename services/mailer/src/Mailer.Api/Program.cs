@@ -108,6 +108,12 @@ if (portalEnabled &&
     PostgresPortalUsageQueryReader.Register(builder.Services, usageReadConnection);
 }
 if (portalEnabled &&
+    builder.Configuration.GetConnectionString("MailerPortalFeedbackHealthRead") is { } feedbackReadConnection &&
+    !string.IsNullOrWhiteSpace(feedbackReadConnection))
+{
+    PostgresPortalFeedbackHealthReader.Register(builder.Services, feedbackReadConnection);
+}
+if (portalEnabled &&
     builder.Configuration.GetConnectionString("MailerPortalSupport") is { } supportConnection &&
     !string.IsNullOrWhiteSpace(supportConnection))
 {

@@ -126,6 +126,104 @@ public sealed class EventQueryTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task PortalSummarizesOnlyAppliedRemoteFeedbackObservedInTheSelectedStream()
+    {
+        const string endpoint = "/v1/portal/feedback-health";
+        const string connectionKey = "ConnectionStrings:MailerPortalFeedbackHealthRead";
+        var start = BaseTime.AddHours(-24);
+        var selected = Scope.Create(Acme, Billing, StreamId.Create("transactional"));
+        var noObservations = Scope.Create(Acme, Billing, StreamId.Create("other"));
+        var message = Guid.NewGuid();
+        var recipient = Guid.NewGuid();
+        await _fixture.SeedScopeAsync("acme", "billing", "transactional", message, recipient, "private@invalid.test");
+        await _fixture.SeedScopeAsync("acme", "billing", "other", Guid.NewGuid(), Guid.NewGuid(), "empty@invalid.test");
+        foreach (var (tenant, app, stream) in new[]
+        {
+            ("acme", "billing", "reports"), ("acme", "alerts", "transactional"), ("globex", "billing", "transactional"),
+        })
+        {
+            var foreignMessage = Guid.NewGuid();
+            var foreignRecipient = Guid.NewGuid();
+            await _fixture.SeedScopeAsync(tenant, app, stream, foreignMessage, foreignRecipient, "foreign@invalid.test");
+            await _fixture.InsertEventAsync($"{tenant}-{app}-{stream}", tenant, foreignMessage, foreignRecipient,
+                BaseTime.AddMinutes(-10), DeliveryEventType.Bounce, DeliveryProvenanceClass.TransportRemote);
+        }
+
+        await _fixture.InsertEventAsync("accepted-late", "acme", message, recipient,
+            start.AddHours(-2), DeliveryEventType.RemoteAccepted, DeliveryProvenanceClass.TransportRemote, observedAt: start);
+        await _fixture.InsertEventAsync("delay", "acme", message, recipient,
+            start, DeliveryEventType.Delay, DeliveryProvenanceClass.TransportRemote);
+        await _fixture.InsertEventAsync("bounce", "acme", message, recipient,
+            BaseTime.AddHours(-3), DeliveryEventType.Bounce, DeliveryProvenanceClass.TransportRemote);
+        var latest = BaseTime.AddMinutes(-7);
+        await _fixture.InsertEventAsync("complaint", "acme", message, recipient,
+            latest.AddMinutes(-1), DeliveryEventType.Complaint, DeliveryProvenanceClass.TransportRemote);
+        await _fixture.InsertEventAsync("expired", "acme", message, recipient,
+            start.AddMinutes(-2), DeliveryEventType.Bounce, DeliveryProvenanceClass.TransportRemote);
+        await _fixture.InsertEventAsync("end-exclusive", "acme", message, recipient,
+            BaseTime.AddMinutes(-1), DeliveryEventType.Bounce, DeliveryProvenanceClass.TransportRemote);
+        await _fixture.InsertEventAsync("quarantined", "acme", message, recipient,
+            BaseTime.AddMinutes(-3), DeliveryEventType.Bounce, DeliveryProvenanceClass.TransportRemote,
+            quarantined: true, quarantineReason: DeliveryQuarantineReasons.UnmatchedCorrelation);
+        await _fixture.InsertEventAsync("local", "acme", message, recipient,
+            BaseTime.AddMinutes(-2), DeliveryEventType.Queued);
+
+        var member = new PortalEndpoints.PortalGrant(selected, "fixture-member",
+            Mailer.Domain.Customers.CustomerProjectRole.Viewer);
+        var auth = new PortalEndpointTests.Fixture { Grant = member, Authenticated = false };
+        using var portal = PortalEndpointTests.Host(auth);
+        using var configured = portal.WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting(connectionKey, _fixture.ReadConnectionString);
+            builder.ConfigureServices(services => services.AddSingleton<TimeProvider>(new FeedbackClock(BaseTime)));
+        });
+        using var http = configured.CreateClient();
+
+        using var unauthenticated = await http.GetAsync(endpoint);
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthenticated.StatusCode);
+        auth.Authenticated = true;
+        auth.Grant = new PortalEndpoints.PortalGrant(selected, "fixture-operator", IsSupportOperator: true);
+        using var support = await http.GetAsync(endpoint);
+        Assert.Equal(HttpStatusCode.Forbidden, support.StatusCode);
+        auth.Grant = member;
+        using var bogusScope = await http.GetAsync(endpoint + "?streamId=reports");
+        Assert.Equal(HttpStatusCode.BadRequest, bogusScope.StatusCode);
+        using var bogusStart = await http.GetAsync(endpoint + "?from=2026-12-28");
+        Assert.Equal(HttpStatusCode.BadRequest, bogusStart.StatusCode);
+
+        using var unconfigured = portal.WithWebHostBuilder(builder => builder.UseSetting(connectionKey, ""));
+        using var unconfiguredHttp = unconfigured.CreateClient();
+        using var unavailable = await unconfiguredHttp.GetAsync(endpoint);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailable.StatusCode);
+        using var disabled = configured.WithWebHostBuilder(builder => builder.UseSetting("Mailer:Endpoints:PortalEnabled", "false"));
+        using var disabledHttp = disabled.CreateClient();
+        using var disabledResponse = await disabledHttp.GetAsync(endpoint);
+        Assert.Equal(HttpStatusCode.NotFound, disabledResponse.StatusCode);
+
+        using var response = await http.GetAsync(endpoint);
+        response.EnsureSuccessStatusCode();
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        using var populated = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var summary = populated.RootElement;
+        Assert.Equal(start, summary.GetProperty("fromInclusive").GetDateTimeOffset());
+        Assert.Equal(BaseTime, summary.GetProperty("toExclusive").GetDateTimeOffset());
+        Assert.Equal(latest, summary.GetProperty("latestObservedAt").GetDateTimeOffset());
+        Assert.Equal(7, summary.EnumerateObject().Count());
+        var countFields = new[] { "remoteAccepted", "delays", "bounces", "complaints" };
+        Assert.All(countFields, field => Assert.Equal(1, summary.GetProperty(field).GetInt64()));
+
+        auth.Grant = member with { Scope = noObservations };
+        using var empty = JsonDocument.Parse(await http.GetStringAsync(endpoint));
+        Assert.Equal(JsonValueKind.Null, empty.RootElement.GetProperty("latestObservedAt").ValueKind);
+        Assert.All(countFields, field => Assert.Equal(0, empty.RootElement.GetProperty(field).GetInt64()));
+    }
+
+    private sealed class FeedbackClock(DateTimeOffset utc) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => utc;
+    }
+
+    [Fact]
     public async Task ReadAsync_Enforces_Tenant_And_App_Isolation_And_Returns_Empty_For_Foreign_Ids()
     {
         var acmeBillingMsg = Guid.NewGuid();
@@ -723,7 +821,8 @@ public sealed class EventQueryTests : IAsyncLifetime
             string sourceNamespace = "test-source",
             string? sourceEventId = null,
             string routeVersionId = "route-1",
-            string? rawEventRef = null)
+            string? rawEventRef = null,
+            DateTimeOffset? observedAt = null)
         {
             var deliveryEvent = new DeliveryEvent
             {
@@ -736,7 +835,7 @@ public sealed class EventQueryTests : IAsyncLifetime
                 RouteVersionId = routeVersionId,
                 Type = type,
                 OccurredAt = occurredAt,
-                ObservedAt = occurredAt.AddMinutes(1),
+                ObservedAt = observedAt ?? occurredAt.AddMinutes(1),
                 ProvenanceClass = provenance,
                 SourceNamespace = sourceNamespace,
                 SourceEventId = sourceEventId ?? $"src-{Guid.NewGuid():N}",
@@ -745,7 +844,7 @@ public sealed class EventQueryTests : IAsyncLifetime
                 RawEventRef = rawEventRef
             };
 
-            var row = DeliveryEventRow.CreateRow(deliveryEvent, occurredAt.AddMinutes(1));
+            var row = DeliveryEventRow.CreateRow(deliveryEvent, deliveryEvent.ObservedAt);
             await using var conn = new NpgsqlConnection(_connectionString);
             await conn.OpenAsync();
             await using var cmd = new NpgsqlCommand("""
