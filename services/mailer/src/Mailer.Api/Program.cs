@@ -48,6 +48,9 @@ builder.Services
     .AddAuthentication(ApiKeyAuthenticationOptions.DefaultSchemeName)
     .AddScheme<ApiKeyAuthenticationOptions, ApiKeyAuthenticationHandler>(
         ApiKeyAuthenticationOptions.DefaultSchemeName,
+        options => options.ForwardDefaultSelector = PortalEndpoints.SelectDefaultAuthentication)
+    .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, PortalEndpoints.SkipApiKeyHandler>(
+        PortalEndpoints.SkipApiKeyScheme,
         _ => { });
 builder.Services.AddAuthorization();
 builder.Services.AddSingleton<IApiCredentialLookup>(new ConfigurationApiCredentialLookup(builder.Configuration));
@@ -97,6 +100,11 @@ if (builder.Configuration.GetValue<bool>("Mailer:Endpoints:UnsubscribeEnabled"))
 if (builder.Configuration.GetValue<bool>("Mailer:Endpoints:SuppressionsEnabled"))
 {
     app.MapSuppressionEndpoints();
+}
+
+if (builder.Configuration.GetValue<bool>("Mailer:Endpoints:PortalEnabled"))
+{
+    app.MapPortalEndpoints();
 }
 
 app.Logger.LogInformation(

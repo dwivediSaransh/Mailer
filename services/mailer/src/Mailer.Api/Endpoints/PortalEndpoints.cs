@@ -1,0 +1,277 @@
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using Mailer.Application.Status;
+using Mailer.Application.Suppression;
+using Mailer.Application.Usage;
+using Mailer.Domain.Customers;
+using Mailer.Domain.Suppression;
+using Mailer.Domain.Tenancy;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.Extensions.Options;
+
+namespace Mailer.Api.Endpoints;
+
+public static class PortalEndpoints
+{
+    public const string BasePath = "/v1/portal";
+    public const string SessionScheme = "MailerPortalSession";
+    internal const string SkipApiKeyScheme = "MailerPortalSkipApiKey";
+
+    internal static string? SelectDefaultAuthentication(HttpContext context) =>
+        context.GetEndpoint()?.Metadata.GetMetadata<PortalRoute>() is null ? null : SkipApiKeyScheme;
+
+    internal sealed class SkipApiKeyHandler(
+        IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
+        : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync() =>
+            Task.FromResult(AuthenticateResult.NoResult());
+    }
+
+    private sealed class PortalRoute { }
+
+    /// <summary>
+    /// Current server-authorized selection. A customer grant and an operator grant are mutually
+    /// exclusive. A stream grant alone never implies project-wide log access.
+    /// </summary>
+    public sealed record PortalGrant(
+        Scope Scope,
+        string ActorId,
+        CustomerProjectRole? MemberRole = null,
+        bool CanReadProjectLog = false,
+        bool IsSupportOperator = false);
+
+    public interface IPortalGrantResolver
+    {
+        /// <summary>Resolve active membership or operator identity and selection from server state.</summary>
+        Task<PortalGrant?> ResolveAsync(ClaimsPrincipal session, CancellationToken cancellationToken);
+    }
+
+    public enum SupportCaseState { Open = 1, Investigating, Resolved }
+
+    public enum SupportDiagnosis { DeliveryPending = 1, DeliveryReported, ConsentOrSuppression, UsageQuestion }
+
+    public sealed record SupportCaseRead(
+        Guid Id, TenantId Tenant, AppId App, SupportCaseState State, SupportDiagnosis Diagnosis);
+
+    public interface IPortalSupportReader
+    {
+        /// <summary>
+        /// Check the current case assignment for the actor and exact project, and durably audit
+        /// its access before returning a result. Return null for a missing or unassigned case.
+        /// An unavailable authorization or audit store fails closed.
+        /// </summary>
+        Task<SupportCaseRead?> ReadAndAuditAsync(
+            Guid caseId, string actorId, TenantId tenant, AppId app, CancellationToken cancellationToken);
+    }
+
+    private enum Access { Member, ProjectLog, Support }
+
+    public static IEndpointRouteBuilder MapPortalEndpoints(this IEndpointRouteBuilder endpoints)
+    {
+        var group = endpoints.MapGroup(BasePath).WithMetadata(new PortalRoute());
+        group.MapGet("/domains/{id:guid}", ReadDomainAsync).AddEndpointFilter(Authorize(Access.Member));
+        group.MapGet("/events", ReadEventsAsync).AddEndpointFilter(Authorize(Access.ProjectLog));
+        group.MapGet("/usage", ReadUsageAsync).AddEndpointFilter(Authorize(Access.Member));
+        group.MapGet("/suppressions/{id:guid}", ReadSuppressionAsync).AddEndpointFilter(Authorize(Access.Member));
+        group.MapGet("/support/cases/{id:guid}", ReadSupportAsync).AddEndpointFilter(Authorize(Access.Support));
+        return endpoints;
+    }
+
+    private static Func<EndpointFilterInvocationContext, EndpointFilterDelegate, ValueTask<object?>> Authorize(Access access) =>
+        async (invocation, next) =>
+        {
+            var context = invocation.HttpContext;
+            context.Response.Headers.CacheControl = "no-store";
+            var services = context.RequestServices;
+            var schemes = services.GetRequiredService<IAuthenticationSchemeProvider>();
+            if (await schemes.GetSchemeAsync(SessionScheme) is null)
+                return Unavailable(context);
+
+            var session = await context.AuthenticateAsync(SessionScheme);
+            if (!session.Succeeded || session.Principal?.Identity?.IsAuthenticated != true)
+                return Reject(context, 401, ApiProblem.Unauthenticated, "Unauthorized", "An active portal session is required.");
+
+            var resolver = services.GetService<IPortalGrantResolver>();
+            if (resolver is null)
+                return Unavailable(context);
+
+            try
+            {
+                // The normal API key handler remains independent of portal authentication.
+                var grant = await resolver.ResolveAsync(session.Principal, context.RequestAborted);
+                if (grant is null || grant.Scope == default || string.IsNullOrWhiteSpace(grant.ActorId) ||
+                    !Allows(grant, access))
+                    return Reject(context, 403, DomainEndpoints.ForbiddenScopeProblemType, "Forbidden", "The portal grant does not permit this read.");
+
+                context.Features.Set(grant);
+                return await next(invocation);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or TimeoutException or System.Data.Common.DbException)
+            {
+                // Match the existing core reads' closed behavior for missing or failing readers.
+                return Unavailable(context);
+            }
+        };
+
+    private static bool Allows(PortalGrant grant, Access access)
+    {
+        if (access == Access.Support)
+            return grant.IsSupportOperator && grant.MemberRole is null;
+        return !grant.IsSupportOperator &&
+            grant.MemberRole is CustomerProjectRole role && Enum.IsDefined(role) &&
+            (access != Access.ProjectLog || grant.CanReadProjectLog);
+    }
+
+    private static async Task<IResult> ReadDomainAsync(Guid id, HttpContext context, CancellationToken cancellationToken)
+    {
+        if (!AcceptsQuery(context))
+            return BadQuery(context);
+        var scope = context.Features.Get<PortalGrant>()!.Scope;
+        var reader = context.RequestServices.GetService<DomainEndpoints.IDomainChallengePort>();
+        if (reader is null)
+            return Unavailable(context);
+
+        var domain = await reader.GetChallengeAsync(scope, id, cancellationToken);
+        if (domain is null || domain.Id != id || domain.Scope != scope)
+            return NotFound(context);
+
+        return Results.Ok(new
+        {
+            domain.Id,
+            domain.Domain,
+            status = domain.Status.ToString().ToLowerInvariant(),
+            domain.LastCheckedAt,
+            domain.VerifiedAt,
+            // The existing challenge port has no authoritative drift/route read.
+            driftDetected = (bool?)null,
+            routeDisabled = (bool?)null,
+        });
+    }
+
+    private static async Task<IResult> ReadEventsAsync(
+        Guid? messageId, string? cursor, int? limit, HttpContext context, CancellationToken cancellationToken)
+    {
+        if (!AcceptsQuery(context, "messageId", "cursor", "limit") ||
+            messageId == Guid.Empty || limit is < 1 or > EventPageCursor.MaxPageSize ||
+            (cursor is not null && !EventPageCursor.TryParse(cursor, out _)))
+            return BadQuery(context);
+
+        var scope = context.Features.Get<PortalGrant>()!.Scope;
+        var reader = context.RequestServices.GetService<EventQueryEndpoints.IEventQueryReader>();
+        if (reader is null)
+            return Unavailable(context);
+
+        var query = new EventQueryEndpoints.EventQueryRequest(
+            scope.Tenant, scope.App, messageId, null, cursor, EventPageCursor.ResolveLimit(limit));
+        var page = await reader.ReadAsync(query, cancellationToken);
+        return Results.Ok(new
+        {
+            items = page.Items.Select(item => new { item.EventId, item.MessageId, item.Type, item.OccurredAt, item.ObservedAt }),
+            page.NextCursor,
+            page.HasMore,
+        });
+    }
+
+    private static async Task<IResult> ReadUsageAsync(
+        DateTimeOffset? from, DateTimeOffset? to, string? cursor, int? limit, HttpContext context, CancellationToken cancellationToken)
+    {
+        if (!AcceptsQuery(context, "from", "to", "cursor", "limit") ||
+            (from.HasValue && from.Value.Offset != TimeSpan.Zero) || (to.HasValue && to.Value.Offset != TimeSpan.Zero))
+            return BadQuery(context);
+
+        var scope = context.Features.Get<PortalGrant>()!.Scope;
+        UsageQuery query;
+        try
+        {
+            // Default to the last seven complete UTC days. Missing bounds cannot create
+            // an unbounded range and invalid cursor/window errors never disclose data.
+            var today = new DateTimeOffset(DateTime.UtcNow.Date, TimeSpan.Zero);
+            var end = to ?? from?.AddDays(7) ?? today;
+            query = UsageQuery.Create(scope, from ?? end.AddDays(-7), end, cursor, limit);
+            if (query.Cursor is { } continuation &&
+                !string.Equals(continuation.BucketKey, scope.Stream.Value, StringComparison.Ordinal))
+                return BadQuery(context);
+        }
+        catch (ArgumentException)
+        {
+            return BadQuery(context);
+        }
+
+        var reader = context.RequestServices.GetService<IUsageQueryReader>();
+        if (reader is null)
+            return Unavailable(context);
+
+        var page = await reader.ReadAsync(query, cancellationToken);
+        if (page.Scope != scope || page.Items.Any(item =>
+            item.TenantId != scope.Tenant.Value || item.AppId != scope.App.Value || item.StreamId != scope.Stream.Value))
+            return Unavailable(context);
+
+        return Results.Ok(new
+        {
+            page.FromInclusive,
+            page.ToExclusive,
+            page.Totals,
+            page.TotalsReconcile,
+            items = page.Items.Select(item => new { item.PeriodDate, item.Totals }),
+            page.NextCursor,
+            page.HasMore,
+        });
+    }
+
+    private static async Task<IResult> ReadSuppressionAsync(Guid id, HttpContext context, CancellationToken cancellationToken)
+    {
+        if (!AcceptsQuery(context))
+            return BadQuery(context);
+        var scope = context.Features.Get<PortalGrant>()!.Scope;
+        var reader = context.RequestServices.GetService<ISuppressionQueryReader>();
+        if (reader is null)
+            return Unavailable(context);
+
+        var record = await reader.FindByIdAsync(id, scope, cancellationToken);
+        if (record is null || record.Id != id || record.ScopeKind == SuppressionScopeKind.Global || !record.AppliesTo(scope))
+            return NotFound(context);
+
+        return Results.Ok(new
+        {
+            record.Id,
+            reason = record.Reason.ToString(),
+            record.CreatedAt,
+            maskedRecipient = SuppressionQuery.MaskRecipient(record.Recipient),
+        });
+    }
+
+    private static async Task<IResult> ReadSupportAsync(Guid id, HttpContext context, CancellationToken cancellationToken)
+    {
+        if (!AcceptsQuery(context))
+            return BadQuery(context);
+        var grant = context.Features.Get<PortalGrant>()!;
+        var reader = context.RequestServices.GetService<IPortalSupportReader>();
+        if (reader is null)
+            return Unavailable(context);
+
+        var result = await reader.ReadAndAuditAsync(id, grant.ActorId, grant.Scope.Tenant, grant.Scope.App, cancellationToken);
+        if (result is null || result.Id != id || result.Tenant != grant.Scope.Tenant || result.App != grant.Scope.App)
+            return NotFound(context);
+        if (!Enum.IsDefined(result.State) || !Enum.IsDefined(result.Diagnosis))
+            return Unavailable(context);
+
+        return Results.Ok(new { result.Id, state = result.State.ToString(), diagnosis = result.Diagnosis.ToString() });
+    }
+
+    private static bool AcceptsQuery(HttpContext context, params string[] allowed) =>
+        context.Request.Query.All(pair => pair.Value.Count == 1 && !string.IsNullOrWhiteSpace(pair.Value[0]) &&
+            allowed.Contains(pair.Key, StringComparer.OrdinalIgnoreCase));
+
+    private static IResult BadQuery(HttpContext context) =>
+        Reject(context, 400, ApiProblem.InvalidRequest, "Bad request", "The portal filters are invalid.");
+
+    private static IResult NotFound(HttpContext context) =>
+        Reject(context, 404, DomainEndpoints.NotFoundProblemType, "Not found", "The record is not available.");
+
+    private static IResult Unavailable(HttpContext context) =>
+        Reject(context, 503, ApiProblem.PrecommitUnavailable, "Service unavailable", "The portal read is unavailable.");
+
+    private static IResult Reject(HttpContext context, int status, string type, string title, string detail) =>
+        ApiProblem.Problem(status, type, title, detail, context.Request.Path, context);
+}
