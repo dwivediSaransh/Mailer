@@ -438,6 +438,28 @@ public sealed class SesFeedbackWorkerTests : IClassFixture<IntakeMigrationFixtur
             Assert.Equal("win-x64", root.GetProperty("runtimeIdentifier").GetString());
             Assert.Equal("framework-dependent", root.GetProperty("deploymentMode").GetString());
             Assert.False(root.GetProperty("selfContained").GetBoolean());
+            var git = new ProcessStartInfo
+            {
+                FileName = "git.exe",
+                WorkingDirectory = serviceRoot,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            foreach (var argument in new[] { "--no-replace-objects", "rev-parse", "HEAD", "HEAD^{tree}" })
+                git.ArgumentList.Add(argument);
+            var observedGit = await RunPublisherProbeAsync(git, TimeSpan.FromSeconds(15));
+            Assert.True(observedGit.ExitCode == 0, observedGit.Stderr);
+            var ids = observedGit.Stdout.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+            Assert.Equal(2, ids.Length);
+            var source = root.GetProperty("source");
+            Assert.Equal("local-rehearsal", source.GetProperty("observation").GetString());
+            Assert.True(source.GetProperty("available").GetBoolean());
+            Assert.Equal(ids[0], source.GetProperty("commit").GetString());
+            Assert.Equal(ids[1], source.GetProperty("tree").GetString());
+            Assert.Equal("services/mailer/src/Mailer.Feedback.Worker/Mailer.Feedback.Worker.csproj",
+                source.GetProperty("projectRelativePath").GetString());
 
             JsonElement prereq = root.GetProperty("runtimePrerequisite");
             Assert.Equal("net11.0", prereq.GetProperty("tfm").GetString());
@@ -447,12 +469,58 @@ public sealed class SesFeedbackWorkerTests : IClassFixture<IntakeMigrationFixtur
             JsonElement artifacts = root.GetProperty("artifacts");
             Assert.Equal(ComputeSha256Hex(exePath), artifacts.GetProperty("exeSha256").GetString());
             Assert.Equal(ComputeSha256Hex(dllPath), artifacts.GetProperty("dllSha256").GetString());
+            Assert.Equal(ComputeSha256Hex(runtimeConfigPath), artifacts.GetProperty("runtimeConfigSha256").GetString());
+
+            Assert.Equal(1, root.GetProperty("artifactInventoryVersion").GetInt32());
+            var inventory = root.GetProperty("artifactInventory");
+            Assert.Equal(Directory.GetFiles(disposableOutput, "*", SearchOption.AllDirectories).Length - 1,
+                inventory.GetArrayLength());
+            const string dependencyName = "Mailer.Feedback.Worker.deps.json";
+            string dependencyPath = Path.Combine(disposableOutput, dependencyName);
+            Assert.Contains(inventory.EnumerateArray(), entry =>
+                entry.GetProperty("path").GetString() == dependencyName &&
+                entry.GetProperty("sha256").GetString() == ComputeSha256Hex(dependencyPath));
 
             JsonElement startupCheck = root.GetProperty("disabledStartupCheck");
             Assert.True(startupCheck.GetProperty("executed").GetBoolean());
             Assert.Equal(0, startupCheck.GetProperty("exitCode").GetInt32());
             Assert.False(startupCheck.GetProperty("liveProviderRouteEnabled").GetBoolean());
             Assert.False(startupCheck.GetProperty("windowsServiceRegistered").GetBoolean());
+
+            Task<(int ExitCode, string Stdout, string Stderr)> VerifyAsync()
+            {
+                var verification = CreatePublisherStartInfo(serviceRoot);
+                verification.ArgumentList.Add("-Verify");
+                verification.ArgumentList.Add("-OutputPath");
+                verification.ArgumentList.Add(disposableOutput);
+                return RunPublisherProbeAsync(verification, TimeSpan.FromSeconds(30));
+            }
+
+            byte[] originalReceipt = await File.ReadAllBytesAsync(manifestPath);
+            var intact = await VerifyAsync();
+            Assert.True(intact.ExitCode == 0, intact.Stdout + "\n" + intact.Stderr);
+            Assert.Contains("against the supplied receipt", intact.Stdout);
+            Assert.Equal(originalReceipt, await File.ReadAllBytesAsync(manifestPath));
+
+            byte[] dependency = await File.ReadAllBytesAsync(dependencyPath);
+            await File.AppendAllTextAsync(dependencyPath, "\n ");
+            var tampered = await VerifyAsync();
+            Assert.NotEqual(0, tampered.ExitCode);
+            Assert.Contains("Publish inventory differs", tampered.Stderr);
+            File.Delete(dependencyPath);
+            var missing = await VerifyAsync();
+            Assert.NotEqual(0, missing.ExitCode);
+            Assert.Contains("Publish inventory count changed", missing.Stderr);
+            await File.WriteAllBytesAsync(dependencyPath, dependency);
+            await File.WriteAllTextAsync(Path.Combine(disposableOutput, "unlisted-fixture.txt"), "fixture");
+            var extra = await VerifyAsync();
+            Assert.NotEqual(0, extra.ExitCode);
+            Assert.Contains("Publish inventory count changed", extra.Stderr);
+            Assert.Equal(originalReceipt, await File.ReadAllBytesAsync(manifestPath));
+            await File.WriteAllTextAsync(manifestPath, """{"artifactInventoryVersion":99}""");
+            var unsupported = await VerifyAsync();
+            Assert.NotEqual(0, unsupported.ExitCode);
+            Assert.Contains("unsupported or empty artifact inventory", unsupported.Stderr);
         }
         finally
         {
@@ -498,6 +566,70 @@ public sealed class SesFeedbackWorkerTests : IClassFixture<IntakeMigrationFixtur
             Assert.False(File.Exists(Path.Combine(output, "Mailer.Feedback.Worker.exe")));
             Assert.DoesNotContain("Published framework-dependent", stdout);
             Assert.Equal(existingOutput, Directory.Exists(output));
+        }
+        finally
+        {
+            if (Directory.Exists(scratch) && Path.GetDirectoryName(Path.GetFullPath(scratch)) == tempRoot)
+                Directory.Delete(scratch, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task PublishFeedbackWorkerScript_VerifyResolvesReceiptSpellingAndOnlyExcludesItsOwnMarker()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var tempRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
+        var scratch = Path.Combine(tempRoot, $"mailer-publish-inventory-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(scratch);
+        try
+        {
+            const string payloadName = "plain.dll";
+            var payload = Path.Combine(scratch, payloadName);
+            var actualReceipt = Path.Combine(scratch, "MiXeD-Receipt.json");
+            var owner = Guid.NewGuid().ToString("N");
+            var markerName = $".mailer-publish-{owner}.owner";
+            var markerPath = Path.Combine(scratch, markerName);
+            await File.WriteAllTextAsync(payload, "fixture content");
+            await File.WriteAllTextAsync(markerPath, owner);
+
+            Task WriteReceiptAsync(string listedName) => File.WriteAllTextAsync(actualReceipt, JsonSerializer.Serialize(new
+            {
+                artifactInventoryVersion = 1,
+                artifactCleanupMarker = markerName,
+                artifactInventory = new[] { new
+                {
+                    path = listedName, bytes = new FileInfo(payload).Length, sha256 = ComputeSha256Hex(payload),
+                } },
+            }));
+
+            Task<(int ExitCode, string Stdout, string Stderr)> VerifyAsync()
+            {
+                var startInfo = CreatePublisherStartInfo(FindMailerServiceRoot());
+                startInfo.ArgumentList.Add("-Verify");
+                startInfo.ArgumentList.Add("-OutputPath");
+                startInfo.ArgumentList.Add(scratch);
+                startInfo.ArgumentList.Add("-ManifestPath");
+                startInfo.ArgumentList.Add(Path.Combine(scratch, "mixed-receipt.JSON"));
+                return RunPublisherProbeAsync(startInfo, TimeSpan.FromSeconds(30));
+            }
+
+            await WriteReceiptAsync(payloadName);
+            var intact = await VerifyAsync();
+            Assert.True(intact.ExitCode == 0, intact.Stdout + "\n" + intact.Stderr);
+            Assert.Equal(owner, await File.ReadAllTextAsync(markerPath));
+
+            await WriteReceiptAsync("pl\u00adain.dll");
+            var distinctName = await VerifyAsync();
+            Assert.NotEqual(0, distinctName.ExitCode);
+            Assert.Contains("Publish inventory differs", distinctName.Stderr);
+
+            await WriteReceiptAsync(payloadName);
+            await File.WriteAllTextAsync(markerPath, new string('0', 32));
+            var wrongMarker = await VerifyAsync();
+            Assert.NotEqual(0, wrongMarker.ExitCode);
+            Assert.Contains("cleanup marker does not match", wrongMarker.Stderr);
         }
         finally
         {
@@ -641,6 +773,109 @@ public sealed class SesFeedbackWorkerTests : IClassFixture<IntakeMigrationFixtur
         finally
         {
             File.Delete(pidFile);
+        }
+    }
+
+    [Fact]
+    public async Task PublishFeedbackWorkerScript_ObservesActualLocalGitWithoutLeakingOriginCredentials()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var serviceRoot = FindMailerServiceRoot();
+        var tempRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
+        var scratch = Path.Combine(tempRoot, $"mailer-publish-source-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(scratch);
+        const string probe = """
+            $ErrorActionPreference = 'Stop'
+            $tokens = $null
+            $errors = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+                $env:MAILER_PUBLISH_SCRIPT, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -ne 0) { throw 'Publisher script has parse errors.' }
+            foreach ($name in @('Get-LocalPublishPath', 'Get-PublishPathSpelling', 'Get-ObservedGitOutput',
+                               'Get-ObservedGitOrigin', 'Get-PublishSourceSnapshot', 'Confirm-PublishSource')) {
+                $function = $ast.Find({
+                    param($node)
+                    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+                }, $true)
+                . ([scriptblock]::Create($function.Extent.Text))
+            }
+            $repo = Join-Path $env:MAILER_PUBLISH_SOURCE_FIXTURE 'repo'
+            $outside = Join-Path $env:MAILER_PUBLISH_SOURCE_FIXTURE 'outside'
+            $null = New-Item -ItemType Directory -Path $repo
+            $null = New-Item -ItemType Directory -Path $outside
+            $project = Join-Path $repo 'fixture.csproj'
+            $unknown = Join-Path $outside 'fixture.csproj'
+            [IO.File]::WriteAllText($project, '<Project/>')
+            [IO.File]::WriteAllText($unknown, '<Project/>')
+            $git = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
+            function Invoke-FixtureGit {
+                param([string[]]$Arguments)
+                $command = Get-ObservedGitOutput $git $repo $Arguments
+                if ($command.ExitCode -ne 0) { throw 'Disposable Git fixture failed.' }
+            }
+            Invoke-FixtureGit @('init', '--quiet', '-b', 'rehearsal-fixture')
+            Invoke-FixtureGit @('remote', 'add', 'origin', 'https://fixture-user:fixture-value@example.invalid/group/repo.git?private=fixture-query')
+            Invoke-FixtureGit @('add', 'fixture.csproj')
+            Invoke-FixtureGit @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'fixture')
+            $env:GIT_DIR = Join-Path $outside '.git'
+            $before = Get-PublishSourceSnapshot $project
+            if (-not $before.available -or -not $before.clean -or $before.branch -ne 'rehearsal-fixture' -or
+                $before.origin -cne 'https://example.invalid/group/repo.git' -or $before.projectRelativePath -ne 'fixture.csproj') {
+                throw 'Observed Git identity was unexpectedly missing, redirected or unsanitized.'
+            }
+            if ($env:GIT_DIR -ne (Join-Path $outside '.git')) { throw 'Git override was not restored.' }
+            if ((Get-PublishSourceSnapshot $unknown).available) { throw 'An outside-Git project gained provenance.' }
+            Remove-Item Env:GIT_DIR
+            [IO.File]::AppendAllText($project, ' ')
+            $dirty = Confirm-PublishSource $before (Get-PublishSourceSnapshot $project)
+            if (-not $dirty.worktreeCleanBefore -or $dirty.worktreeCleanAfter -or $dirty.observation -ne 'local-rehearsal') {
+                throw 'Modified worktree status was not reflected honestly.'
+            }
+            Invoke-FixtureGit @('add', 'fixture.csproj')
+            Invoke-FixtureGit @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'changed')
+            try {
+                $null = Confirm-PublishSource $before (Get-PublishSourceSnapshot $project)
+                throw 'Known source change was accepted.'
+            }
+            catch {
+                if ($_.Exception.Message -notmatch '^Git source identity changed') { throw }
+            }
+            Write-Output 'Observed local Git source verified'
+            """;
+        try
+        {
+            var startInfo = CreatePowerShellStartInfo(serviceRoot);
+            startInfo.ArgumentList.Add("-EncodedCommand");
+            startInfo.ArgumentList.Add(Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(probe)));
+            startInfo.Environment["MAILER_PUBLISH_SCRIPT"] = Path.Combine(serviceRoot, "scripts", "publish-feedback-worker.ps1");
+            startInfo.Environment["MAILER_PUBLISH_SOURCE_FIXTURE"] = scratch;
+            foreach (var key in new[] { "GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS" })
+                startInfo.Environment.Remove(key);
+            var (exitCode, stdout, stderr) = await RunPublisherProbeAsync(startInfo, TimeSpan.FromSeconds(30));
+            Assert.True(exitCode == 0, stdout + "\n" + stderr);
+            Assert.Contains("Observed local Git source verified", stdout);
+            Assert.DoesNotContain("fixture-value", stdout + stderr);
+            Assert.DoesNotContain("fixture-query", stdout + stderr);
+        }
+        finally
+        {
+            if (Directory.Exists(scratch) && Path.GetDirectoryName(Path.GetFullPath(scratch)) == tempRoot)
+            {
+                var enumeration = new EnumerationOptions
+                {
+                    RecurseSubdirectories = true,
+                    AttributesToSkip = FileAttributes.ReparsePoint,
+                };
+                foreach (var file in Directory.EnumerateFiles(scratch, "*", enumeration))
+                {
+                    var attributes = File.GetAttributes(file);
+                    if ((attributes & FileAttributes.ReadOnly) != 0)
+                        File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+                }
+                Directory.Delete(scratch, recursive: true);
+            }
         }
     }
 

@@ -82,6 +82,63 @@ public sealed class KpiRollupStore
         _context = context ?? throw new ArgumentNullException(nameof(context));
     }
 
+    /// <summary>Counts applied remote reports Mailer observed during the selected stream's last 24 hours.</summary>
+    public async Task<FeedbackObservationCounts> ReadFeedbackObservationsAsync(
+        Scope scope,
+        DateTimeOffset toExclusive,
+        CancellationToken cancellationToken = default)
+    {
+        if (scope == default || toExclusive.Offset != TimeSpan.Zero)
+            throw new ArgumentException("Feedback observations require an exact stream and a UTC window.");
+
+        const string sql = """
+            SELECT MAX(e.observed_at),
+                   COUNT(*) FILTER (WHERE e.event_type = @remoteAccepted),
+                   COUNT(*) FILTER (WHERE e.event_type = @delay),
+                   COUNT(*) FILTER (WHERE e.event_type = @bounce),
+                   COUNT(*) FILTER (WHERE e.event_type = @complaint)
+            FROM mailer_messages m
+            JOIN mailer_delivery_events e ON e.message_id = m.id AND e.tenant_id = m.tenant_id
+            WHERE m.tenant_id = @tenantId AND m.app_id = @appId AND m.stream_id = @streamId
+              AND e.observed_at >= @fromInclusive AND e.observed_at < @toExclusive
+              AND NOT e.quarantined AND e.provenance_class = @remote
+              AND e.event_type IN (@remoteAccepted, @delay, @bounce, @complaint)
+            """;
+
+        var fromInclusive = toExclusive.AddHours(-24);
+        await _context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        var connection = (NpgsqlConnection)_context.Database.GetDbConnection();
+        await using var command = new NpgsqlCommand(sql, connection);
+        command.Parameters.AddWithValue("tenantId", scope.Tenant.Value);
+        command.Parameters.AddWithValue("appId", scope.App.Value);
+        command.Parameters.AddWithValue("streamId", scope.Stream.Value);
+        command.Parameters.AddWithValue("fromInclusive", fromInclusive);
+        command.Parameters.AddWithValue("toExclusive", toExclusive);
+        command.Parameters.AddWithValue("remote", (int)DeliveryProvenanceClass.TransportRemote);
+        command.Parameters.AddWithValue("remoteAccepted", (int)DeliveryEventType.RemoteAccepted);
+        command.Parameters.AddWithValue("delay", (int)DeliveryEventType.Delay);
+        command.Parameters.AddWithValue("bounce", (int)DeliveryEventType.Bounce);
+        command.Parameters.AddWithValue("complaint", (int)DeliveryEventType.Complaint);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            throw new InvalidOperationException("Feedback observation query returned no aggregate row.");
+
+        return new FeedbackObservationCounts(
+            fromInclusive, toExclusive,
+            reader.IsDBNull(0) ? null : reader.GetFieldValue<DateTimeOffset>(0).ToUniversalTime(),
+            reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4));
+    }
+
+    public sealed record FeedbackObservationCounts(
+        DateTimeOffset FromInclusive,
+        DateTimeOffset ToExclusive,
+        DateTimeOffset? LatestObservedAt,
+        long RemoteAccepted,
+        long Delays,
+        long Bounces,
+        long Complaints);
+
     /// <summary>
     /// Reads validated <see cref="DeliveryEvent"/> facts for the specified scope and optional UTC
     /// date range, ordered deterministically by <c>(occurred_at ASC, event_id COLLATE "C" ASC)</c>.

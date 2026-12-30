@@ -5970,5 +5970,89 @@
     "testCommand": "Run focused Windows PublishFeedbackWorkerScript and ArchitectureDependencyTests without inherited build node overrides; build Mailer.sln.",
     "lastParentUnit": false,
     "operatorOnly": false
+  },
+  "MLR-0295": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/scripts/publish-feedback-worker.ps1",
+      "services/mailer/tests/Mailer.Tests/SesFeedbackWorkerTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W5",
+    "roleId": "A01",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0295.md",
+    "testCommand": "Run focused Windows PublishFeedbackWorkerScript and ArchitectureDependencyTests; build Mailer.sln.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0296": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/scripts/publish-feedback-worker.ps1",
+      "services/mailer/tests/Mailer.Tests/SesFeedbackWorkerTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W5",
+    "roleId": "A01",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0296.md",
+    "testCommand": "Run focused Windows PublishFeedbackWorkerScript and ArchitectureDependencyTests, then build Mailer.sln.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0297": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Persistence.PostgreSql/KpiRollupStore.cs",
+      "services/mailer/src/Mailer.Api/Program.cs",
+      "services/mailer/src/Mailer.Api/Endpoints/PortalEndpoints.cs",
+      "services/mailer/src/Mailer.Api/Hosting/PostgresPortalFeedbackHealthReader.cs",
+      "services/mailer/tests/Mailer.Tests/EventQueryTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W5",
+    "roleId": "A01",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0297.md",
+    "testCommand": "Run EventQueryTests, PortalEndpointTests, and ArchitectureDependencyTests against isolated PostgreSQL; build Mailer.sln.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0298": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_PORTAL_FRONTEND",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "apps/mailer/src/app/app.routes.ts",
+      "apps/mailer/src/app/portal-api.service.ts",
+      "apps/mailer/src/app/app.component.spec.ts"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W5",
+    "roleId": "A10",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0298.md",
+    "testCommand": "Build the local Angular portal and run its full non-interactive test suite using the pinned local Node tool.",
+    "lastParentUnit": false,
+    "operatorOnly": false
   }
 }

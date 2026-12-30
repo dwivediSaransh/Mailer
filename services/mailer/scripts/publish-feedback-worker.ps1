@@ -6,8 +6,11 @@
     Rehearses a disabled Windows worker release locally without registering, starting,
     or deploying any Windows service and without creating an AWS or database client.
     Produces a framework-dependent win-x64 net11.0 publish output in a disposable
-    directory, records SHA-256 digests and runtime prerequisites in publish-manifest.json,
+    directory, records the complete file inventory and runtime prerequisites in publish-manifest.json,
     and optionally rehearses disabled startup against the published executable.
+
+.PARAMETER Verify
+    Check an existing output tree against its receipt without publishing or making changes.
 
 .PARAMETER ProjectPath
     Path to Mailer.Feedback.Worker.csproj, relative to services/mailer or absolute.
@@ -33,15 +36,25 @@
 .PARAMETER CleanUp
     Delete OutputPath after completing publish, manifest recording, and startup check.
 #>
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Publish')]
 param(
+    [Parameter(ParameterSetName = 'Publish')]
     [string]$ProjectPath = 'src/Mailer.Feedback.Worker/Mailer.Feedback.Worker.csproj',
+    [Parameter(ParameterSetName = 'Publish')]
     [string]$Configuration = 'Release',
+    [Parameter(ParameterSetName = 'Publish')]
     [string]$RuntimeIdentifier = 'win-x64',
+    [Parameter(ParameterSetName = 'Publish')]
     [string]$Framework = 'net11.0',
+    [Parameter(ParameterSetName = 'Publish')]
+    [Parameter(Mandatory, ParameterSetName = 'Verify')]
     [string]$OutputPath = '',
     [string]$ManifestPath = '',
+    [Parameter(Mandatory, ParameterSetName = 'Verify')]
+    [switch]$Verify,
+    [Parameter(ParameterSetName = 'Publish')]
     [switch]$SkipStartupCheck,
+    [Parameter(ParameterSetName = 'Publish')]
     [switch]$CleanUp
 )
 
@@ -153,6 +166,123 @@ function Get-PublishFileSha256 {
     }
 }
 
+function Get-PublishPathSpelling {
+    param([string]$Path)
+
+    $pathOnDisk = Get-LocalPublishPath $Path
+    if (-not (Test-Path -LiteralPath $pathOnDisk)) {
+        throw "Publish path not found: $pathOnDisk"
+    }
+    $parent = [System.IO.Path]::GetPathRoot($pathOnDisk)
+    $parts = $pathOnDisk.Substring($parent.Length).Split(
+        [char[]]@([System.IO.Path]::DirectorySeparatorChar), [StringSplitOptions]::RemoveEmptyEntries)
+    foreach ($part in $parts) {
+        $candidates = @(Get-ChildItem -LiteralPath $parent -Force | Where-Object {
+            [string]::Equals($_.Name, $part, [StringComparison]::OrdinalIgnoreCase)
+        })
+        $exact = @($candidates | Where-Object { [string]::Equals($_.Name, $part, [StringComparison]::Ordinal) })
+        if ($exact.Count -eq 1) {
+            $parent = $exact[0].FullName
+        }
+        elseif ($candidates.Count -eq 1) {
+            $parent = $candidates[0].FullName
+        }
+        else {
+            throw "Could not determine the exact publish path: $pathOnDisk"
+        }
+    }
+    return $parent
+}
+
+function Get-PublishInventory {
+    param([string]$Directory, [string[]]$ExcludedPaths)
+
+    $rootPath = Get-PublishPathSpelling $Directory
+    $separator = [System.IO.Path]::DirectorySeparatorChar
+    $prefix = $rootPath.TrimEnd($separator) + $separator
+    $pending = [System.Collections.Generic.Stack[string]]::new()
+    $pending.Push($rootPath)
+    $files = [System.Collections.Generic.SortedDictionary[string,System.IO.FileInfo]]::new([StringComparer]::Ordinal)
+    $excluded = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($path in $ExcludedPaths) {
+        if ($path -and (Test-Path -LiteralPath $path -PathType Leaf)) {
+            $null = $excluded.Add((Get-PublishPathSpelling $path))
+        }
+    }
+    while ($pending.Count -gt 0) {
+        foreach ($item in Get-ChildItem -LiteralPath ($pending.Pop()) -Force) {
+            if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                throw "Publish inventory cannot traverse reparse points: $($item.FullName)"
+            }
+            if ($item.PSIsContainer) {
+                $pending.Push($item.FullName)
+            }
+            elseif (-not $excluded.Contains($item.FullName)) {
+                $relative = $item.FullName.Substring($prefix.Length).Replace($separator, [char]'/')
+                $files.Add($relative, $item)
+            }
+        }
+    }
+
+    foreach ($entry in $files.GetEnumerator()) {
+        [ordered]@{
+            path = $entry.Key
+            bytes = $entry.Value.Length
+            sha256 = Get-PublishFileSha256 $entry.Value.FullName
+        }
+    }
+}
+
+function Confirm-PublishInventory {
+    param([string]$Directory, [string]$ReceiptPath)
+
+    if (-not (Test-Path -LiteralPath $Directory -PathType Container)) {
+        throw "Publish output directory not found: $Directory"
+    }
+    $ReceiptPath = Get-PublishPathSpelling $ReceiptPath
+    $receipt = Get-Content -LiteralPath $ReceiptPath -Raw | ConvertFrom-Json
+    if ($receipt.artifactInventoryVersion -ne 1 -or -not $receipt.artifactInventory) {
+        throw 'Publish receipt has an unsupported or empty artifact inventory.'
+    }
+
+    $markerPath = $null
+    if ($null -ne $receipt.artifactCleanupMarker) {
+        if ($receipt.artifactCleanupMarker -isnot [string] -or
+            $receipt.artifactCleanupMarker -cnotmatch '\A\.mailer-publish-([0-9a-f]{32})\.owner\z') {
+            throw 'Publish receipt has an invalid cleanup marker.'
+        }
+        $ownerId = $Matches[1]
+        $markerPath = Get-LocalPublishPath (Join-Path $Directory $receipt.artifactCleanupMarker)
+        if (Test-Path -LiteralPath $markerPath) {
+            $marker = Get-Item -LiteralPath $markerPath -Force
+            if ($marker.PSIsContainer -or $marker.Length -ne 32 -or
+                -not [string]::Equals([System.IO.File]::ReadAllText($markerPath), $ownerId, [StringComparison]::Ordinal)) {
+                throw 'Publish cleanup marker does not match the receipt.'
+            }
+        }
+    }
+
+    $expected = @($receipt.artifactInventory)
+    $actual = @(Get-PublishInventory -Directory $Directory -ExcludedPaths @($ReceiptPath, $markerPath))
+    if ($expected.Count -ne $actual.Count) {
+        throw "Publish inventory count changed. Expected $($expected.Count), found $($actual.Count)."
+    }
+
+    for ($index = 0; $index -lt $actual.Count; $index++) {
+        $file = $actual[$index]
+        $record = $expected[$index]
+        if ($record.path -isnot [string] -or
+            -not [string]::Equals($record.path, $file.path, [StringComparison]::Ordinal) -or
+            ($record.bytes -isnot [int] -and $record.bytes -isnot [long]) -or
+            $record.bytes -ne $file.bytes -or $record.sha256 -isnot [string] -or
+            -not [string]::Equals($record.sha256, $file.sha256, [StringComparison]::Ordinal)) {
+            throw "Publish inventory differs at $($file.path)."
+        }
+    }
+
+    Write-Output "Verified $($actual.Count) publish files against the supplied receipt."
+}
+
 function Invoke-DisabledStartupProcess {
     param([System.Diagnostics.ProcessStartInfo]$StartInfo, [int]$TimeoutMilliseconds)
 
@@ -202,15 +332,112 @@ function Invoke-DisabledStartupProcess {
     }
 }
 
-$serviceRoot = Split-Path -Parent $PSScriptRoot
-$resolvedProject = if ([System.IO.Path]::IsPathRooted($ProjectPath)) {
-    $ProjectPath
-} else {
-    Join-Path $serviceRoot $ProjectPath
+function Get-ObservedGitOutput {
+    param([string]$Git, [string]$Directory, [string[]]$Arguments)
+
+    # Windows PowerShell treats native stderr as an error record even when it is redirected.
+    $ErrorActionPreference = 'Continue'
+    $lines = @(& $Git --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $Directory @Arguments 2>$null)
+    return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Lines = $lines }
 }
 
-if (-not (Test-Path -LiteralPath $resolvedProject)) {
-    throw "Project file not found: $resolvedProject"
+function Get-ObservedGitOrigin {
+    param([string]$Origin)
+
+    $uri = $null
+    if ([uri]::TryCreate($Origin, [UriKind]::Absolute, [ref]$uri) -and
+        $uri.Scheme -in @('https', 'http', 'ssh') -and $uri.Host -and
+        $uri.AbsolutePath -cmatch '\A/[A-Za-z0-9._/-]+\z') {
+        $parts = [UriComponents]::SchemeAndServer -bor [UriComponents]::Path
+        return $uri.GetComponents($parts, [UriFormat]::UriEscaped)
+    }
+    if ($Origin -cmatch '\A[A-Za-z0-9._-]+@([A-Za-z0-9.-]+):([A-Za-z0-9._/-]+)\z') {
+        return "ssh://$($Matches[1])/$($Matches[2].TrimStart('/'))"
+    }
+    return $null
+}
+
+function Get-PublishSourceSnapshot {
+    param([string]$Project)
+
+    $git = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $unknown = [ordered]@{ available = $false }
+    if ($null -eq $git) {
+        return $unknown
+    }
+    $projectPath = Get-PublishPathSpelling $Project
+    $directory = [System.IO.Path]::GetDirectoryName($projectPath)
+    $localVariables = Get-ObservedGitOutput $git.Source $directory @('rev-parse', '--local-env-vars')
+    if ($localVariables.ExitCode -ne 0) {
+        throw 'Could not determine Git repository overrides for source observation.'
+    }
+
+    $environment = @{}
+    try {
+        foreach ($name in @($localVariables.Lines + @('GIT_NAMESPACE', 'GIT_CEILING_DIRECTORIES') | Select-Object -Unique)) {
+            if ($name -notmatch '\AGIT_[A-Z0-9_]+\z') { continue }
+            $environment[$name] = [Environment]::GetEnvironmentVariable($name)
+            [Environment]::SetEnvironmentVariable($name, $null, [EnvironmentVariableTarget]::Process)
+        }
+        $top = Get-ObservedGitOutput $git.Source $directory @('rev-parse', '--show-toplevel')
+        if ($top.ExitCode -ne 0 -or $top.Lines.Count -ne 1) {
+            return $unknown
+        }
+        $repo = Get-PublishPathSpelling $top.Lines[0]
+        $prefix = $repo.TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+        if (-not $projectPath.StartsWith($prefix, [StringComparison]::Ordinal)) {
+            throw 'The publish project is outside its observed Git repository.'
+        }
+
+        $head = Get-ObservedGitOutput $git.Source $repo @('rev-parse', '--verify', 'HEAD^{commit}')
+        if ($head.ExitCode -ne 0 -or $head.Lines.Count -ne 1) {
+            return $unknown
+        }
+        $revision = $head.Lines[0]
+        $tree = Get-ObservedGitOutput $git.Source $repo @('rev-parse', '--verify', ($revision + '^{tree}'))
+        $branch = Get-ObservedGitOutput $git.Source $repo @('symbolic-ref', '--quiet', '--short', 'HEAD')
+        $origin = Get-ObservedGitOutput $git.Source $repo @('config', '--local', '--no-includes', '--get', 'remote.origin.url')
+        $status = Get-ObservedGitOutput $git.Source $repo @('status', '--porcelain=v1', '--untracked-files=normal', '--ignore-submodules=none')
+        if ($tree.ExitCode -ne 0 -or $tree.Lines.Count -ne 1 -or $status.ExitCode -ne 0) {
+            throw 'Could not determine the observed Git tree or worktree state.'
+        }
+        return [ordered]@{
+            available = $true
+            projectRelativePath = $projectPath.Substring($prefix.Length).Replace('\', '/')
+            commit = $revision
+            tree = $tree.Lines[0]
+            branch = if ($branch.ExitCode -eq 0) { $branch.Lines[0] } else { $null }
+            origin = if ($origin.ExitCode -eq 0) { Get-ObservedGitOrigin $origin.Lines[0] } else { $null }
+            clean = ($status.Lines.Count -eq 0)
+        }
+    }
+    finally {
+        foreach ($name in $environment.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $environment[$name], [EnvironmentVariableTarget]::Process)
+        }
+    }
+}
+
+function Confirm-PublishSource {
+    param([System.Collections.IDictionary]$Before, [System.Collections.IDictionary]$After)
+
+    foreach ($field in @('available', 'projectRelativePath', 'commit', 'tree', 'branch', 'origin')) {
+        if (-not [string]::Equals([string]$Before[$field], [string]$After[$field], [StringComparison]::Ordinal)) {
+            throw 'Git source identity changed during publish or startup rehearsal.'
+        }
+    }
+
+    return [ordered]@{
+        observation = 'local-rehearsal'
+        available = $After.available
+        projectRelativePath = $After.projectRelativePath
+        commit = $After.commit
+        tree = $After.tree
+        branch = $After.branch
+        origin = $After.origin
+        worktreeCleanBefore = $Before.clean
+        worktreeCleanAfter = $After.clean
+    }
 }
 
 if ([string]::IsNullOrWhiteSpace($OutputPath)) {
@@ -223,6 +450,22 @@ if ([string]::IsNullOrWhiteSpace($ManifestPath)) {
 }
 $ManifestPath = Get-LocalPublishPath $ManifestPath
 
+if ($Verify) {
+    Confirm-PublishInventory -Directory $OutputPath -ReceiptPath $ManifestPath
+    return
+}
+
+$serviceRoot = Split-Path -Parent $PSScriptRoot
+$resolvedProject = if ([System.IO.Path]::IsPathRooted($ProjectPath)) {
+    $ProjectPath
+} else {
+    Join-Path $serviceRoot $ProjectPath
+}
+
+if (-not (Test-Path -LiteralPath $resolvedProject)) {
+    throw "Project file not found: $resolvedProject"
+}
+
 if (Test-Path -LiteralPath $OutputPath) {
     throw "Publish output already exists: $OutputPath"
 }
@@ -230,6 +473,7 @@ if ($ManifestPath -eq $OutputPath -or (Test-Path -LiteralPath $ManifestPath)) {
     throw "Publish manifest destination is already in use: $ManifestPath"
 }
 
+$sourceBefore = Get-PublishSourceSnapshot $resolvedProject
 $publishDirectory = $null
 $startupDirectory = $null
 try {
@@ -335,12 +579,20 @@ try {
         }
     }
 
+    $source = Confirm-PublishSource -Before $sourceBefore -After (Get-PublishSourceSnapshot $resolvedProject)
     $manifest = [ordered]@{
         story                = 'MLR-0272'
+        artifactInventoryVersion = 1
+        artifactCleanupMarker = if ($null -ne $publishDirectory) {
+            [System.IO.Path]::GetFileName($publishDirectory.MarkerPath)
+        } else { $null }
+        artifactInventory    = @(Get-PublishInventory -Directory $OutputPath -ExcludedPaths @(
+            $ManifestPath, $publishDirectory.MarkerPath))
         publishedAtUtc       = (Get-Date).ToUniversalTime().ToString('O')
         project              = $ProjectPath
         configuration        = $Configuration
         framework            = $Framework
+        source               = $source
         runtimeIdentifier    = $RuntimeIdentifier
         deploymentMode       = 'framework-dependent'
         selfContained        = $false
