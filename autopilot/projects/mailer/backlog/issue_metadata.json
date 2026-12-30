@@ -6138,5 +6138,30 @@
     "testCommand": "Run the full isolated load scenario only on the approved dedicated host using the verified SaaS-ready release.",
     "lastParentUnit": true,
     "operatorOnly": true
+  },
+  "MLR-0303": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Application/Templates/TemplateVariableValidator.cs",
+      "services/mailer/src/Mailer.Persistence.PostgreSql/Mailer.Persistence.PostgreSql.csproj",
+      "services/mailer/src/Mailer.Persistence.PostgreSql/TemplateMapping.cs",
+      "services/mailer/src/Mailer.Persistence.PostgreSql/TemplateStore.cs",
+      "services/mailer/src/Mailer.Persistence.PostgreSql/Migrations/021_template_variable_schema.sql",
+      "services/mailer/src/Mailer.Persistence.PostgreSql/Migrations/forward-migrations.json",
+      "services/mailer/tests/Mailer.Tests/TemplateStoreTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W4a",
+    "roleId": "A01",
+    "estimatedMinutes": 45,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0303.md",
+    "testCommand": "From services/mailer: dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~TemplateStoreTests|FullyQualifiedName~TemplateSchemaTests|FullyQualifiedName~TemplateRendererTests|FullyQualifiedName~RenderSnapshotTests|FullyQualifiedName~ForwardMigrationManifestTests|FullyQualifiedName~ArchitectureDependencyTests|FullyQualifiedName~ArchitectureSchemaTests\" and dotnet build Mailer.sln.",
+    "lastParentUnit": false,
+    "operatorOnly": false
   }
 }
