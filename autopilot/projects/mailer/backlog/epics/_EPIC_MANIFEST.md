@@ -14,7 +14,7 @@ Story membership SHA-256: `eaccd827505e3729668fdf1800ac98c8213d293cf47b9e7f5eed8
 | 05 Feedback & trust | Master CSV (`05-feedback-trust`) | 28 | 26 | 0 | 2 |
 | 06 Content & SDK | Master CSV (`06-content-sdk`) | 17 | 16 | 0 | 1 |
 | 07 Operations | Master CSV (`07-operations`) | 18 | 17 | 0 | 1 |
-| 08 Test gate | Master CSV (`08-test-gate`) | 16 | 13 | 0 | 3 |
+| 08 Test gate | Master CSV (`08-test-gate`) | 16 | 14 | 0 | 2 |
 | 09 Brand pilot | Master CSV (`09-brand-pilot`) | 15 | 1 | 0 | 14 |
 | 10 SaaS gated beta | Master CSV (`10-saas-gated-beta`) | 44 | 36 | 0 | 8 |
 | 11 Later options | Master CSV (`11-later-options`) | 5 | 0 | 0 | 5 |
