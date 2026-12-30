@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import { ActivatedRoute, RouterLink, Routes } from '@angular/router';
+import { DeliveryLogComponent } from './delivery-log.component';
 import { DomainStatusComponent } from './domain-status.component';
 import { SupportComponent } from './support.component';
 import { SuppressionsComponent } from './suppressions.component';
@@ -27,7 +28,7 @@ class PortalSectionComponent {
 export const portalSections = [
   { path: '', label: 'Overview', component: PortalSectionComponent },
   { path: 'domains', label: 'Domains', component: DomainStatusComponent },
-  { path: 'events', label: 'Delivery log', component: PortalSectionComponent },
+  { path: 'events', label: 'Delivery log', component: DeliveryLogComponent },
   { path: 'usage', label: 'Usage', component: UsageComponent },
   { path: 'suppressions', label: 'Suppressions', component: SuppressionsComponent },
   { path: 'support', label: 'Support', component: SupportComponent },

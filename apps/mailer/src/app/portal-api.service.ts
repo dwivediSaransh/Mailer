@@ -40,6 +40,12 @@ export interface SupportCase {
   diagnosis: 'DeliveryPending' | 'DeliveryReported' | 'ConsentOrSuppression' | 'UsageQuestion';
 }
 
+export interface DeliveryLogPage {
+  items: readonly { eventId: string; messageId: string; type: string; occurredAt: string; observedAt: string }[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
 export type PortalRead<T> =
   | { kind: 'idle' | 'loading' | 'empty' | 'denied' | 'unavailable' }
   | { kind: 'ready'; value: T };
@@ -85,5 +91,13 @@ export class PortalApiService {
   readSupportCase(id: string): Observable<PortalRead<SupportCase>> {
     return readPortal(this.http.get<SupportCase>(`/v1/portal/support/cases/${encodeURIComponent(id)}`),
       { missingAsEmpty: true });
+  }
+
+  readDeliveryLog(messageId: string | null, cursor: string | null): Observable<PortalRead<DeliveryLogPage>> {
+    const params: Record<string, string> = { limit: '25' };
+    if (messageId) params['messageId'] = messageId;
+    if (cursor) params['cursor'] = cursor;
+    return readPortal(this.http.get<DeliveryLogPage>('/v1/portal/events', { params }),
+      { isEmpty: (page) => page.items.length === 0 });
   }
 }
