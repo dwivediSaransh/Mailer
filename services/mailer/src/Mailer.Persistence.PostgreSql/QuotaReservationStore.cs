@@ -12,9 +12,9 @@ namespace Mailer.Persistence.PostgreSql;
 
 /// <summary>
 /// Atomic bounded quota ledger. A reservation is one transaction that claims the scoped dedupe
-/// key, creates the counter row on first use and increments it with a guarded UPDATE. The unique
-/// scoped key index arbitrates duplicates and the row lock plus the
-/// <c>quota_limit &gt;= used_units + units</c> predicate serialise concurrent reservations, so no
+/// key and inserts or increments the counter in one guarded upsert. The unique scoped key index
+/// arbitrates duplicates and the row lock plus the
+/// <c>used_units &lt;= quota_limit - units</c> predicate serialise concurrent reservations, so no
 /// transaction can commit past the limit. A duplicate commits nothing new and a denial rolls the
 /// whole transaction back, leaving the counter, the reservation rows and every caller write intact.
 /// The persistence project owns the SQL for this primitive; the application adapter adapts the
@@ -112,7 +112,8 @@ public sealed class QuotaReservationStore
                         "The quota reservation key conflicted but no row is visible.");
 
                 var (duplicateUsed, duplicateLimit) = await ReadCounterAsync(scope, readTransaction, cancellationToken)
-                    .ConfigureAwait(false);
+                    .ConfigureAwait(false)
+                    ?? throw new InvalidOperationException("The quota counter disappeared before the reservation completed.");
 
                 return new QuotaReservationResult(
                     existing.Id,
@@ -123,85 +124,32 @@ public sealed class QuotaReservationStore
                     QuotaReservationDecision.Duplicate);
             }
 
-            // First use creates the counter row with the caller's limit; later uses keep it.
-            await ExecuteCounterInsertAsync(
-                """
-                INSERT INTO mailer_quota_counters
-                    (tenant_id, app_id, stream_id, quota_limit, used_units, updated_at)
-                VALUES (@tenant_id, @app_id, @stream_id, @quota_limit, 0, @now)
-                ON CONFLICT (tenant_id, app_id, stream_id) DO NOTHING
-                """,
-                scope,
-                quotaLimit,
-                now,
-                scopeTransaction,
-                cancellationToken).ConfigureAwait(false);
-
-            var storedLimit = await ScalarAsync<int>(
-                """
-                SELECT quota_limit
-                FROM mailer_quota_counters
-                WHERE tenant_id = @tenant_id AND app_id = @app_id AND stream_id = @stream_id
-                """,
-                scope,
-                scopeTransaction,
-                cancellationToken).ConfigureAwait(false);
-
-            if (storedLimit != quotaLimit)
+            var updated = await TryIncrementCounterAsync(scope, units, quotaLimit, now, scopeTransaction, cancellationToken)
+                .ConfigureAwait(false);
+            if (updated is null)
             {
+                var (deniedUsed, storedLimit) = await ReadCounterAsync(scope, scopeTransaction, cancellationToken)
+                    .ConfigureAwait(false) ?? (0, quotaLimit);
+                if (storedLimit != quotaLimit)
+                {
+                    throw new InvalidOperationException(
+                        $"The quota limit for scope {scope.Tenant.Value}/{scope.App.Value}/{scope.Stream.Value} is fixed at {storedLimit}, not {quotaLimit}.");
+                }
+
                 if (ownsTransaction)
                 {
                     await ownedTransaction!.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
                     finished = true;
                 }
-
-                throw new InvalidOperationException(
-                    $"The quota limit for scope {scope.Tenant.Value}/{scope.App.Value}/{scope.Stream.Value} is fixed at {storedLimit}, not {quotaLimit}.");
-            }
-
-            // The guarded UPDATE is the atomic bound: the row lock serialises concurrent callers
-            // and the predicate is re-evaluated against the committed value after each lock wait.
-            var updated = await ExecuteIncrementAsync(
-                """
-                UPDATE mailer_quota_counters
-                SET used_units = used_units + @units, updated_at = @now
-                WHERE tenant_id = @tenant_id AND app_id = @app_id AND stream_id = @stream_id
-                  AND quota_limit >= used_units + @units
-                """,
-                scope,
-                units,
-                now,
-                scopeTransaction,
-                cancellationToken).ConfigureAwait(false);
-
-            if (updated == 0)
-            {
-                NpgsqlTransaction? readTransaction;
-                if (ownsTransaction)
-                {
-                    await ownedTransaction!.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
-                    finished = true;
-                    readTransaction = null;
-                }
-                else
-                {
-                    readTransaction = scopeTransaction;
-                }
-
-                var (deniedUsed, deniedLimit) = await ReadCounterAsync(scope, readTransaction, cancellationToken)
-                    .ConfigureAwait(false);
 
                 return new QuotaReservationResult(
                     Guid.Empty,
                     reservationKey,
                     0,
                     deniedUsed,
-                    deniedLimit,
+                    storedLimit,
                     QuotaReservationDecision.Denied);
             }
-
-            var (usedUnits, limit) = await ReadCounterAsync(scope, scopeTransaction, cancellationToken)
-                .ConfigureAwait(false);
 
             if (ownsTransaction)
             {
@@ -213,8 +161,8 @@ public sealed class QuotaReservationStore
                 reservation.Id,
                 reservationKey,
                 units,
-                usedUnits,
-                limit,
+                updated.Value,
+                quotaLimit,
                 QuotaReservationDecision.Granted);
         }
         catch
@@ -252,7 +200,7 @@ public sealed class QuotaReservationStore
         NpgsqlTransaction transaction,
         CancellationToken cancellationToken)
     {
-        var command = CreateCommand(sql, scope, transaction, cancellationToken);
+        await using var command = CreateCommand(sql, scope, transaction);
         command.Parameters.AddWithValue("id", id);
         command.Parameters.AddWithValue("reservation_key", reservationKey);
         command.Parameters.AddWithValue("units", units);
@@ -260,39 +208,39 @@ public sealed class QuotaReservationStore
         return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<int> ExecuteCounterInsertAsync(
-        string sql,
+    private async Task<int?> TryIncrementCounterAsync(
         Scope scope,
+        int units,
         int quotaLimit,
         DateTimeOffset now,
         NpgsqlTransaction transaction,
         CancellationToken cancellationToken)
     {
-        var command = CreateCommand(sql, scope, transaction, cancellationToken);
+        // PostgreSQL rechecks the guarded update after any lock wait. Subtraction avoids overflow
+        // when used units and the requested increment are near int.MaxValue.
+        await using var command = CreateCommand(
+            """
+            INSERT INTO mailer_quota_counters AS counter
+                (tenant_id, app_id, stream_id, quota_limit, used_units, updated_at)
+            SELECT @tenant_id, @app_id, @stream_id, @quota_limit, @units, @now
+            WHERE @units <= @quota_limit
+            ON CONFLICT (tenant_id, app_id, stream_id) DO UPDATE
+            SET used_units = counter.used_units + EXCLUDED.used_units, updated_at = EXCLUDED.updated_at
+            WHERE counter.quota_limit = EXCLUDED.quota_limit
+              AND counter.used_units <= counter.quota_limit - EXCLUDED.used_units
+            RETURNING used_units
+            """, scope, transaction);
+        command.Parameters.AddWithValue("units", units);
         command.Parameters.AddWithValue("quota_limit", quotaLimit);
         command.Parameters.AddWithValue("now", now);
-        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    private async Task<int> ExecuteIncrementAsync(
-        string sql,
-        Scope scope,
-        int units,
-        DateTimeOffset now,
-        NpgsqlTransaction transaction,
-        CancellationToken cancellationToken)
-    {
-        var command = CreateCommand(sql, scope, transaction, cancellationToken);
-        command.Parameters.AddWithValue("units", units);
-        command.Parameters.AddWithValue("now", now);
-        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        var usedUnits = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        return usedUnits is int value ? value : null;
     }
 
     private NpgsqlCommand CreateCommand(
         string sql,
         Scope scope,
-        NpgsqlTransaction? transaction,
-        CancellationToken cancellationToken)
+        NpgsqlTransaction? transaction)
     {
         var connection = (NpgsqlConnection)_context.Database.GetDbConnection();
         if (connection.State != ConnectionState.Open)
@@ -327,8 +275,7 @@ public sealed class QuotaReservationStore
               AND reservation_key = @reservation_key
             """,
             scope,
-            transaction,
-            cancellationToken);
+            transaction);
 
         command.Parameters.AddWithValue("reservation_key", reservationKey);
 
@@ -341,7 +288,7 @@ public sealed class QuotaReservationStore
         return new Scalar(reader.GetGuid(0), reader.GetInt32(1));
     }
 
-    private async Task<(int UsedUnits, int QuotaLimit)> ReadCounterAsync(
+    private async Task<(int UsedUnits, int QuotaLimit)?> ReadCounterAsync(
         Scope scope,
         NpgsqlTransaction? transaction,
         CancellationToken cancellationToken)
@@ -353,27 +300,15 @@ public sealed class QuotaReservationStore
             WHERE tenant_id = @tenant_id AND app_id = @app_id AND stream_id = @stream_id
             """,
             scope,
-            transaction,
-            cancellationToken);
+            transaction);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            throw new InvalidOperationException("The quota counter disappeared before the reservation completed.");
+            return null;
         }
 
         return (reader.GetInt32(0), reader.GetInt32(1));
-    }
-
-    private async Task<T?> ScalarAsync<T>(
-        string sql,
-        Scope scope,
-        NpgsqlTransaction transaction,
-        CancellationToken cancellationToken)
-    {
-        await using var command = CreateCommand(sql, scope, transaction, cancellationToken);
-        var value = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-        return value is T typed ? typed : default;
     }
 
     private readonly record struct Scalar(Guid Id, int Units);

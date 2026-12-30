@@ -79,6 +79,57 @@ public sealed class QuotaReservationTests : IClassFixture<QuotaFixture>, IAsyncL
     }
 
     [Fact]
+    public async Task First_Over_Limit_Request_Leaves_No_Counter_Or_Reservation()
+    {
+        var scope = CreateScope();
+        await using var context = _fixture.CreateContext();
+        var store = new QuotaReservationStore(context);
+
+        var denied = await store.ReserveAsync(scope, "first-request", 6, 5, Now);
+
+        Assert.True(denied.IsDenied);
+        Assert.Equal(0, denied.UsedUnits);
+        Assert.Equal(5, denied.QuotaLimit);
+        Assert.Equal(0, await CountAsync("mailer_quota_counters"));
+        Assert.Equal(0, await CountAsync("mailer_quota_reservations"));
+        Assert.True((await store.ReserveAsync(scope, "first-request", 5, 5, Now)).IsGranted);
+    }
+
+    [Fact]
+    public async Task Existing_Counter_Rejects_A_Different_Limit_Without_Writes()
+    {
+        var scope = CreateScope();
+        await using var context = _fixture.CreateContext();
+        var store = new QuotaReservationStore(context);
+        await store.ReserveAsync(scope, "initial-limit", 2, 5, Now);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => store.ReserveAsync(scope, "changed-limit", 1, 6, Now));
+
+        Assert.Equal(2, await UsedAsync(scope));
+        Assert.Equal(1, await CountAsync("mailer_quota_reservations"));
+        var granted = await store.ReserveAsync(scope, "changed-limit", 3, 5, Now);
+        Assert.True(granted.IsGranted);
+        Assert.Equal(5, granted.UsedUnits);
+    }
+
+    [Fact]
+    public async Task Denies_Increment_At_Integer_Limit_Without_Overflow()
+    {
+        var scope = CreateScope();
+        await using var context = _fixture.CreateContext();
+        var store = new QuotaReservationStore(context);
+        await store.ReserveAsync(scope, "fill-limit", int.MaxValue, int.MaxValue, Now);
+
+        var denied = await store.ReserveAsync(scope, "overflow", 1, int.MaxValue, Now);
+
+        Assert.True(denied.IsDenied);
+        Assert.Equal(int.MaxValue, denied.UsedUnits);
+        Assert.Equal(int.MaxValue, await UsedAsync(scope));
+        Assert.Equal(1, await CountAsync("mailer_quota_reservations"));
+    }
+
+    [Fact]
     public async Task Same_Key_Is_Deduplicated_And_Consumes_Once()
     {
         var scope = CreateScope();
