@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "hashMode": "sha256-utf8-lf",
+  "forward": [
+    {
+      "file": "001_tenancy.sql",
+      "sha256": "b9290a7dee200b62b2bc511a4f8203d92c1cca572d2f02e82b3902193e310b50"
+    },
+    {
+      "file": "002_credentials.sql",
+      "sha256": "f6c737e9d674aa21ba28491fd98480353e0ca73c32afe4d45a59d16c8048486f"
+    },
+    {
+      "file": "003_intake.sql",
+      "sha256": "8e7d92e662775a27af3396b4b25cc75d177dc436d4954b37b982acd5288f1f5f"
+    },
+    {
+      "file": "004_quota.sql",
+      "sha256": "12fe5d34259793ff1206dba9efd899e9ca232dfab72dbaedb3d1e3344a55df09"
+    },
+    {
+      "file": "005_attempt_lease.sql",
+      "sha256": "cc810ea606b1eebbbe8c55f087593fb3176a26722fc56992237fd07757839ae4"
+    },
+    {
+      "file": "006_templates.sql",
+      "sha256": "b53e37f8aeb6dbac2d0198d604d135cd4deebf5524d2f04243889eb9ad81813f"
+    },
+    {
+      "file": "007_events.sql",
+      "sha256": "4d461c9945efd8d8f2c4cb58d14fe3164a3208c416bbed34266cd3f28db3c43c"
+    },
+    {
+      "file": "007_outbox_claim_fence.sql",
+      "sha256": "91811fb4f7382eca2cc8590f097f6301d6fc5f93045540f17a8e758f666733ba"
+    },
+    {
+      "file": "008_suppression.sql",
+      "sha256": "efa1344526d3376c43a370f32d9c912f6ff2a36e786d7ed8df1adae8918a0e10"
+    },
+    {
+      "file": "009_dlq.sql",
+      "sha256": "64ed1c45ebf0788347707821eb26aa29fab9d6534692e8347bcbe75f57ad6f32"
+    },
+    {
+      "file": "010_retention_audit.sql",
+      "sha256": "3d0e9da0ed8aff1e031146aeaad04fd2ec79ebab52837ec6f20d2cb4aa985c57"
+    },
+    {
+      "file": "011_consent.sql",
+      "sha256": "97ede01b9f7f177f51b1fe52a6d93b1fa24414ce1de69f908df63b8bb93d7956"
+    },
+    {
+      "file": "012_usage.sql",
+      "sha256": "ce67b9a8743eb672ff5b913dcfbe8db7418cdad4fd710152a354bfd3713dd470"
+    },
+    {
+      "file": "013_domain_challenge.sql",
+      "sha256": "5485cbdfabb513b2901a1a48607a5f1be98cc0114b5719e6405280dbb4e8345c"
+    },
+    {
+      "file": "014_webhooks.sql",
+      "sha256": "bf12bd21a5572a0c1199e1a41d1da532d0496c2a459107ba9ae0c931769c7422"
+    },
+    {
+      "file": "015_customers.sql",
+      "sha256": "56817507fec8c81ecc6f0b3aa22b85f15266a90f59190d50ec357f3a7cda14e2"
+    },
+    {
+      "file": "016_billing.sql",
+      "sha256": "b4c07c4d3762790d5bef720f807c4bfcb3d808ba23117424947e152197ef5f6c"
+    },
+    {
+      "file": "017_suppression_mutations.sql",
+      "sha256": "da310db1e15a3e6df2caf81b50ecfcd51660979adc2487df708a4ad1dff6b490"
+    },
+    {
+      "file": "018_feedback_attempt_lock.sql",
+      "sha256": "3e59bd35e519342edd921e0c41854a808a8c0d315ff33718700f08ad643e8b88"
+    },
+    {
+      "file": "019_portal_support_cases.sql",
+      "sha256": "8810277d5ae2933b6087c33bd554cfa980a2b7550d5023c1353d7e58fa56f723"
+    },
+    {
+      "file": "020_portal_session_selections.sql",
+      "sha256": "d69dffeb2367f717318b31522c8c4ed5d5064514bad624df6097d642f66f8ba1"
+    }
+  ],
+  "rollbackOnly": [
+    "001_tenancy_down.sql"
+  ]
+}
