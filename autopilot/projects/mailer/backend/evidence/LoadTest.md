@@ -64,3 +64,17 @@ The harness now distinguishes elapsed scheduling slots, missed slots at the 32-r
 | Burst | 150 | 74 | 16 | 60 | 0 | 32 | 4,236.05 ms |
 
 All 174 requests reached HTTP 202. Including three warmups, 177 rows appeared in each of the four persistence counts. Sender saturation accounted for 60 of 76 burst misses in this short run. Resume full qualification after a measured correction in the intake path or a qualified change to the test host. Keep the original source checkpoint and logs.
+
+### Retry after the quota change
+
+The independently reviewed quota change at `751314458f32a7c02abd8e6e9bef2c23a7c288c1` passed the 10-second sustained and 3-second burst smoke on a quieter host. It accepted 100 and 150 requests with p95 of 35.72 ms and 45.96 ms. Each persistence count was 253, including three warmups.
+
+The full retry started at `04:47:19Z` on December 30, 2026. The fixture snapshot at `05:00:23Z` contained 6,605 rows in each of messages, recipients, quota reservations, and outbox. The interval since the first measured request represents approximately 7,708 sustained slots. Subtracting persisted measured requests and the 32-request in-flight allowance still leaves a deficit of approximately 1,074 slots. Four host CPU samples at `04:57Z` reached 100%. The matching benchmark child was stopped after preserving the fixture snapshot and the wrapper exited `-1`. The burst and final latency summary were unavailable. The full qualification remains open.
+
+### Early termination verification
+
+The harness now stops issuing requests when a missed slot, failed response, or excessive number of slow responses makes acceptance impossible. It drains the requests already in flight, reports the reason and the remaining unattempted slots, and runs the burst only if the sustained phase passes. The default rates, durations, p95 target, and persistence checks remain in force.
+
+On December 30, 2026, the unchanged verification command `.\scripts\local-load.ps1 -SustainedSeconds 10 -BurstSeconds 3` ran the new script at SHA-256 `c3f2a8be522e9544cb25115d75d323ffa91ef546e1bdad62600fe6d630a751db`. The sustained phase accepted 100 of 100 requests at p95 54.43 ms. The burst stopped on its first scheduling miss after 45 accepted requests, leaving 104 slots unattempted. The command exited 1 with 148 matching rows in each persistence count, including three warmups.
+
+A disposable copy injected a 250 ms sender delay at the second sustained slot. It stopped after 0.37 seconds, reported one scheduler miss and 98 unattempted slots, skipped the burst, persisted all four accepted requests including warmups, and exited 1. The original and fault-injected receipts remain under `MLR-0171-fail-fast-a0de2d9d45314201a2b4a2b09193d973` in the local run state.

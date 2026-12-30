@@ -5,8 +5,8 @@
     Runs a private loopback Kestrel host with the real intake, authentication, quota, and
     persistence components. No worker or delivery transport is registered. The default
     scenario offers 10 requests per second for 30 minutes, then 50 per second for 10 seconds.
-    Shorter durations are suitable for smoke checks. A JSON summary contains the actual
-    offered load, latency, and persisted row counts without request bodies or credentials.
+    Shorter durations are suitable for smoke checks. A phase stops once it can no longer pass,
+    drains submitted requests, and reports the stop reason and persistence counts in JSON.
 #>
 [CmdletBinding()]
 param(
@@ -162,7 +162,7 @@ static async Task<int> RunAsync(int sustained, int burst)
         }
 
         var steady = await MeasureAsync(client, body, "sustained", sustained, 10);
-        var spike = steady.Interrupted ? null : await MeasureAsync(client, body, "burst", burst, 50);
+        var spike = steady.Passed ? await MeasureAsync(client, body, "burst", burst, 50) : null;
         var accepted = warmupCount + steady.Accepted + (spike?.Accepted ?? 0);
         var messages = await fixture.ScalarAsync<long>("SELECT count(*) FROM mailer_messages;");
         var recipients = await fixture.ScalarAsync<long>("SELECT count(*) FROM mailer_recipients;");
@@ -184,7 +184,9 @@ static async Task<int> RunAsync(int sustained, int burst)
 static async Task<Phase> MeasureAsync(HttpClient client, object body, string name, int seconds, int rate)
 {
     const int maxInFlight = 32;
+    const double latencyLimitMilliseconds = 300;
     int offered = seconds * rate;
+    int maximumSlowRequests = offered - (int)Math.Ceiling(offered * 0.95);
     var tasks = new List<Task<Sample>>(offered);
     var pending = new List<Task<Sample>>(maxInFlight);
     double interval = 1000d / rate;
@@ -194,6 +196,8 @@ static async Task<Phase> MeasureAsync(HttpClient client, object body, string nam
     int schedulerMisses = 0;
     int senderCapacityMisses = 0;
     int peakInFlight = 0;
+    int slowRequests = 0;
+    string? stopReason = null;
     for (int slot = 0; slot < offered; slot++)
     {
         double scheduled = slot * interval;
@@ -209,19 +213,45 @@ static async Task<Phase> MeasureAsync(HttpClient client, object body, string nam
         lastSlot = elapsed;
         // A suspended host or stalled scheduler cannot produce a qualified load window.
         if (longestSchedulingGap > 5_000)
+        {
+            stopReason = "scheduler-interrupted";
             break;
+        }
 
         // There is no catch-up queue after a missed slot or a saturated sender.
         if (elapsed >= scheduled + interval)
         {
             schedulerMisses++;
-            continue;
+            stopReason = "scheduler-missed-slot";
+            break;
         }
-        pending.RemoveAll(task => task.IsCompleted);
+
+        for (int index = pending.Count - 1; index >= 0; index--)
+        {
+            if (!pending[index].IsCompleted)
+                continue;
+
+            var sample = await pending[index];
+            pending.RemoveAt(index);
+            if (!sample.Accepted)
+            {
+                stopReason = "request-failed";
+                break;
+            }
+            if (sample.Milliseconds > latencyLimitMilliseconds && ++slowRequests > maximumSlowRequests)
+            {
+                stopReason = "latency-target-unreachable";
+                break;
+            }
+        }
+        if (stopReason is not null)
+            break;
+
         if (pending.Count == maxInFlight)
         {
             senderCapacityMisses++;
-            continue;
+            stopReason = "sender-capacity-missed-slot";
+            break;
         }
 
         var request = SendAsync(client, body, TimeSpan.FromSeconds(30));
@@ -235,14 +265,15 @@ static async Task<Phase> MeasureAsync(HttpClient client, object body, string nam
     double? p95 = durations.Length == 0 ? null : durations[(int)Math.Ceiling(durations.Length * 0.95) - 1];
     int accepted = samples.Count(sample => sample.Accepted);
     int missed = offered - samples.Length;
-    int interruptedSlots = missed - schedulerMisses - senderCapacityMisses;
+    int unattemptedAfterStop = missed - schedulerMisses - senderCapacityMisses;
     double elapsedSeconds = clock.Elapsed.TotalSeconds;
     bool interrupted = longestSchedulingGap > 5_000 || elapsedSeconds > seconds + 35;
     return new Phase(name, seconds, rate, offered, samples.Length, accepted, missed,
-        schedulerMisses, senderCapacityMisses, interruptedSlots, peakInFlight,
+        schedulerMisses, senderCapacityMisses, interrupted ? unattemptedAfterStop : 0, peakInFlight,
+        unattemptedAfterStop, stopReason,
         Math.Round(samples.Length / (double)seconds, 2), elapsedSeconds, p95, longestSchedulingGap, interrupted,
         samples.Where(sample => !sample.Accepted).GroupBy(sample => sample.Status).ToDictionary(group => group.Key, group => group.Count()),
-        !interrupted && missed == 0 && accepted == offered && p95 is <= 300);
+        !interrupted && missed == 0 && accepted == offered && p95 is <= latencyLimitMilliseconds);
 }
 
 static async Task<Sample> SendAsync(HttpClient client, object body, TimeSpan timeout)
@@ -267,6 +298,7 @@ static async Task<Sample> SendAsync(HttpClient client, object body, TimeSpan tim
 sealed record Sample(int Status, bool Accepted, double Milliseconds);
 sealed record Phase(string Name, int Seconds, int TargetPerSecond, int Offered, int Sent, int Accepted,
     int Missed, int SchedulerMisses, int SenderCapacityMisses, int InterruptedSlots, int PeakInFlight,
+    int UnattemptedAfterStop, string? StopReason,
     double ObservedPerSecond, double ElapsedSeconds, double? P95Milliseconds,
     double LongestSchedulingGapMilliseconds, bool Interrupted, IReadOnlyDictionary<int, int> Failures, bool Passed);
 
