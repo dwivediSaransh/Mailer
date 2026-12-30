@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "story": "MLR-0269",
+  "authorizedBy": "repository owner in this conversation",
+  "authorization": "Approve the MLR-0269 runner fix and queue it on the existing Gemini scheduler.",
+  "runnerPR": 811,
+  "qualifiedRunnerRevision": "095e4bd278ab945326416c42cb5799aedfb4910e",
+  "candidateRevision": "44b86df03660a2db8408830b2f9b9e9cb9d66903",
+  "files": [
+    ".github/workflows/standalone-ci.yml",
+    "services/mailer/Directory.Build.props",
+    "services/mailer/Directory.Packages.props",
+    "services/mailer/scripts/assert-local-safety.ps1",
+    "services/mailer/src/Mailer.Api/Mailer.Api.csproj",
+    "services/mailer/src/Mailer.Application/Mailer.Application.csproj",
+    "services/mailer/src/Mailer.Clients.DotNet/Mailer.Clients.DotNet.csproj",
+    "services/mailer/src/Mailer.Contracts/Mailer.Contracts.csproj",
+    "services/mailer/src/Mailer.Domain/Mailer.Domain.csproj",
+    "services/mailer/src/Mailer.Feedback.Worker/Dockerfile",
+    "services/mailer/src/Mailer.Feedback.Worker/Mailer.Feedback.Worker.csproj",
+    "services/mailer/src/Mailer.Infrastructure/Mailer.Infrastructure.csproj",
+    "services/mailer/src/Mailer.Persistence.PostgreSql/Mailer.Persistence.PostgreSql.csproj",
+    "services/mailer/src/Mailer.Ports/Mailer.Ports.csproj",
+    "services/mailer/src/Mailer.Transport.Fake/Mailer.Transport.Fake.csproj",
+    "services/mailer/src/Mailer.Transport.Ses/Mailer.Transport.Ses.csproj",
+    "services/mailer/src/Mailer.Worker/Mailer.Worker.csproj",
+    "services/mailer/tests/Mailer.Tests/ArchitectureDependencyTests.cs",
+    "services/mailer/tests/Mailer.Tests/DotNetClientDiTests.cs",
+    "services/mailer/tests/Mailer.Tests/Mailer.Tests.csproj"
+  ],
+  "dependencies": [
+    "MLR-0010",
+    "MLR-0018",
+    "MLR-0270"
+  ],
+  "independentReviewRequired": true,
+  "scope": "Existing reviewed toolchain bytes and local fixture verification"
+}

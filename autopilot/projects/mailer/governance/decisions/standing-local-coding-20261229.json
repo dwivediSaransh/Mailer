@@ -1,0 +1,253 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "authorizedBy": "repository owner in this conversation",
+  "authorization": "Free hand to Gemini for Mailer coding in autopilot, with owner review after coding.",
+  "recordedAtUtc": "2026-12-29T11:56:45.386786+00:00",
+  "standingScope": "Local code, tests and fixture-only migrations on feature/mailer-core. Same existing Gemini scheduler and automatic independent verification. Owner reviews the resulting batch.",
+  "operationalScope": "Use only synthetic data, fake delivery, and the existing isolated fixtures. Live acceptance, real accounts, external changes, publication and canonical release decisions stay outside the coding lane.",
+  "readyPool": {
+    "minimum": 3,
+    "target": 6
+  },
+  "enrolledStories": {
+    "MLR-0159": {
+      "previousGate": "INTERNAL_HARDENING_SCOPE",
+      "previousDependencies": "MLR-0084; MLR-0156",
+      "localDependencies": "MLR-0273",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Persistence.PostgreSql/EventQueryReader.cs",
+        "services/mailer/src/Mailer.Api/Endpoints/EventQueryEndpoints.cs",
+        "services/mailer/tests/Mailer.Tests/EventQueryTests.cs",
+        "services/mailer/src/Mailer.Api/Program.cs"
+      ]
+    },
+    "MLR-0160": {
+      "previousGate": "INTERNAL_HARDENING_SCOPE",
+      "previousDependencies": "MLR-0159",
+      "localDependencies": "MLR-0159; MLR-0155",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Application/Usage/UsageQuery.cs",
+        "services/mailer/src/Mailer.Api/Endpoints/UsageEndpoints.cs",
+        "services/mailer/tests/Mailer.Tests/UsageQueryTests.cs",
+        "services/mailer/src/Mailer.Api/Program.cs"
+      ]
+    },
+    "MLR-0161": {
+      "previousGate": "INTERNAL_HARDENING_SCOPE",
+      "previousDependencies": "MLR-0123; MLR-0039",
+      "localDependencies": "MLR-0005; MLR-0039",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Domain/Tenancy/DomainChallenge.cs",
+        "services/mailer/src/Mailer.Application/Domains/DomainVerificationService.cs",
+        "services/mailer/tests/Mailer.Tests/DomainVerificationTests.cs"
+      ]
+    },
+    "MLR-0162": {
+      "previousGate": "INTERNAL_HARDENING_SCOPE",
+      "previousDependencies": "MLR-0161",
+      "localDependencies": "MLR-0161; MLR-0050",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Api/Endpoints/DomainEndpoints.cs",
+        "services/mailer/src/Mailer.Persistence.PostgreSql/DomainChallengeStore.cs",
+        "services/mailer/src/Mailer.Persistence.PostgreSql/Migrations/013_domain_challenge.sql",
+        "services/mailer/tests/Mailer.Tests/DomainEndpointTests.cs",
+        "services/mailer/src/Mailer.Api/Program.cs"
+      ]
+    },
+    "MLR-0163": {
+      "previousGate": "INTERNAL_HARDENING_SCOPE",
+      "previousDependencies": "MLR-0084; MLR-0124",
+      "localDependencies": "MLR-0084; MLR-0266",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Application/Webhooks/WebhookSigner.cs",
+        "services/mailer/src/Mailer.Contracts/WebhookEvent.cs",
+        "services/mailer/tests/Mailer.Tests/WebhookSignatureTests.cs"
+      ]
+    },
+    "MLR-0164": {
+      "previousGate": "INTERNAL_HARDENING_SCOPE",
+      "previousDependencies": "MLR-0163",
+      "localDependencies": "MLR-0163",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Infrastructure/WebhookDispatcher.cs",
+        "services/mailer/tests/Mailer.Tests/WebhookDispatcherTests.cs"
+      ]
+    },
+    "MLR-0165": {
+      "previousGate": "INTERNAL_HARDENING_SCOPE",
+      "previousDependencies": "MLR-0164",
+      "localDependencies": "MLR-0164",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Application/Webhooks/WebhookDeliveryPolicy.cs",
+        "services/mailer/src/Mailer.Persistence.PostgreSql/WebhookDeliveryStore.cs",
+        "services/mailer/src/Mailer.Persistence.PostgreSql/Migrations/014_webhooks.sql",
+        "services/mailer/tests/Mailer.Tests/WebhookDeliveryTests.cs"
+      ]
+    },
+    "MLR-0168": {
+      "previousGate": "INTERNAL_HARDENING_SCOPE",
+      "previousDependencies": "MLR-0084; MLR-0156",
+      "localDependencies": "MLR-0084; MLR-0274",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Application/Usage/KpiRollup.cs",
+        "services/mailer/src/Mailer.Persistence.PostgreSql/KpiRollupStore.cs",
+        "services/mailer/tests/Mailer.Tests/KpiRollupTests.cs"
+      ]
+    },
+    "MLR-0169": {
+      "previousGate": "INTERNAL_HARDENING_SCOPE",
+      "previousDependencies": "MLR-0102; MLR-0088; MLR-0152; MLR-0154; MLR-0128; MLR-0158; MLR-0160; MLR-0162; MLR-0165; MLR-0167; MLR-0168; MLR-0136",
+      "localDependencies": "MLR-0102; MLR-0088; MLR-0152; MLR-0154; MLR-0128; MLR-0158; MLR-0160; MLR-0162; MLR-0165; MLR-0167; MLR-0168; MLR-0136",
+      "exactFiles": [
+        "services/mailer/tests/Mailer.Tests/FourBrandE2eTests.cs"
+      ]
+    },
+    "MLR-0170": {
+      "previousGate": "INTERNAL_HARDENING_SCOPE",
+      "previousDependencies": "MLR-0169",
+      "localDependencies": "MLR-0169",
+      "exactFiles": [
+        "services/mailer/tests/Mailer.Tests/RestartAndReplayE2eTests.cs"
+      ]
+    },
+    "MLR-0171": {
+      "previousGate": "INTERNAL_HARDENING_SCOPE",
+      "previousDependencies": "MLR-0170",
+      "localDependencies": "MLR-0170",
+      "exactFiles": [
+        "services/mailer/scripts/local-load.ps1",
+        "autopilot/projects/mailer/backend/evidence/LoadTest.md"
+      ]
+    },
+    "MLR-0172": {
+      "previousGate": "INTERNAL_HARDENING_SCOPE",
+      "previousDependencies": "MLR-0171",
+      "localDependencies": "MLR-0171",
+      "exactFiles": [
+        "services/mailer/tests/Mailer.Tests/FailureLoadTests.cs"
+      ]
+    },
+    "MLR-0173": {
+      "previousGate": "INTERNAL_HARDENING_SCOPE",
+      "previousDependencies": "MLR-0050; MLR-0106; MLR-0134; MLR-0170",
+      "localDependencies": "MLR-0050; MLR-0106; MLR-0134; MLR-0170",
+      "exactFiles": [
+        "services/mailer/tests/Mailer.Tests/SecurityIsolationTests.cs"
+      ]
+    },
+    "MLR-0178": {
+      "previousGate": "INTERNAL_HARDENING_SCOPE",
+      "previousDependencies": "MLR-0156; MLR-0060",
+      "localDependencies": "MLR-0060; MLR-0155; MLR-0274",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Domain/Usage/TransportUsageFact.cs",
+        "services/mailer/src/Mailer.Application/Usage/TransportHealthRollup.cs",
+        "services/mailer/tests/Mailer.Tests/TransportHealthTests.cs"
+      ]
+    },
+    "MLR-0194": {
+      "previousGate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+      "previousDependencies": "MLR-0181",
+      "localDependencies": "MLR-0039; MLR-0050",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Domain/Customers/CustomerProject.cs",
+        "services/mailer/src/Mailer.Domain/Customers/CustomerRole.cs",
+        "services/mailer/tests/Mailer.Tests/CustomerProjectTests.cs"
+      ]
+    },
+    "MLR-0195": {
+      "previousGate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+      "previousDependencies": "MLR-0194",
+      "localDependencies": "MLR-0194; MLR-0162",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Application/Customers/CustomerOnboarding.cs",
+        "services/mailer/src/Mailer.Persistence.PostgreSql/CustomerStore.cs",
+        "services/mailer/src/Mailer.Persistence.PostgreSql/Migrations/015_customers.sql",
+        "services/mailer/tests/Mailer.Tests/CustomerOnboardingTests.cs"
+      ]
+    },
+    "MLR-0196": {
+      "previousGate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+      "previousDependencies": "MLR-0195",
+      "localDependencies": "MLR-0195; MLR-0088",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Application/Routing/ExternalReputationPolicy.cs",
+        "services/mailer/tests/Mailer.Tests/ExternalReputationTests.cs"
+      ]
+    },
+    "MLR-0197": {
+      "previousGate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+      "previousDependencies": "MLR-0196",
+      "localDependencies": "MLR-0196; MLR-0198",
+      "exactFiles": [
+        "services/mailer/tests/Mailer.Tests/ExternalTenantIsolationTests.cs"
+      ]
+    },
+    "MLR-0198": {
+      "previousGate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+      "previousDependencies": "MLR-0195; MLR-0090; MLR-0094",
+      "localDependencies": "MLR-0195; MLR-0090; MLR-0094",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Api/Endpoints/DeveloperKeyEndpoints.cs",
+        "services/mailer/tests/Mailer.Tests/DeveloperKeyEndpointTests.cs"
+      ]
+    },
+    "MLR-0200": {
+      "previousGate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+      "previousDependencies": "MLR-0195; MLR-0084; MLR-0165",
+      "localDependencies": "MLR-0195; MLR-0084; MLR-0165",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Application/Webhooks/CustomerWebhookRegistry.cs",
+        "services/mailer/tests/Mailer.Tests/CustomerWebhookRegistryTests.cs"
+      ]
+    },
+    "MLR-0201": {
+      "previousGate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+      "previousDependencies": "MLR-0200",
+      "localDependencies": "MLR-0200; MLR-0196",
+      "exactFiles": [
+        "services/mailer/tests/Mailer.Tests/CustomerWebhookTests.cs"
+      ]
+    },
+    "MLR-0202": {
+      "previousGate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+      "previousDependencies": "MLR-0156; MLR-0195",
+      "localDependencies": "MLR-0195; MLR-0155; MLR-0178",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Domain/Billing/PriceVersion.cs",
+        "services/mailer/src/Mailer.Domain/Billing/UsageCharge.cs",
+        "services/mailer/tests/Mailer.Tests/MeteringModelTests.cs"
+      ]
+    },
+    "MLR-0203": {
+      "previousGate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+      "previousDependencies": "MLR-0202",
+      "localDependencies": "MLR-0202",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Application/Billing/InvoiceReconciler.cs",
+        "services/mailer/src/Mailer.Persistence.PostgreSql/BillingStore.cs",
+        "services/mailer/src/Mailer.Persistence.PostgreSql/Migrations/016_billing.sql",
+        "services/mailer/tests/Mailer.Tests/BillingReconciliationTests.cs"
+      ]
+    },
+    "MLR-0214": {
+      "previousGate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+      "previousDependencies": "MLR-0195; MLR-0210",
+      "localDependencies": "MLR-0195; MLR-0196",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Application/Customers/SandboxPolicy.cs",
+        "services/mailer/tests/Mailer.Tests/SandboxPolicyTests.cs"
+      ]
+    },
+    "MLR-0215": {
+      "previousGate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+      "previousDependencies": "MLR-0214",
+      "localDependencies": "MLR-0214",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Application/Customers/TrialOnboarding.cs",
+        "services/mailer/tests/Mailer.Tests/TrialOnboardingTests.cs"
+      ]
+    }
+  }
+}

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Mailer.Application.Feedback;
 using Mailer.Contracts;
 using Mailer.Domain.Messages;
@@ -120,6 +122,20 @@ public static class KpiRollup
     {
         ArgumentNullException.ThrowIfNull(ledger);
         return Calculate(ledger.Snapshot(), declaredCoverage);
+    }
+
+    /// <summary>
+    /// Calculates UTC daily recipient KPIs from an asynchronous persisted event source,
+    /// retaining explicit <see cref="KpiCoverage.Unknown"/> coverage by default.
+    /// </summary>
+    public static async Task<KpiRollupResult> CalculateAsync(
+        Func<CancellationToken, Task<IReadOnlyList<DeliveryEvent>>> readEventsAsync,
+        KpiCoverage declaredCoverage = KpiCoverage.Unknown,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(readEventsAsync);
+        IReadOnlyList<DeliveryEvent> events = await readEventsAsync(cancellationToken).ConfigureAwait(false);
+        return Calculate(events, declaredCoverage);
     }
 
     /// <summary>

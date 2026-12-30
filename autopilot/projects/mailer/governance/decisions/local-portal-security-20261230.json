@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "authorizedBy": "repository owner in this conversation",
+  "authorization": "Approve all four proposed local scopes in the Mailer approval plan.",
+  "recordedAtUtc": "2026-12-30T06:36:52.012689+00:00",
+  "gate": "MAILER_LOCAL_PORTAL_SECURITY_20261230",
+  "scope": "Local development on feature/mailer-core, synthetic data, fake delivery and the existing isolated fixtures. Exact independent review required.",
+  "separateAuthorization": "AWS writes, publication, production data, external beta, and deployment.",
+  "stories": {
+    "MLR-0174": {
+      "previousEntryGate": "INTERNAL_HARDENING_SCOPE",
+      "dependencies": "MLR-0173",
+      "exactFiles": [
+        "autopilot/projects/mailer/backend/evidence/SecurityGate.md"
+      ]
+    },
+    "MLR-0199": {
+      "previousEntryGate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+      "dependencies": "MLR-0198",
+      "exactFiles": [
+        "autopilot/projects/mailer/backend/docs/PublicDeveloperQuickstart.md"
+      ]
+    },
+    "MLR-0204": {
+      "previousEntryGate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+      "dependencies": "MLR-0199; MLR-0201; MLR-0203",
+      "exactFiles": [
+        "autopilot/projects/mailer/backend/architecture/CustomerPortalPlan.md"
+      ]
+    },
+    "MLR-0205": {
+      "previousEntryGate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+      "dependencies": "MLR-0204",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Api/Endpoints/PortalEndpoints.cs",
+        "services/mailer/tests/Mailer.Tests/PortalEndpointTests.cs",
+        "services/mailer/src/Mailer.Api/Program.cs"
+      ]
+    }
+  }
+}

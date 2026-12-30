@@ -136,6 +136,31 @@ public sealed class AttemptOutcomeTests : IClassFixture<AttemptLeaseFixture>, IA
     private async Task<long> ScalarAsync(string sql) => await _fixture.ScalarAsync(sql).ConfigureAwait(false);
 
     [Fact]
+    public async Task Open_Attempt_Has_No_Outcome_And_Can_Later_Record_Unknown()
+    {
+        var attempt = Guid.NewGuid();
+        await using var context = _fixture.CreateContext();
+        var leases = new Persist.AttemptLeaseStore(context);
+        var outcomes = new Persist.AttemptOutcomeStore(context);
+        Assert.Null(await outcomes.GetOutcomeAsync(attempt));
+
+        var claim = await leases.ClaimAsync(attempt, "worker-1", TimeSpan.FromSeconds(30), Now);
+        Assert.True(claim.IsClaimed);
+        var held = Assert.IsType<Persist.AttemptLease>(claim.Lease);
+
+        Assert.Null(await outcomes.GetOutcomeAsync(attempt));
+        Assert.Equal(held, await leases.GetLeaseAsync(attempt));
+
+        var recorded = await outcomes.RecordOutcomeAsync(new Persist.AttemptOutcomeWriteRequest(
+            attempt, held.Fence, held.LeaseOwner, Now.AddSeconds(1), Persist.PersistedAttemptOutcome.Unknown, Unknown()));
+        Assert.Equal(Persist.AttemptOutcomeWriteStatus.Recorded, recorded.Status);
+        var stored = Assert.IsType<Persist.PersistedAttemptEvidence>(await outcomes.GetOutcomeAsync(attempt));
+        Assert.Equal(Persist.PersistedAttemptOutcome.Unknown, stored.Outcome);
+        Assert.Equal(held.Fence, stored.Fence);
+        Assert.Equal(held.LeaseOwner, stored.LeaseOwner);
+    }
+
+    [Fact]
     public async Task Accepted_Is_Persisted_With_Evidence_And_Never_Reauthorizes()
     {
         var attempt = Guid.NewGuid();

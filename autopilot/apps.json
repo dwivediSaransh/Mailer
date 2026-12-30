@@ -25,11 +25,20 @@
       "backend_roots": [
         "services/mailer"
       ],
-      "backend_files": [],
+      "backend_files": [
+        ".github/workflows/standalone-ci.yml"
+      ],
       "execution_policies": {
         "backend": "autopilot/projects/mailer/automation/BACKEND_EXECUTION.json"
       },
-      "same_run_candidate_batch": false
+      "same_run_candidate_batch": false,
+      "queue_replenishment": {
+        "backend": {
+          "enabled": true,
+          "minimum_ready": 3,
+          "target_ready": 6
+        }
+      }
     }
   }
 }

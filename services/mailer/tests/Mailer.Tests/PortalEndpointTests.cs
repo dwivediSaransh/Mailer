@@ -1,0 +1,343 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using Mailer.Api.Endpoints;
+using Mailer.Api.Security;
+using Mailer.Application.Status;
+using Mailer.Application.Suppression;
+using Mailer.Application.Usage;
+using Mailer.Domain.Customers;
+using Mailer.Domain.Security;
+using Mailer.Domain.Suppression;
+using Mailer.Domain.Tenancy;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Xunit;
+
+using static Mailer.Api.Endpoints.PortalEndpoints;
+
+namespace Mailer.Tests;
+
+public sealed class PortalEndpointTests
+{
+    private static readonly Scope Project = Scope.Create(
+        TenantId.Create("fixture-tenant"), AppId.Create("fixture-project"), StreamId.Create("transactional"));
+    private static readonly Scope OtherProject = Scope.Create(
+        TenantId.Create("fixture-other"), AppId.Create("other-project"), StreamId.Create("transactional"));
+    private static readonly DateTimeOffset Now = new(2026, 12, 30, 0, 0, 0, TimeSpan.Zero);
+    private const string DomainToken = "fixture-private-domain-token";
+    private const string Recipient = "fixture-person@example.invalid";
+    private const string SendKey = "mailer-fixture-" + "portal-send-key-only";
+    private const string SourceEventId = "fixture-ses:provider-reference-fixture";
+
+    [Fact]
+    public async Task RealHostKeepsThePortalOffByDefault()
+    {
+        using var factory = new WebApplicationFactory<Program>();
+        using var http = factory.CreateClient();
+        Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync(BasePath + "/usage")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync(BasePath + "/suppressions")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await http.GetAsync("/health")).StatusCode);
+    }
+
+    [Fact]
+    public async Task MissingPortalCompositionAndSendKeyAloneCannotRead()
+    {
+        using var unconfigured = Host(null);
+        using var unconfiguredHttp = unconfigured.CreateClient();
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await unconfiguredHttp.GetAsync(BasePath + "/usage")).StatusCode);
+
+        var fixture = new Fixture { Authenticated = false };
+        using var factory = Host(fixture);
+        using var http = factory.CreateClient();
+        http.DefaultRequestHeaders.Add(ApiKeyAuthenticationOptions.DefaultHeaderName, SendKey);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await http.GetAsync(BasePath + "/usage")).StatusCode);
+        Assert.Null(fixture.LastUsageQuery);
+
+        fixture.Authenticated = true;
+        fixture.Grant = null;
+        Assert.Equal(HttpStatusCode.Forbidden, (await http.GetAsync(BasePath + "/usage")).StatusCode);
+        Assert.Null(fixture.LastUsageQuery);
+    }
+
+    [Fact]
+    public async Task DomainAndSuppressionUseOnlyTheServerScopeAndMaskPrivateFields()
+    {
+        var fixture = new Fixture
+        {
+            Domain = DomainChallenge.CreatePending(Guid.NewGuid(), Project, "fixture.example.invalid", DomainToken, Now),
+            Suppression = SuppressionRecord.Create(Project, Recipient, SuppressionReason.Complaint,
+                "fixture-namespace", "provider-event-fixture", Now),
+        };
+        using var factory = Host(fixture);
+        using var http = factory.CreateClient();
+
+        using var domain = await http.GetAsync(BasePath + $"/domains/{fixture.Domain.Id}");
+        Assert.Equal(HttpStatusCode.OK, domain.StatusCode);
+        Assert.True(domain.Headers.CacheControl?.NoStore);
+        Assert.False(domain.Headers.Contains("WWW-Authenticate"));
+        Assert.Equal(Project, fixture.DomainScope);
+        var body = await domain.Content.ReadAsStringAsync();
+        Assert.Contains("fixture.example.invalid", body);
+        Assert.DoesNotContain(DomainToken, body);
+        Assert.DoesNotContain("requiredRecords", body);
+
+        using var suppressed = await http.GetAsync(BasePath + $"/suppressions/{fixture.Suppression.Id}");
+        Assert.Equal(HttpStatusCode.OK, suppressed.StatusCode);
+        Assert.Equal(Project, fixture.SuppressionScope);
+        body = await suppressed.Content.ReadAsStringAsync();
+        Assert.Contains(SuppressionQuery.MaskRecipient(Recipient), body);
+        Assert.DoesNotContain(Recipient, body);
+        Assert.DoesNotContain("provider-event-fixture", body);
+        Assert.DoesNotContain("canOverride", body);
+
+        fixture.Domain = DomainChallenge.CreatePending(Guid.NewGuid(), OtherProject, "foreign.example.invalid", DomainToken, Now);
+        using var foreign = await http.GetAsync(BasePath + $"/domains/{fixture.Domain.Id}");
+        fixture.Domain = null;
+        using var absent = await http.GetAsync(BasePath + $"/domains/{Guid.NewGuid()}");
+        Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+        Assert.Equal(absent.StatusCode, foreign.StatusCode);
+        Assert.DoesNotContain("foreign.example.invalid", await foreign.Content.ReadAsStringAsync());
+
+        fixture.Suppression = SuppressionRecord.CreateGlobal(Recipient, SuppressionReason.Complaint, Now);
+        Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync(BasePath + $"/suppressions/{fixture.Suppression.Id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await http.PostAsync(BasePath + $"/suppressions/{fixture.Suppression.Id}", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.GetAsync(BasePath + $"/suppressions/{fixture.Suppression.Id}?tenantId=another")).StatusCode);
+    }
+
+    [Fact]
+    public async Task ProjectLogRequiresASeparateProjectGrantAndReducesTheResult()
+    {
+        var fixture = new Fixture();
+        using var factory = Host(fixture);
+        using var http = factory.CreateClient();
+        Assert.Equal(HttpStatusCode.Forbidden, (await http.GetAsync(BasePath + "/events")).StatusCode);
+        Assert.Null(fixture.LastEventQuery);
+
+        fixture.Grant = fixture.Grant! with { CanReadProjectLog = true };
+        var messageId = Guid.NewGuid();
+        using var page = await http.GetAsync(BasePath + $"/events?messageId={messageId}&limit=3");
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        Assert.Equal(new EventQueryEndpoints.EventQueryRequest(Project.Tenant, Project.App, messageId, null, null, 3),
+            fixture.LastEventQuery);
+        var body = await page.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("provider-reference-fixture", body);
+        Assert.DoesNotContain("attemptId", body);
+        Assert.DoesNotContain("recipientId", body);
+        Assert.DoesNotContain("streamId", body);
+        Assert.DoesNotContain("private-diagnostic", body);
+
+        var coreCursor = EventPageCursor.Create(Now, SourceEventId).Encode();
+        using var json = JsonDocument.Parse(body);
+        var eventId = json.RootElement.GetProperty("items")[0].GetProperty("eventId").GetString();
+        var cursor = json.RootElement.GetProperty("nextCursor").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(eventId));
+        Assert.False(string.IsNullOrWhiteSpace(cursor));
+        Assert.NotEqual(SourceEventId, eventId);
+        Assert.NotEqual(coreCursor, cursor);
+        Assert.False(EventPageCursor.TryParse(cursor, out _));
+
+        using var next = await http.GetAsync(BasePath + $"/events?messageId={messageId}&limit=3&cursor={cursor}");
+        Assert.Equal(HttpStatusCode.OK, next.StatusCode);
+        Assert.Equal(coreCursor, fixture.LastEventQuery!.Cursor);
+
+        fixture.LastEventQuery = null;
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.GetAsync(BasePath + "/events?cursor=malformed!")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await http.GetAsync(BasePath + $"/events?messageId={messageId}&cursor={coreCursor}")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await http.GetAsync(BasePath + $"/events?messageId={messageId}&cursor={eventId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await http.GetAsync(BasePath + $"/events?messageId={Guid.NewGuid()}&cursor={cursor}")).StatusCode);
+        Assert.Null(fixture.LastEventQuery);
+
+        fixture.Grant = new PortalGrant(OtherProject, "fixture-project-member", CustomerProjectRole.Viewer);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await http.GetAsync(BasePath + $"/events?messageId={messageId}&cursor={cursor}")).StatusCode);
+        fixture.Grant = fixture.Grant with { CanReadProjectLog = true };
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await http.GetAsync(BasePath + $"/events?messageId={messageId}&cursor={cursor}")).StatusCode);
+        Assert.Null(fixture.LastEventQuery);
+    }
+
+    [Fact]
+    public async Task UsageReturnsAnAuthorizedEmptyWindowAndRejectsInvalidOrForeignInput()
+    {
+        var fixture = new Fixture();
+        using var factory = Host(fixture);
+        using var http = factory.CreateClient();
+        using var page = await http.GetAsync(BasePath + "/usage?from=2026-12-01T00:00:00Z&to=2026-12-08T00:00:00Z&limit=4");
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        Assert.Equal(Project, fixture.LastUsageQuery!.Scope);
+        Assert.Equal(4, fixture.LastUsageQuery.Limit);
+        var result = await page.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Empty(result.GetProperty("items").EnumerateArray());
+        Assert.True(result.GetProperty("totalsReconcile").GetBoolean());
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.GetAsync(BasePath + "/usage?limit=0")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.GetAsync(BasePath + "/usage?limit=4&limit=5")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.GetAsync(BasePath + "/usage?from=2026-12-10&to=2026-12-08")).StatusCode);
+        var cursor = UsagePageCursor.Create(new DateOnly(2026, 12, 3), "other-stream").Encode();
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.GetAsync(BasePath + $"/usage?cursor={cursor}")).StatusCode);
+        fixture.LastUsageQuery = null;
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.GetAsync(BasePath + "/usage?appId=other-project")).StatusCode);
+        Assert.Null(fixture.LastUsageQuery);
+        fixture.UsageResponseScope = OtherProject;
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await http.GetAsync(BasePath + "/usage")).StatusCode);
+    }
+
+    [Fact]
+    public async Task SupportIsCaseScopedAndReturnsNothingWhenAuditIsUnavailable()
+    {
+        var fixture = new Fixture { Grant = new PortalGrant(Project, "fixture-project-admin", CustomerProjectRole.Admin) };
+        using var factory = Host(fixture);
+        using var http = factory.CreateClient();
+        string path = BasePath + $"/support/cases/{fixture.CaseId}";
+        Assert.Equal(HttpStatusCode.Forbidden, (await http.GetAsync(path)).StatusCode);
+        Assert.Empty(fixture.SupportAudits);
+
+        fixture.Grant = new PortalGrant(Project, "fixture-operator", IsSupportOperator: true);
+        Assert.Equal(HttpStatusCode.Forbidden, (await http.GetAsync(BasePath + "/usage")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync(BasePath + $"/support/cases/{Guid.NewGuid()}")).StatusCode);
+        fixture.Grant = new PortalGrant(OtherProject, "fixture-operator", IsSupportOperator: true);
+        Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync(path)).StatusCode);
+        Assert.Empty(fixture.SupportAudits);
+
+        fixture.Grant = new PortalGrant(Project, "fixture-operator", IsSupportOperator: true);
+        fixture.CanAudit = false;
+        using var unavailable = await http.GetAsync(path);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailable.StatusCode);
+        Assert.DoesNotContain("private-audit-diagnostic", await unavailable.Content.ReadAsStringAsync());
+        Assert.Empty(fixture.SupportAudits);
+
+        fixture.CanAudit = true;
+        using var accepted = await http.GetAsync(path);
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        Assert.Equal((fixture.CaseId, "fixture-operator", Project.Tenant, Project.App), Assert.Single(fixture.SupportAudits));
+        var result = await accepted.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("DeliveryPending", result.GetProperty("diagnosis").GetString());
+        Assert.Equal(3, result.EnumerateObject().Count());
+    }
+
+    internal static WebApplicationFactory<Program> Host(Fixture? fixture, string? suppressionReadConnection = null) =>
+        new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("Mailer:Endpoints:PortalEnabled", "true");
+            if (suppressionReadConnection is not null)
+                builder.UseSetting("ConnectionStrings:MailerSuppressionRead", suppressionReadConnection);
+            if (fixture is null)
+                return;
+
+            builder.ConfigureTestServices(services =>
+            {
+                services.AddSingleton(fixture);
+                services.AddAuthentication().AddScheme<AuthenticationSchemeOptions, FixtureSession>(SessionScheme, _ => { });
+                services.AddSingleton<IApiCredentialLookup>(fixture);
+                services.AddSingleton<IPortalGrantResolver>(fixture);
+                services.AddSingleton<IPortalSupportReader>(fixture);
+                services.AddSingleton<DomainEndpoints.IDomainChallengePort>(fixture);
+                services.AddSingleton<EventQueryEndpoints.IEventQueryReader>(fixture);
+                services.AddSingleton<IUsageQueryReader>(fixture);
+                if (suppressionReadConnection is null)
+                    services.AddSingleton<ISuppressionQueryReader>(fixture);
+            });
+        });
+
+    private sealed class FixtureSession(
+        IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder,
+        Fixture fixture) : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync() => Task.FromResult(fixture.Authenticated
+            ? AuthenticateResult.Success(new AuthenticationTicket(
+                new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "fixture-session")], Scheme.Name)),
+                Scheme.Name))
+            : AuthenticateResult.NoResult());
+    }
+
+    internal sealed class Fixture : IPortalGrantResolver, IPortalSupportReader, IApiCredentialLookup,
+        DomainEndpoints.IDomainChallengePort, EventQueryEndpoints.IEventQueryReader, IUsageQueryReader, ISuppressionQueryReader
+    {
+        public bool Authenticated { get; set; } = true;
+        public PortalGrant? Grant { get; set; } = new(Project, "fixture-project-member", CustomerProjectRole.Viewer);
+        public DomainChallenge? Domain { get; set; }
+        public SuppressionRecord? Suppression { get; set; }
+        public Scope? DomainScope { get; private set; }
+        public Scope? SuppressionScope { get; private set; }
+        public EventQueryEndpoints.EventQueryRequest? LastEventQuery { get; set; }
+        public UsageQuery? LastUsageQuery { get; set; }
+        public Scope UsageResponseScope { get; set; } = Project;
+        public Guid CaseId { get; } = Guid.NewGuid();
+        public bool CanAudit { get; set; } = true;
+        public List<(Guid Case, string Actor, TenantId Tenant, AppId App)> SupportAudits { get; } = [];
+
+        public Task<PortalGrant?> ResolveAsync(ClaimsPrincipal session, CancellationToken cancellationToken)
+        {
+            Assert.Equal("fixture-session", session.FindFirstValue(ClaimTypes.NameIdentifier));
+            return Task.FromResult(Grant);
+        }
+
+        public ApiCredential? FindByPresentedKey(string? presentedKey) => presentedKey == SendKey
+            ? ApiCredential.Create(Guid.NewGuid(), Project, SendKey)
+            : null;
+
+        public Task<DomainChallenge?> GetChallengeAsync(Scope scope, Guid id, CancellationToken cancellationToken)
+        {
+            DomainScope = scope;
+            return Task.FromResult(Domain);
+        }
+
+        public Task<DomainChallenge> CreateChallengeAsync(DomainChallenge challenge, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public Task<DomainChallenge?> FindByTokenAsync(string verificationToken, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public Task<DomainChallenge> SaveVerificationAsync(DomainChallenge challenge, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public Task<SuppressionRecord?> FindByIdAsync(Guid id, Scope scope, CancellationToken cancellationToken)
+        {
+            SuppressionScope = scope;
+            return Task.FromResult(Suppression);
+        }
+
+        public Task<IReadOnlyList<SuppressionRecord>> ListAsync(Scope scope, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public Task<EventQueryEndpoints.EventQueryResponse> ReadAsync(
+            EventQueryEndpoints.EventQueryRequest query, CancellationToken cancellationToken)
+        {
+            LastEventQuery = query;
+            return Task.FromResult(new EventQueryEndpoints.EventQueryResponse(
+                [new(SourceEventId, query.MessageId ?? Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+                    "remote_accepted", Now, Now, "private-diagnostic", Project.Stream.Value)],
+                EventPageCursor.Create(Now, SourceEventId).Encode(), true, query.Limit));
+        }
+
+        public Task<UsageQueryResult> ReadAsync(UsageQuery query, CancellationToken cancellationToken)
+        {
+            LastUsageQuery = query;
+            return Task.FromResult(new UsageQueryResult(UsageResponseScope, query.Period.FromInclusive,
+                query.Period.ToExclusive, UsageTotals.Empty, [], null, false, query.Limit));
+        }
+
+        public Task<SupportCaseRead?> ReadAndAuditAsync(
+            Guid caseId, string actorId, TenantId tenant, AppId app, CancellationToken cancellationToken)
+        {
+            if (caseId != CaseId || actorId != "fixture-operator" || tenant != Project.Tenant || app != Project.App)
+                return Task.FromResult<SupportCaseRead?>(null);
+            if (!CanAudit)
+                throw new InvalidOperationException("private-audit-diagnostic");
+
+            SupportAudits.Add((caseId, actorId, tenant, app));
+            return Task.FromResult<SupportCaseRead?>(new(caseId, tenant, app, SupportCaseState.Open, SupportDiagnosis.DeliveryPending));
+        }
+    }
+}

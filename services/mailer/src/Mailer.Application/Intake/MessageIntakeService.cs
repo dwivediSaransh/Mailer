@@ -351,6 +351,7 @@ public sealed class MessageIntakeService
         }
 
         DateTimeOffset requestedExpiry = request.ExpiresAt ?? now.Add(_limits.DefaultExpiry);
+        int compiledBodyBytes = CompiledBodyBytes(rendered);
 
         // First policy pass with a synthetic granted reservation: limits and expiry are checked
         // before anything is reserved, so a rejected request never consumes quota.
@@ -358,7 +359,7 @@ public sealed class MessageIntakeService
             _limits,
             addresses.Length,
             bodyBytes,
-            CompiledBodyBytes(rendered),
+            compiledBodyBytes,
             now,
             requestedExpiry,
             GrantedReservation(addresses.Length));
@@ -381,40 +382,50 @@ public sealed class MessageIntakeService
                 "urn:mailer:problem:unauthenticated", "The authorized sender is missing.");
         }
 
-        int compiledBodyBytes = CompiledBodyBytes(rendered);
-        if (_transaction is null)
+        IntakeCommand command;
+        try
         {
-            return await ReserveAndCommitAsync(
+            var message = Message.Create(
                 scope.Scope,
                 sender,
-                request,
-                addresses,
-                bodyBytes,
-                compiledBodyBytes,
-                requestedExpiry,
-                reservationKey,
-                idempotencyKey,
-                keyExpiresAt,
-                now,
-                cancellationToken).ConfigureAwait(false);
+                request.TemplateId,
+                request.TemplateVersion,
+                request.Variables,
+                CreateRecipients(addresses, now),
+                preCheck.ResolvedExpiry ?? requestedExpiry,
+                now);
+            command = IntakeCommand.Create(message, idempotencyKey, keyExpiresAt, now);
+        }
+        catch (ArgumentException exception)
+        {
+            return Reject(IntakeFailureKind.InvalidRequest, 400,
+                QuotaPolicy.InvalidRequestProblemType, exception.Message);
+        }
+
+        if (_transaction is null)
+        {
+            var failure = await ReserveQuotaAsync(command, reservationKey, bodyBytes, compiledBodyBytes,
+                chargeNewGeneration: false, cancellationToken).ConfigureAwait(false);
+            return failure ?? await SubmitCommandAsync(command, cancellationToken).ConfigureAwait(false);
         }
 
         try
         {
             return await _transaction.ExecuteAsync(
-                ct => ReserveAndCommitAsync(
-                    scope.Scope,
-                    sender,
-                    request,
-                    addresses,
-                    bodyBytes,
-                    compiledBodyBytes,
-                    requestedExpiry,
-                    reservationKey,
-                    idempotencyKey,
-                    keyExpiresAt,
-                    now,
-                    ct),
+                async ct =>
+                {
+                    // Stage intake before taking the quota counter lock. A quota rejection rolls
+                    // the staged writes back, and a replay must not reserve outside a rolled-back transaction.
+                    var outcome = await SubmitCommandAsync(command, ct).ConfigureAwait(false);
+                    if (!outcome.IsAccepted || outcome.Decision == IntakeDecision.Duplicate)
+                    {
+                        return outcome;
+                    }
+
+                    var failure = await ReserveQuotaAsync(command, reservationKey, bodyBytes, compiledBodyBytes,
+                        chargeNewGeneration: true, ct).ConfigureAwait(false);
+                    return failure ?? outcome;
+                },
                 outcome => outcome.IsAccepted,
                 cancellationToken).ConfigureAwait(false);
         }
@@ -430,26 +441,31 @@ public sealed class MessageIntakeService
         }
     }
 
-    private async Task<IntakeOutcome> ReserveAndCommitAsync(
-        Scope scope,
-        SenderIdentity sender,
-        MessageIntakeDto request,
-        string[] addresses,
+    private async Task<IntakeOutcome?> ReserveQuotaAsync(
+        IntakeCommand command,
+        string reservationKey,
         int bodyBytes,
         int compiledBodyBytes,
-        DateTimeOffset requestedExpiry,
-        string reservationKey,
-        string idempotencyKey,
-        DateTimeOffset keyExpiresAt,
-        DateTimeOffset now,
+        bool chargeNewGeneration,
         CancellationToken cancellationToken)
     {
+        var message = command.Message;
+        int units = message.Recipients.Count;
         QuotaReservationResult reservation;
         try
         {
             reservation = await _quota
-                .ReserveAsync(scope, reservationKey, addresses.Length, now, cancellationToken)
+                .ReserveAsync(message.Scope, reservationKey, units, command.Now, cancellationToken)
                 .ConfigureAwait(false);
+            if (chargeNewGeneration && reservation.IsDuplicate)
+            {
+                // An expired intake key can name a new message while its old reservation remains.
+                // Keep the scoped key for the first generation so older callers still deduplicate.
+                reservation = await _quota
+                    .ReserveAsync(message.Scope, $"{QuotaReservationPrefix}message:{message.Id:N}", units,
+                        command.Now, cancellationToken)
+                    .ConfigureAwait(false);
+            }
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -460,54 +476,21 @@ public sealed class MessageIntakeService
 
         IntakePolicyDecision decision = QuotaPolicy.Evaluate(
             _limits,
-            addresses.Length,
+            units,
             bodyBytes,
             compiledBodyBytes,
-            now,
-            requestedExpiry,
+            command.Now,
+            message.ExpiresAt,
             reservation);
+        return decision.IsAccepted ? null : MapPolicyFailure(decision);
+    }
 
-        if (!decision.IsAccepted)
-        {
-            return MapPolicyFailure(decision);
-        }
-
-        DateTimeOffset expiry = decision.ResolvedExpiry ?? requestedExpiry;
-
-        Message message;
-        try
-        {
-            message = Message.Create(
-                scope,
-                sender,
-                request.TemplateId,
-                request.TemplateVersion,
-                request.Variables,
-                CreateRecipients(addresses, now),
-                expiry,
-                now);
-        }
-        catch (ArgumentException exception)
-        {
-            return Reject(IntakeFailureKind.InvalidRequest, 400,
-                QuotaPolicy.InvalidRequestProblemType, exception.Message);
-        }
-
-        IntakeCommand command;
-        try
-        {
-            command = IntakeCommand.Create(message, idempotencyKey, keyExpiresAt, now);
-        }
-        catch (ArgumentException exception)
-        {
-            return Reject(IntakeFailureKind.InvalidRequest, 400,
-                QuotaPolicy.InvalidRequestProblemType, exception.Message);
-        }
-
+    private async Task<IntakeOutcome> SubmitCommandAsync(IntakeCommand command, CancellationToken cancellationToken)
+    {
         IntakeResult result;
         try
         {
-            // The durable commit is the acknowledgment point: no reply before it completes.
+            // With a coordinator, the caller waits for its enclosing commit before acknowledging.
             result = await _store.SubmitAsync(command, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)

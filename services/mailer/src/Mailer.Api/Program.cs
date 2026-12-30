@@ -5,9 +5,11 @@ using System.Text.Json;
 using Mailer.Api.Hosting;
 using Mailer.Api.Endpoints;
 using Mailer.Api.Security;
+using Mailer.Application.Domains;
 using Mailer.Application.Intake;
 using Mailer.Application.Status;
 using Mailer.Application.Templates;
+using Mailer.Application.Usage;
 using Mailer.Contracts;
 using Mailer.Domain.Security;
 using Mailer.Domain.Messages;
@@ -39,13 +41,15 @@ LocalHostStartupGate.Validate(settings);
 
 // Composition root: authentication and authorization for the scoped API-key scheme, the
 // application intake service over the host-supplied durable ports, and both endpoint groups
-// (POST /v1/messages and GET /v1/messages/{messageId}). The durable ports themselves are
-// supplied by the host composition because the API project deliberately references no
-// persistence assembly; until then the fail-closed defaults below refuse intake/status work.
+// (POST /v1/messages and GET /v1/messages/{messageId}). The fail-closed defaults below
+// refuse intake and status work until their durable ports are configured.
 builder.Services
     .AddAuthentication(ApiKeyAuthenticationOptions.DefaultSchemeName)
     .AddScheme<ApiKeyAuthenticationOptions, ApiKeyAuthenticationHandler>(
         ApiKeyAuthenticationOptions.DefaultSchemeName,
+        options => options.ForwardDefaultSelector = PortalEndpoints.SelectDefaultAuthentication)
+    .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, PortalEndpoints.SkipApiKeyHandler>(
+        PortalEndpoints.SkipApiKeyScheme,
         _ => { });
 builder.Services.AddAuthorization();
 builder.Services.AddSingleton<IApiCredentialLookup>(new ConfigurationApiCredentialLookup(builder.Configuration));
@@ -64,15 +68,27 @@ builder.Services.AddScoped<BatchIntakeService>(serviceProvider => new BatchIntak
     serviceProvider.GetRequiredService<IMessageStatusReader>(),
     BatchLimits.Default));
 
-// Fail-closed defaults for the durable ports. The API project references no persistence
-// assembly, so the host/test composition supplies the authorized implementations; until then
-// intake and status requests cannot silently succeed (the store/quota throw, the status reader
+// Fail-closed defaults for the durable ports. Until the host supplies their authorized
+// implementations, intake and status requests cannot silently succeed (the store/quota throw, the status reader
 // reports null, the template reader reports unpublished, the sender lookup reports unknown).
 builder.Services.AddScoped<IIntakeStore, UnconfiguredIntakeStore>();
 builder.Services.AddScoped<IIntakeQuota, UnconfiguredIntakeQuota>();
 builder.Services.AddScoped<IMessageStatusReader, UnconfiguredStatusReader>();
+builder.Services.AddScoped<EventQueryEndpoints.IEventQueryReader, UnconfiguredEventQueryReader>();
+builder.Services.AddScoped<IUsageQueryReader, UnconfiguredUsageQueryReader>();
+builder.Services.AddScoped<DomainEndpoints.IDomainChallengePort, UnconfiguredDomainChallengePort>();
+builder.Services.AddSingleton<IDnsTxtResolver, UnconfiguredDnsTxtResolver>();
 builder.Services.AddScoped<ITemplateVersionReader, UnconfiguredTemplateReader>();
 builder.Services.AddSingleton<ISenderIdentityLookup, UnconfiguredSenderLookup>();
+
+var suppressionsEnabled = builder.Configuration.GetValue<bool>("Mailer:Endpoints:SuppressionsEnabled");
+var portalEnabled = builder.Configuration.GetValue<bool>("Mailer:Endpoints:PortalEnabled");
+if ((suppressionsEnabled || portalEnabled) &&
+    builder.Configuration.GetConnectionString("MailerSuppressionRead") is { } suppressionConnection &&
+    !string.IsNullOrWhiteSpace(suppressionConnection))
+{
+    PostgresSuppressionQueryReader.Register(builder.Services, suppressionConnection);
+}
 
 var app = builder.Build();
 
@@ -80,14 +96,22 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapMessageIntakeEndpoints();
 app.MapBatchEndpoints();
 app.MapMessageStatusEndpoints();
+app.MapEventQueryEndpoints();
+app.MapUsageEndpoints();
+app.MapDomainEndpoints();
 if (builder.Configuration.GetValue<bool>("Mailer:Endpoints:UnsubscribeEnabled"))
 {
     app.MapUnsubscribeEndpoints();
 }
 
-if (builder.Configuration.GetValue<bool>("Mailer:Endpoints:SuppressionsEnabled"))
+if (suppressionsEnabled)
 {
     app.MapSuppressionEndpoints();
+}
+
+if (portalEnabled)
+{
+    app.MapPortalEndpoints();
 }
 
 app.Logger.LogInformation(
@@ -490,6 +514,65 @@ namespace Mailer.Api.Hosting
         public Task<MessageStatus?> ReadAsync(
             MessageStatusQuery query,
             CancellationToken cancellationToken = default) => Task.FromResult<MessageStatus?>(null);
+    }
+
+    /// <summary>Fail-closed default for the scoped event query reader: refuses when unconfigured.</summary>
+    internal sealed class UnconfiguredEventQueryReader : EventQueryEndpoints.IEventQueryReader
+    {
+        public Task<EventQueryEndpoints.EventQueryResponse> ReadAsync(
+            EventQueryEndpoints.EventQueryRequest query,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException(
+                "The event query reader is not configured; refusing to serve events.");
+    }
+
+    /// <summary>Fail-closed default for the scoped usage query reader: refuses when unconfigured.</summary>
+    internal sealed class UnconfiguredUsageQueryReader : IUsageQueryReader
+    {
+        public Task<UsageQueryResult> ReadAsync(
+            UsageQuery query,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException(
+                "The usage query reader is not configured; refusing to serve usage.");
+    }
+
+    /// <summary>Fail-closed default for the scoped domain challenge store: refuses when unconfigured.</summary>
+    internal sealed class UnconfiguredDomainChallengePort : DomainEndpoints.IDomainChallengePort
+    {
+        public Task<DomainChallenge> CreateChallengeAsync(
+            DomainChallenge challenge,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException(
+                "The domain challenge store is not configured; refusing to issue challenges.");
+
+        public Task<DomainChallenge?> GetChallengeAsync(
+            Scope scope,
+            Guid challengeId,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException(
+                "The domain challenge store is not configured; refusing to read challenges.");
+
+        public Task<DomainChallenge?> FindByTokenAsync(
+            string verificationToken,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException(
+                "The domain challenge store is not configured; refusing to query token ownership.");
+
+        public Task<DomainChallenge> SaveVerificationAsync(
+            DomainChallenge challenge,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException(
+                "The domain challenge store is not configured; refusing to save verification state.");
+    }
+
+    /// <summary>Fail-closed default for private DNS TXT resolution: refuses when unconfigured.</summary>
+    internal sealed class UnconfiguredDnsTxtResolver : IDnsTxtResolver
+    {
+        public Task<IReadOnlyList<string>> ResolveTxtRecordsAsync(
+            string recordName,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException(
+                "The private DNS TXT resolver is not configured; refusing to verify domains.");
     }
 
     /// <summary>Fail-closed default for template resolution: no unpublished/fabricated version.</summary>

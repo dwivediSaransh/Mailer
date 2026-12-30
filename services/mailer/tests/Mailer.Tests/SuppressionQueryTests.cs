@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Json;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -10,6 +11,7 @@ using Mailer.Api.Endpoints;
 using Mailer.Api.Security;
 using Mailer.Application.Security;
 using Mailer.Application.Suppression;
+using Mailer.Domain.Customers;
 using Mailer.Domain.Security;
 using Mailer.Domain.Suppression;
 using Mailer.Domain.Tenancy;
@@ -452,7 +454,7 @@ public sealed class SuppressionQueryTests
 /// <summary>
 /// PostgreSQL-backed integration tests for <see cref="SuppressionStore"/> bounded reads and
 /// opt-in <see cref="Program"/> hosting of <see cref="SuppressionEndpoints"/> with a
-/// test-composed <see cref="ISuppressionQueryReader"/> adapter.
+/// host-composed <see cref="ISuppressionQueryReader"/> adapter.
 /// </summary>
 public sealed class PostgresSuppressionQueryTests : IClassFixture<IntakeMigrationFixture>, IAsyncLifetime
 {
@@ -662,12 +664,15 @@ public sealed class PostgresSuppressionQueryTests : IClassFixture<IntakeMigratio
             }
         }
 
-        // Default host leaves suppression endpoints unmapped (opt-in).
-        using (var defaultFactory = new WebApplicationFactory<Program>())
+        // A configured connection alone leaves the routes and reader disabled.
+        using (var defaultFactory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+                   builder.UseSetting("ConnectionStrings:MailerSuppressionRead", _fixture.ConnectionString)))
         using (var defaultClient = defaultFactory.CreateClient())
         {
             var defaultResp = await defaultClient.GetAsync("/v1/suppressions");
             Assert.Equal(HttpStatusCode.NotFound, defaultResp.StatusCode);
+            await using var scope = defaultFactory.Services.CreateAsyncScope();
+            Assert.Null(scope.ServiceProvider.GetService<ISuppressionQueryReader>());
         }
 
         // Opt-in host without ISuppressionQueryReader fails closed with 503.
@@ -680,7 +685,7 @@ public sealed class PostgresSuppressionQueryTests : IClassFixture<IntakeMigratio
             Assert.Equal(HttpStatusCode.ServiceUnavailable, unconfiguredResp.StatusCode);
         }
 
-        // Opt-in host with test-composed Postgres ISuppressionQueryReader.
+        // Opt-in host with its PostgreSQL read connection configured.
         using var factory = CreateOptInHostFactory(withReader: true);
         using var client = factory.CreateClient();
 
@@ -921,14 +926,102 @@ public sealed class PostgresSuppressionQueryTests : IClassFixture<IntakeMigratio
         Assert.Equal(HttpStatusCode.NotFound, globalOverrideResp.StatusCode);
     }
 
+    [Fact]
+    public async Task PortalMemberSearchUsesBoundedMaskedPagesFromPostgres()
+    {
+        const string route = PortalEndpoints.BasePath + "/suppressions";
+        const string appRecipient = "app.complaint@example.invalid";
+        const string streamRecipient = "stream.complaint@example.invalid";
+        var scope = SuppressionQueryTests.AcmeBillingTransactional;
+        var timestamp = SuppressionQueryTests.BaseTime;
+        var app = SuppressionRecord.CreateApp(scope.Tenant, scope.App, appRecipient, SuppressionReason.Complaint,
+            "fixture-feedback", "private-app-event", timestamp);
+        var stream = SuppressionRecord.Create(scope, streamRecipient, SuppressionReason.Complaint,
+            "fixture-feedback", "private-stream-event", timestamp);
+        var nonMatching = SuppressionRecord.CreateTenant(scope.Tenant, "invalid@example.invalid",
+            SuppressionReason.InvalidRecipient, "fixture-feedback", "private-invalid-event", timestamp.AddMinutes(-1));
+        var invisible = new[]
+        {
+            SuppressionRecord.CreateGlobal("global@example.invalid", SuppressionReason.Complaint, timestamp.AddMinutes(-2)),
+            SuppressionRecord.Create(SuppressionQueryTests.AcmeBillingMarketing, "other-stream@example.invalid",
+                SuppressionReason.Complaint, "fixture-feedback", "private-other-stream", timestamp.AddMinutes(-2)),
+            SuppressionRecord.Create(SuppressionQueryTests.AcmeReportsTransactional, "other-app@example.invalid",
+                SuppressionReason.Complaint, "fixture-feedback", "private-other-app", timestamp.AddMinutes(-2)),
+            SuppressionRecord.Create(SuppressionQueryTests.GlobexBillingTransactional, "other-tenant@example.invalid",
+                SuppressionReason.Complaint, "fixture-feedback", "private-other-tenant", timestamp.AddMinutes(-2)),
+        };
+        await using (var db = _fixture.CreateContext())
+        {
+            var store = new SuppressionStore(db);
+            foreach (var record in invisible.Concat(new[] { nonMatching, app, stream }))
+                Assert.Equal(SuppressionWriteStatus.Recorded, (await store.RecordAsync(record)).Status);
+        }
+
+        var expected = new[] { app, stream }.OrderBy(record => record.Id.ToString("D"), StringComparer.Ordinal).ToArray();
+        var member = new PortalEndpoints.PortalGrant(scope, "fixture-member", CustomerProjectRole.Viewer);
+        var signIn = new PortalEndpointTests.Fixture { Authenticated = false, Grant = member };
+        using var host = PortalEndpointTests.Host(signIn, CreateReadConnection());
+        using var client = host.CreateClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(route)).StatusCode);
+        signIn.Authenticated = true;
+        signIn.Grant = new(scope, "fixture-operator", IsSupportOperator: true);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(route)).StatusCode);
+        signIn.Grant = member;
+
+        using var first = await client.GetAsync(route + "?reason=complaint&limit=1");
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.True(first.Headers.CacheControl?.NoStore);
+        var body = await first.Content.ReadAsStringAsync();
+        Assert.DoesNotContain(appRecipient, body);
+        Assert.DoesNotContain(streamRecipient, body);
+        Assert.DoesNotContain("private-", body);
+        Assert.DoesNotContain("canOverride", body);
+        using var firstPage = JsonDocument.Parse(body);
+        var firstItem = Assert.Single(firstPage.RootElement.GetProperty("items").EnumerateArray());
+        Assert.Equal(expected[0].Id, firstItem.GetProperty("id").GetGuid());
+        Assert.Equal(SuppressionQuery.MaskRecipient(expected[0].Recipient), firstItem.GetProperty("maskedRecipient").GetString());
+        Assert.True(firstPage.RootElement.GetProperty("hasMore").GetBoolean());
+        var cursor = firstPage.RootElement.GetProperty("nextCursor").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(cursor));
+
+        using var next = await client.GetAsync(route + $"?reason=complaint&limit=1&cursor={cursor}");
+        Assert.Equal(HttpStatusCode.OK, next.StatusCode);
+        var lastPage = await next.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(expected[1].Id, Assert.Single(lastPage.GetProperty("items").EnumerateArray()).GetProperty("id").GetGuid());
+        Assert.False(lastPage.GetProperty("hasMore").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, lastPage.GetProperty("nextCursor").ValueKind);
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync(route + $"?reason=invalid_recipient&cursor={cursor}")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync(route + $"?reason=complaint&cursor={cursor}x")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync(route + "?limit=101")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync(route + "?streamId=marketing")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync(route + "?recipient=example.invalid")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync(route + $"/{stream.Id:D}")).StatusCode);
+
+        signIn.Grant = member with { Scope = SuppressionQueryTests.AcmeBillingMarketing };
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync(route + $"?reason=complaint&cursor={cursor}")).StatusCode);
+        // The tenant-level invalid recipient is shared. A different tenant has no invalid recipients.
+        var sharedPage = await client.GetFromJsonAsync<JsonElement>(route + "?reason=invalid_recipient&limit=1");
+        Assert.Equal(nonMatching.Id, Assert.Single(sharedPage.GetProperty("items").EnumerateArray()).GetProperty("id").GetGuid());
+        signIn.Grant = member with { Scope = SuppressionQueryTests.GlobexBillingTransactional };
+        var emptyPage = await client.GetFromJsonAsync<JsonElement>(route + "?reason=invalid_recipient&limit=1");
+        Assert.Empty(emptyPage.GetProperty("items").EnumerateArray());
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(route + $"/{stream.Id:D}")).StatusCode);
+    }
+
+    private string CreateReadConnection() => new NpgsqlConnectionStringBuilder(_fixture.ConnectionString)
+    {
+        Options = "-c default_transaction_read_only=on",
+    }.ConnectionString;
+
     private WebApplicationFactory<Program> CreateOptInHostFactory(bool withReader) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseSetting("Mailer:Endpoints:SuppressionsEnabled", "true");
+            builder.UseSetting("ConnectionStrings:MailerSuppressionRead", withReader ? CreateReadConnection() : string.Empty);
             builder.ConfigureTestServices(services =>
             {
                 services.RemoveAll<IApiCredentialLookup>();
-                services.RemoveAll<ISuppressionQueryReader>();
                 services.AddSingleton<IApiCredentialLookup>(new SuppressionQueryTests.FixedCredentialLookup(
                     ApiCredential.Create(
                         Guid.Parse("11111111-1111-1111-1111-111111111111"),
@@ -946,11 +1039,6 @@ public sealed class PostgresSuppressionQueryTests : IClassFixture<IntakeMigratio
                         Guid.Parse("44444444-4444-4444-4444-444444444444"),
                         SuppressionQueryTests.GlobexBillingTransactional,
                         ForeignApiKey)));
-
-                if (withReader)
-                {
-                    services.AddSingleton<ISuppressionQueryReader>(new PostgresSuppressionQueryReader(_fixture));
-                }
             });
         });
 
@@ -961,31 +1049,5 @@ public sealed class PostgresSuppressionQueryTests : IClassFixture<IntakeMigratio
         await using var command = new NpgsqlCommand("SELECT to_regclass(@name) IS NOT NULL", connection);
         command.Parameters.AddWithValue("name", table);
         return (bool)(await command.ExecuteScalarAsync())!;
-    }
-
-    private sealed class PostgresSuppressionQueryReader : ISuppressionQueryReader
-    {
-        private readonly IntakeMigrationFixture _fixture;
-
-        public PostgresSuppressionQueryReader(IntakeMigrationFixture fixture) => _fixture = fixture;
-
-        public async Task<IReadOnlyList<SuppressionRecord>> ListAsync(
-            Scope scope,
-            CancellationToken cancellationToken = default)
-        {
-            await using var context = _fixture.CreateContext();
-            var store = new SuppressionStore(context);
-            return await store.ListAsync(scope, SuppressionStore.DefaultQueryLimit, cancellationToken);
-        }
-
-        public async Task<SuppressionRecord?> FindByIdAsync(
-            Guid id,
-            Scope scope,
-            CancellationToken cancellationToken = default)
-        {
-            await using var context = _fixture.CreateContext();
-            var store = new SuppressionStore(context);
-            return await store.FindByIdAsync(id, scope, cancellationToken);
-        }
     }
 }

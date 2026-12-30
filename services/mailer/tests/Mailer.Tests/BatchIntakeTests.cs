@@ -542,6 +542,105 @@ public sealed class BatchIntakeTests : IAsyncLifetime
         Assert.Equal(8, await _fixture.ScalarAsync<int>("SELECT used_units FROM mailer_quota_counters"));
     }
 
+    [Fact]
+    public async Task Staged_Intake_Does_Not_Hold_Quota_While_An_Independent_Key_Commits()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var firstStaged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _faults.AfterSubmitAsync = async (key, _, cancellationToken) =>
+        {
+            if (key == "staged-first")
+            {
+                firstStaged.TrySetResult();
+                await releaseFirst.Task.WaitAsync(cancellationToken);
+            }
+        };
+
+        Task<BatchMessageResultDto> first = PostSingleItemAsync("staged-first", deadline.Token);
+        BatchMessageResultDto firstResult;
+        try
+        {
+            await firstStaged.Task.WaitAsync(deadline.Token);
+            var second = await PostSingleItemAsync("independent-second", deadline.Token);
+            Assert.Equal(1, second.AcceptedCount);
+            Assert.Equal(1, await CountAsync("mailer_messages"));
+            Assert.Equal(1, await CountAsync("mailer_quota_reservations"));
+        }
+        finally
+        {
+            releaseFirst.TrySetResult();
+            firstResult = await first;
+        }
+
+        Assert.Equal(1, firstResult.AcceptedCount);
+        Assert.Equal(2, await CountAsync("mailer_messages"));
+        Assert.Equal(2, await CountAsync("mailer_quota_reservations"));
+        Assert.Equal(2, await _fixture.ScalarAsync<int>("SELECT used_units FROM mailer_quota_counters"));
+    }
+
+    [Fact]
+    public async Task Quota_Denial_Rolls_Back_All_Staged_Intake_Rows()
+    {
+        await _fixture.ExecuteAsync("""
+            INSERT INTO mailer_quota_counters (tenant_id, app_id, stream_id, quota_limit, used_units, updated_at)
+            VALUES ('acme', 'billing', 'transactional', 1000, 1000, now());
+            """);
+        bool staged = false;
+        _faults.AfterSubmitAsync = (_, result, _) =>
+        {
+            staged = result.IsNew;
+            return Task.CompletedTask;
+        };
+
+        var reply = await PostSingleItemAsync("over-quota");
+
+        Assert.True(staged);
+        Assert.Equal(0, reply.AcceptedCount);
+        Assert.Equal("quota_exceeded", Assert.Single(Assert.Single(reply.Results).Errors!).Code);
+        Assert.Equal(0, await CountAsync("mailer_messages"));
+        Assert.Equal(0, await CountAsync("mailer_recipients"));
+        Assert.Equal(0, await CountAsync("mailer_idempotency"));
+        Assert.Equal(0, await CountAsync("mailer_outbox"));
+        Assert.Equal(0, await CountAsync("mailer_quota_reservations"));
+        Assert.Equal(1000, await _fixture.ScalarAsync<int>("SELECT used_units FROM mailer_quota_counters"));
+    }
+
+    [Fact]
+    public async Task Reusing_An_Expired_Key_Charges_The_New_Message_Once()
+    {
+        var initial = await PostSingleItemAsync("renewed-key");
+        var initialMessage = Assert.IsType<MessageAcceptedDto>(Assert.Single(initial.Results).Accepted);
+        await _fixture.ExecuteAsync("""
+            UPDATE mailer_idempotency
+            SET created_at = now() - interval '2 days', expires_at = now() - interval '1 day'
+            WHERE idempotency_key = 'renewed-key';
+            """);
+
+        var renewed = await PostSingleItemAsync("renewed-key");
+        var renewedMessage = Assert.IsType<MessageAcceptedDto>(Assert.Single(renewed.Results).Accepted);
+        var replay = await PostSingleItemAsync("renewed-key");
+        var replayMessage = Assert.IsType<MessageAcceptedDto>(Assert.Single(replay.Results).Accepted);
+
+        Assert.NotEqual(initialMessage.MessageId, renewedMessage.MessageId);
+        Assert.Equal(renewedMessage.MessageId, replayMessage.MessageId);
+        Assert.Equal(2, await CountAsync("mailer_messages"));
+        Assert.Equal(2, await CountAsync("mailer_outbox"));
+        Assert.Equal(2, await CountAsync("mailer_quota_reservations"));
+        Assert.Equal(1, await CountAsync("mailer_quota_reservations WHERE reservation_key = 'intake:acme:billing:transactional:renewed-key'"));
+        Assert.Equal(2, await _fixture.ScalarAsync<int>("SELECT used_units FROM mailer_quota_counters"));
+    }
+
+    private async Task<BatchMessageResultDto> PostSingleItemAsync(string key, CancellationToken cancellationToken = default)
+    {
+        using var response = await PostBatchAsync(new BatchMessageIntakeDto
+        {
+            Items = [new BatchMessageItemDto { ItemKey = key, Message = ValidMessage("fixture@invalid.test", "Fixture") }]
+        }, cancellationToken: cancellationToken);
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        return await ReadBodyAsync<BatchMessageResultDto>(response);
+    }
+
     private static MessageIntakeDto ValidMessage(string recipient, string name) => new()
     {
         SenderIdentityId = SeededSenderId,
@@ -632,12 +731,14 @@ public sealed class BatchIntakeTests : IAsyncLifetime
         public string? ThrowCommitForKey { get; set; }
         public int ReturnNullStatusForCount { get; set; }
         public Action<string>? OnBeforeSubmit { get; set; }
+        public Func<string, IntakeResult, CancellationToken, Task>? AfterSubmitAsync { get; set; }
 
         public void Reset()
         {
             ThrowCommitForKey = null;
             ReturnNullStatusForCount = 0;
             OnBeforeSubmit = null;
+            AfterSubmitAsync = null;
         }
     }
 
@@ -652,7 +753,7 @@ public sealed class BatchIntakeTests : IAsyncLifetime
             _faults = faults;
         }
 
-        public Task<IntakeResult> SubmitAsync(IntakeCommand command, CancellationToken cancellationToken = default)
+        public async Task<IntakeResult> SubmitAsync(IntakeCommand command, CancellationToken cancellationToken = default)
         {
             _faults.OnBeforeSubmit?.Invoke(command.IdempotencyKey);
             cancellationToken.ThrowIfCancellationRequested();
@@ -662,7 +763,12 @@ public sealed class BatchIntakeTests : IAsyncLifetime
                 throw new InvalidOperationException("Injected pre-commit failure.");
             }
 
-            return _inner.SubmitAsync(command, cancellationToken);
+            var result = await _inner.SubmitAsync(command, cancellationToken);
+            if (_faults.AfterSubmitAsync is { } afterSubmit)
+            {
+                await afterSubmit(command.IdempotencyKey, result, cancellationToken);
+            }
+            return result;
         }
     }
 

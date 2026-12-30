@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "operation": "blocked-claim-handoff",
+  "authorizedBy": "repository-owner",
+  "authorization": "Owner explicitly stopped Gemini and directed Codex to take over coding, tests, independent review and completion of the Mailer CSV backlog.",
+  "planPath": "autopilot/projects/mailer/automation/MLR-0170-0195-CODEX-HANDOFF-20261230.json",
+  "recordedAtUtc": "2026-12-29T19:03:32.547686+00:00",
+  "priorRunEndedEvidence": "Gemini Mailer scheduler reported clean shutdown. Neither story has an active implementation or a Done Candidate awaiting review.",
+  "stories": [
+    {
+      "story": "MLR-0170",
+      "owner": "1794ee5c-c69c-4586-9568-e64b2ffc3240",
+      "claimId": "65e576c3332a44b2a4334b501eee5e03",
+      "rowSha256": "4a4800def6e0a4c0939cce347ee900c86a097bec216d60da844d209587f0c94f",
+      "checkpointManifest": "autopilot/.state/mailer/recovery-checkpoints/MLR-0170-codex-takeover-20261230/manifest.json"
+    },
+    {
+      "story": "MLR-0195",
+      "owner": "f365f6f3-fd47-4259-8405-4d7d3cdee565",
+      "claimId": "981aa2f51923463fa3dee3eeff493b6d",
+      "rowSha256": "843e7d47d6e090da2d1011119f16bbe42cc7247ad06445419f992be9942cacc9",
+      "checkpointManifest": "autopilot/.state/mailer/recovery-checkpoints/MLR-0195-codex-takeover-20261230/manifest.json"
+    }
+  ]
+}
