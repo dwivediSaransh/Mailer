@@ -1,0 +1,41 @@
+:root {
+  color-scheme: light;
+  --mailer-canvas: var(--foundation-surface-canvas, #edf1f4);
+  --mailer-panel: var(--foundation-surface-raised, #fff);
+  --mailer-ink: var(--foundation-text-primary, #182335);
+  --mailer-muted: var(--foundation-text-secondary, #536071);
+  --mailer-line: var(--foundation-border-subtle, #d6dfe7);
+  --mailer-accent: #125a72;
+  font-family: system-ui, sans-serif;
+  color: var(--mailer-ink);
+  background: var(--mailer-canvas);
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+a { color: inherit; }
+a:focus-visible, main:focus-visible { outline: 3px solid #1f86a8; outline-offset: 4px; }
+
+.skip-link { position: fixed; top: .75rem; left: .75rem; z-index: 2; transform: translateY(-200%); }
+.skip-link:focus { transform: none; padding: .75rem; background: var(--mailer-panel); }
+.portal-layout { display: grid; grid-template-columns: 14rem minmax(0, 1fr); min-height: 100vh; }
+.portal-rail { background: #132334; color: #eef4fa; padding: 1.75rem 1rem; }
+.wordmark { display: inline-block; margin: 0 .75rem 1.75rem; font-size: 1.35rem; font-weight: 750; text-decoration: none; }
+.wordmark::before { content: ''; display: inline-block; width: .55rem; height: .55rem; margin-right: .65rem; background: #73d2e5; border-radius: 50%; vertical-align: .15em; }
+.portal-rail nav { display: grid; gap: .25rem; }
+.portal-rail nav a { padding: .65rem .75rem; border-radius: .4rem; color: #c7d7e7; text-decoration: none; }
+.portal-rail nav a:hover, .portal-rail nav a.is-current { background: #233c54; color: #fff; }
+.portal-rail nav a.is-current { box-shadow: inset 3px 0 #73d2e5; }
+main { padding: clamp(1.25rem, 4vw, 4rem); }
+.surface { max-width: 70rem; padding: clamp(1.4rem, 4vw, 3rem); border: 1px solid var(--mailer-line); border-radius: .65rem; background: var(--mailer-panel); }
+.surface h1 { margin: 0 0 .65rem; font-size: clamp(1.9rem, 4vw, 2.6rem); line-height: 1.15; letter-spacing: -.035em; }
+.surface p { margin: 0; color: var(--mailer-muted); line-height: 1.6; }
+.primary-link { display: inline-block; margin-top: 1.4rem; padding: .65rem .9rem; border-radius: .4rem; background: var(--mailer-accent); color: #fff; font-weight: 650; text-decoration: none; }
+
+@media (max-width: 44rem) {
+  .portal-layout { grid-template-columns: 1fr; align-content: start; }
+  .portal-rail { padding: 1rem; }
+  .wordmark { margin-bottom: .65rem; }
+  .portal-rail nav { display: flex; flex-wrap: wrap; }
+  .portal-rail nav a.is-current { box-shadow: inset 0 -2px #73d2e5; }
+}
