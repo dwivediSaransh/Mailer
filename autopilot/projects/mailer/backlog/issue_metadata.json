@@ -3478,7 +3478,7 @@
     "roleId": "A08",
     "estimatedMinutes": 30,
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0171.md",
-    "testCommand": "Inspect script against actual local prerequisites; execute the exact new script only in approved disposable local context; preserve actual command/exit and logs; git diff --check.",
+    "testCommand": "From services/mailer: pwsh -NoProfile -File scripts/local-load.ps1 -SustainedSeconds 10 -BurstSeconds 3, or verify the existing exact script smoke receipt. Check exit, rates, p95, misses and persistence.",
     "lastParentUnit": false,
     "operatorOnly": false
   },
@@ -3498,7 +3498,7 @@
     "estimatedMinutes": 90,
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0172.md",
     "testCommand": "From services/mailer: dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~FailureLoadTests\" ; require at least one matching test and exit 0. Run dotnet build Mailer.sln for changed project refs.",
-    "lastParentUnit": true,
+    "lastParentUnit": false,
     "operatorOnly": false
   },
   "MLR-0173": {
@@ -6119,5 +6119,24 @@
     "testCommand": "From services/mailer: dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~IntakeHostTests|FullyQualifiedName~MessageIntakeServiceTests|FullyQualifiedName~SenderAuthorizationTests|FullyQualifiedName~BatchIntakeTests|FullyQualifiedName~MessageIntakeEndpointTests|FullyQualifiedName~ArchitectureDependencyTests\" and dotnet build Mailer.sln.",
     "lastParentUnit": false,
     "operatorOnly": false
+  },
+  "MLR-0302": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_DEDICATED_LOAD_QUALIFICATION",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "autopilot/projects/mailer/backend/evidence/DedicatedLoadQualification.md"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": false,
+    "parentV3": "08.02",
+    "wave": "SaaS readiness",
+    "roleId": "A08",
+    "estimatedMinutes": 60,
+    "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0302.md",
+    "testCommand": "Run the full isolated load scenario only on the approved dedicated host using the verified SaaS-ready release.",
+    "lastParentUnit": true,
+    "operatorOnly": true
   }
 }
