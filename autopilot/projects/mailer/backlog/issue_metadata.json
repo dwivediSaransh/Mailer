@@ -5640,5 +5640,27 @@
     "testCommand": "Run BatchIntakeTests, IntakeHostTests and QuotaReservationTests against isolated PostgreSQL; build Mailer.sln.",
     "lastParentUnit": false,
     "operatorOnly": false
+  },
+  "MLR-0280": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Api/Mailer.Api.csproj",
+      "services/mailer/src/Mailer.Api/Program.cs",
+      "services/mailer/src/Mailer.Api/Hosting/PostgresSuppressionQueryReader.cs",
+      "services/mailer/tests/Mailer.Tests/SuppressionQueryTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W5",
+    "roleId": "A01",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0280.md",
+    "testCommand": "Run PostgresSuppressionQueryTests, SuppressionQueryTests, PortalEndpointTests and ArchitectureDependencyTests; build Mailer.sln.",
+    "lastParentUnit": false,
+    "operatorOnly": false
   }
 }
