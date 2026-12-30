@@ -52,6 +52,13 @@ public interface ITemplateVersionReader
         CancellationToken cancellationToken = default);
 }
 
+/// <summary>Resolves one exact published version and its declarations in the authorized intake scope.</summary>
+public interface IScopedTemplateVersionReader
+{
+    Task<(TemplateVersion? Version, TemplateVariableSchema? Schema)> ReadPublishedAsync(
+        Scope scope, string templateId, int templateVersion, CancellationToken cancellationToken);
+}
+
 /// <summary>
 /// Typed, non-sensitive outcome of rejecting an intake before the durable commit. The transport
 /// maps <see cref="StatusCode"/> to the HTTP response and <see cref="ProblemType"/> to the
@@ -168,6 +175,7 @@ public sealed class MessageIntakeService
     private readonly IIntakeStore _store;
     private readonly IIntakeQuota _quota;
     private readonly ITemplateVersionReader _templates;
+    private readonly IScopedTemplateVersionReader? _scopedTemplateReader;
     private readonly RenderSnapshotService _renderer;
     private readonly IntakeLimits _limits;
     private readonly RecipientValidationMode _recipientMode;
@@ -203,12 +211,29 @@ public sealed class MessageIntakeService
         RecipientValidationMode recipientMode,
         IIntakeTransaction? transaction,
         IScopedSenderIdentityReader? scopedSenderReader)
+        : this(senderLookup, store, quota, templates, renderer, limits, recipientMode, transaction, scopedSenderReader, null)
+    {
+    }
+
+    /// <summary>Creates intake with the host's scoped sender and template readers.</summary>
+    public MessageIntakeService(
+        ISenderIdentityLookup senderLookup,
+        IIntakeStore store,
+        IIntakeQuota quota,
+        ITemplateVersionReader templates,
+        RenderSnapshotService renderer,
+        IntakeLimits limits,
+        RecipientValidationMode recipientMode,
+        IIntakeTransaction? transaction,
+        IScopedSenderIdentityReader? scopedSenderReader,
+        IScopedTemplateVersionReader? scopedTemplateReader)
     {
         _senderLookup = senderLookup ?? throw new ArgumentNullException(nameof(senderLookup));
         _scopedSenderReader = scopedSenderReader;
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _quota = quota ?? throw new ArgumentNullException(nameof(quota));
         _templates = templates ?? throw new ArgumentNullException(nameof(templates));
+        _scopedTemplateReader = scopedTemplateReader;
         _renderer = renderer ?? throw new ArgumentNullException(nameof(renderer));
         _limits = limits ?? throw new ArgumentNullException(nameof(limits));
         _recipientMode = recipientMode;
@@ -324,9 +349,19 @@ public sealed class MessageIntakeService
         string canonicalJson = CanonicalRequestHasher.BuildCanonicalJson(request);
         int bodyBytes = Encoding.UTF8.GetByteCount(canonicalJson);
 
-        TemplateVersion? version = await _templates
-            .GetPublishedVersionAsync(request.TemplateId, request.TemplateVersion, cancellationToken)
-            .ConfigureAwait(false);
+        TemplateVersion? version;
+        TemplateVariableSchema? schema = null;
+        if (_scopedTemplateReader is null)
+        {
+            version = await _templates.GetPublishedVersionAsync(request.TemplateId, request.TemplateVersion, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            (version, schema) = await _scopedTemplateReader
+                .ReadPublishedAsync(scope.Scope, request.TemplateId, request.TemplateVersion, cancellationToken)
+                .ConfigureAwait(false);
+        }
 
         if (version is null || !version.Template.Scope.Equals(scope.Scope) ||
             !string.Equals(version.Template.TemplateId, request.TemplateId, StringComparison.Ordinal) ||
@@ -344,9 +379,11 @@ public sealed class MessageIntakeService
                 $"Template '{request.TemplateId}' version {request.TemplateVersion} is not published.");
         }
 
-        TemplateVariableSchema? schema = await _templates
-            .GetSchemaAsync(request.TemplateId, request.TemplateVersion, cancellationToken)
-            .ConfigureAwait(false);
+        if (_scopedTemplateReader is null)
+        {
+            schema = await _templates.GetSchemaAsync(request.TemplateId, request.TemplateVersion, cancellationToken)
+                .ConfigureAwait(false);
+        }
 
         if (schema is null)
         {

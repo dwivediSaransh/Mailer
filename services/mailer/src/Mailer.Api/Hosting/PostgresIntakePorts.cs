@@ -2,6 +2,8 @@ using System.Globalization;
 using System.Net;
 using Mailer.Application.Intake;
 using Mailer.Application.Status;
+using Mailer.Application.Templates;
+using Mailer.Domain.Templates;
 using Mailer.Domain.Tenancy;
 using Mailer.Domain.Usage;
 using Mailer.Persistence.PostgreSql;
@@ -11,11 +13,13 @@ using Npgsql;
 namespace Mailer.Api.Hosting;
 
 internal sealed class PostgresIntakePorts(MailerDbContext context, int quotaLimit) :
-    IIntakeStore, IIntakeTransaction, IIntakeQuota, IMessageStatusReader, IScopedSenderIdentityReader
+    IIntakeStore, IIntakeTransaction, IIntakeQuota, IMessageStatusReader, IScopedSenderIdentityReader,
+    IScopedTemplateVersionReader
 {
     private readonly IntakeStore _intake = new(context);
     private readonly QuotaReservationStore _quota = new(context);
     private readonly MessageStatusReader _status = new(context);
+    private readonly TemplateStore _templates = new(context);
 
     internal static void Register(IServiceCollection services, string? connectionString, string? quotaLimit)
     {
@@ -32,6 +36,7 @@ internal sealed class PostgresIntakePorts(MailerDbContext context, int quotaLimi
         services.AddScoped<IIntakeQuota>(provider => provider.GetRequiredService<PostgresIntakePorts>());
         services.AddScoped<IMessageStatusReader>(provider => provider.GetRequiredService<PostgresIntakePorts>());
         services.AddScoped<IScopedSenderIdentityReader>(provider => provider.GetRequiredService<PostgresIntakePorts>());
+        services.AddScoped<IScopedTemplateVersionReader>(provider => provider.GetRequiredService<PostgresIntakePorts>());
     }
 
     private static NpgsqlConnectionStringBuilder RequireLocalConnection(string? value)
@@ -95,6 +100,14 @@ internal sealed class PostgresIntakePorts(MailerDbContext context, int quotaLimi
         return method is not null &&
             SenderIdentity.TryCreate(scope, SenderVerificationStatus.Verified, method, out SenderIdentity identity)
             ? identity : null;
+    }
+
+    public async Task<(TemplateVersion? Version, TemplateVariableSchema? Schema)> ReadPublishedAsync(
+        Scope scope, string templateId, int templateVersion, CancellationToken cancellationToken)
+    {
+        var published = await _templates.GetPublishedWithSchemaAsync(scope, templateId, templateVersion, cancellationToken)
+            .ConfigureAwait(false);
+        return (published?.Version, published?.Schema);
     }
 
     public async Task<MessageStatus?> ReadAsync(MessageStatusQuery query, CancellationToken cancellationToken = default)

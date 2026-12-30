@@ -40,7 +40,7 @@ namespace Mailer.Tests;
 /// POST, commits it through the authorized durable PostgreSQL store, returns a stable scoped id,
 /// and serves the same id back through GET; a foreign credential gets one indistinguishable 404,
 /// a missing key gets 401 with no commit, and a host without the durable ports refuses to start.
-/// Local fake/mock PostgreSQL only; no live mail, SES, DNS or delivery.
+/// Existing isolated PostgreSQL fixture. No live mail, SES, DNS or delivery.
 /// </summary>
 [Collection("IntakeMigration")]
 public sealed class IntakeHostTests : IAsyncLifetime
@@ -62,6 +62,8 @@ public sealed class IntakeHostTests : IAsyncLifetime
         TenantId.Create("globex"),
         App,
         StreamId.Create("transactional"));
+    private static readonly TemplateVariableSchema NameSchema = TemplateVariableSchema.Create(
+        [TemplateVariableDefinition.Create("name", TemplateVariableType.String, true, 4096)]);
 
     private readonly IntakeMigrationFixture _fixture;
 
@@ -82,6 +84,15 @@ public sealed class IntakeHostTests : IAsyncLifetime
             await _fixture.ExecuteAsync(_fixture.ReadMigration("004_quota.sql"));
         }
 
+        if (await _fixture.ScalarAsync<long>("""
+            SELECT count(*) FROM information_schema.columns
+            WHERE table_schema = current_schema() AND table_name = 'mailer_templates' AND column_name = 'variable_schema'
+            """) == 0)
+        {
+            await _fixture.ExecuteAsync(_fixture.ReadMigration("006_templates.sql") + "\n" +
+                _fixture.ReadMigration("021_template_variable_schema.sql"));
+        }
+
         // The fixture resets intake rows only; quota counters and reservations are per-test state
         // because a 429 path consumes a scoped budget, so reset them here.
         await _fixture.ExecuteAsync("TRUNCATE mailer_quota_reservations, mailer_quota_counters;");
@@ -94,6 +105,10 @@ public sealed class IntakeHostTests : IAsyncLifetime
                 ('{ForeignSenderId}', 'globex', 'billing', 'transactional', 1, 'dkim', now()),
                 ('{UnverifiedSenderId}', 'acme', 'billing', 'transactional', 0, 'manual', now());
             """);
+        await using var context = _fixture.CreateContext();
+        var templates = new TemplateStore(context);
+        await SeedPublishedTemplateAsync(templates, Scope, "welcome", "Hello {{name}}", NameSchema);
+        await SeedPublishedTemplateAsync(templates, ForeignScope, "foreign-welcome", "Hello {{name}}", NameSchema);
 
         _factory = CreateFactory();
         _client = _factory.CreateClient();
@@ -267,6 +282,107 @@ public sealed class IntakeHostTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Host_Requires_Exact_Published_Scoped_Template_With_Stored_Declarations()
+    {
+        await using var context = _fixture.CreateContext();
+        var templates = new TemplateStore(context);
+        await SeedPublishedTemplateAsync(templates, Scope, "legacy", "Legacy body", null);
+        Assert.Equal(TemplateStoreDecision.Created,
+            (await templates.CreateDraftWithSchemaAsync(Scope, "draft", 1, "Draft body",
+                DateTimeOffset.UtcNow.AddMinutes(-1), TemplateVariableSchema.Empty)).Decision);
+
+        using var factory = CreateFactory().WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            services.AddScoped<ITemplateVersionReader, ThrowingLegacyTemplateReader>()));
+        using var client = factory.CreateClient();
+        foreach (var candidate in new[] { ("missing", 1), ("foreign-welcome", 1), ("welcome", 2), ("draft", 1), ("legacy", 1) })
+        {
+            var (templateId, version) = candidate;
+            using var response = await PostJson(client, Content(TemplateJson(templateId, version)), $"template-denied-{templateId}");
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+            Assert.Equal("urn:mailer:problem:template-not-found", (await ReadBodyAsync<ProblemDto>(response)).Type);
+        }
+
+        await AssertNoIntakeRowsAsync();
+    }
+
+    [Fact]
+    public async Task Host_Enforces_Required_Variables_And_Accepts_An_Explicit_Empty_Schema()
+    {
+        using var missing = await PostJson(_client, Content(TemplateJson("welcome", 1, "{}")), "template-missing-required");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, missing.StatusCode);
+        Assert.Equal("urn:mailer:problem:template-render-failed", (await ReadBodyAsync<ProblemDto>(missing)).Type);
+        using var unknown = await PostJson(_client, Content(TemplateJson("welcome", 1, """{"name":"Ada","spare":"unused"}""")),
+            "template-undeclared-variable");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, unknown.StatusCode);
+        Assert.Equal("urn:mailer:problem:template-render-failed", (await ReadBodyAsync<ProblemDto>(unknown)).Type);
+        await AssertNoIntakeRowsAsync();
+
+        await using var context = _fixture.CreateContext();
+        await SeedPublishedTemplateAsync(new TemplateStore(context), Scope, "empty", "No variables", TemplateVariableSchema.Empty);
+        using var accepted = await PostJson(_client, Content(TemplateJson("empty", 1, "{}")), "template-explicit-empty");
+        Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
+        Assert.Equal(1, await CountAsync("mailer_outbox"));
+        Assert.Equal(1, await CountAsync("mailer_quota_reservations"));
+    }
+
+    [Fact]
+    public async Task Corrupt_Template_Schema_Fails_Single_And_Batch_Intake_Before_Any_Write()
+    {
+        await using var context = _fixture.CreateContext();
+        var templates = new TemplateStore(context);
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        Assert.Equal(TemplateStoreDecision.Created,
+            (await templates.CreateDraftAsync(Scope, "corrupt", 1, "Hello {{name}}", now.AddMinutes(-2))).Decision);
+        await _fixture.ExecuteAsync("""
+            UPDATE mailer_templates SET variable_schema = '[{"Name":"name","Type":0,"MaxLength":24}]'::jsonb
+            WHERE tenant_id = 'acme' AND app_id = 'billing' AND stream_id = 'transactional'
+              AND template_id = 'corrupt' AND version = 1;
+            """);
+        Assert.Equal(TemplateStoreDecision.Published,
+            (await templates.PublishAsync(Scope, "corrupt", 1, "fixture-reviewer", now)).Decision);
+
+        string wireMessage = TemplateJson("corrupt", 1);
+        using var single = await PostJson(_client, Content(wireMessage), "template-corrupt-single");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, single.StatusCode);
+        Assert.Equal("urn:mailer:problem:precommit-unavailable", (await ReadBodyAsync<ProblemDto>(single)).Type);
+
+        using var batchRequest = new HttpRequestMessage(HttpMethod.Post, BatchEndpoints.Path)
+        {
+            Content = Content($$"""{"items":[{"itemKey":"template-corrupt-batch","message":{{wireMessage}}}]}""")
+        };
+        batchRequest.Headers.Add("X-Api-Key", RawApiKey);
+        using var batch = await _client.SendAsync(batchRequest);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, batch.StatusCode);
+        Assert.Equal("urn:mailer:problem:precommit-unavailable", (await ReadBodyAsync<ProblemDto>(batch)).Type);
+        await AssertNoIntakeRowsAsync();
+    }
+
+    private async Task AssertNoIntakeRowsAsync()
+    {
+        foreach (string table in new[] { "mailer_messages", "mailer_recipients", "mailer_outbox", "mailer_idempotency",
+            "mailer_quota_reservations", "mailer_quota_counters" })
+        {
+            Assert.Equal(0, await CountAsync(table));
+        }
+    }
+
+    private static async Task SeedPublishedTemplateAsync(
+        TemplateStore store, Scope scope, string templateId, string content, TemplateVariableSchema? schema)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        var draft = schema is null
+            ? await store.CreateDraftAsync(scope, templateId, 1, content, now.AddMinutes(-2))
+            : await store.CreateDraftWithSchemaAsync(scope, templateId, 1, content, now.AddMinutes(-2), schema);
+        Assert.Equal(TemplateStoreDecision.Created, draft.Decision);
+        Assert.Equal(TemplateStoreDecision.Published,
+            (await store.PublishAsync(scope, templateId, 1, "fixture-reviewer", now)).Decision);
+    }
+
+    private static string TemplateJson(string templateId, int version, string variables = """{"name":"Ada"}""") => $$"""
+        {"senderIdentityId":"{{SeededSenderId}}","recipients":[{"address":"ada@invalid.test"}],"templateId":"{{templateId}}","templateVersion":{{version}},"variables":{{variables}} }
+        """;
+
+    [Fact]
     public async Task Host_Does_Not_Enable_PostgreSql_Intake_From_A_Connection_Alone()
     {
         using var factory = CreateFactory(postgresEnabled: false);
@@ -341,13 +457,10 @@ public sealed class IntakeHostTests : IAsyncLifetime
                     ApiCredential.Create(CredentialId, Scope, RawApiKey),
                     ApiCredential.Create(ForeignCredentialId, ForeignScope, ForeignApiKey)));
 
-                services.AddScoped<ITemplateVersionReader>(_ => new FakeTemplateReader(
-                    TemplateVariableSchema.Create(
-                        new[] { TemplateVariableDefinition.Create("name", TemplateVariableType.String, true, 4096) }),
-                    PublishTemplate(Scope, "welcome", 1, "Hello {{name}}"),
-                    PublishTemplate(ForeignScope, "foreign-welcome", 1, "Hello {{name}}")));
                 if (!postgresEnabled)
                 {
+                    services.AddScoped<ITemplateVersionReader>(_ =>
+                        new FakeTemplateReader(NameSchema, PublishTemplate(Scope, "welcome", 1, "Hello {{name}}")));
                     services.AddSingleton<ISenderIdentityLookup>(new FakeSenderLookup(
                         (SeededSenderId, SenderIdentity.Create(Scope, SenderVerificationStatus.Verified, "dkim"))));
                 }
@@ -491,6 +604,17 @@ public sealed class IntakeHostTests : IAsyncLifetime
             int templateVersion,
             CancellationToken cancellationToken = default) =>
             Task.FromResult(_published.ContainsKey((templateId, templateVersion)) ? _schema : null);
+    }
+
+    private sealed class ThrowingLegacyTemplateReader : ITemplateVersionReader
+    {
+        public Task<TemplateVersion?> GetPublishedVersionAsync(string templateId, int templateVersion,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Durable template misses must not fall back to the legacy reader.");
+
+        public Task<TemplateVariableSchema?> GetSchemaAsync(string templateId, int templateVersion,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Durable template declarations must use the same stored row.");
     }
 
     private static TemplateVersion PublishTemplate(Scope scope, string templateId, int version, string content)
