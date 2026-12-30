@@ -111,3 +111,22 @@ The subsequent default full run started at 15:29:43 UTC on 30 December 2026. The
 | Sustained | 18,000 | 8,603 | 1 | 0 | 9,396 | 267.00 ms |
 
 The longest gap was 205.37 ms and peak in flight was 14, below the limit of 32. The burst was skipped. Every submitted request received HTTP 202. Each of messages, recipients, outbox and quota reservations contained 8,606 rows including three warmups. Windows recorded no Kernel-Power event in the three minutes before the stop. The local fixture reported zero restarts and no OOM kill. The final CPU sample was 67.9%. This run establishes neither the cause of the scheduling gap nor the full 30-minute throughput result. Preserve the exact receipt under the local run checkpoint and qualify the sender/host before another full run.
+
+### Owner-approved local smoke acceptance
+
+The owner-approved split assigns the full dedicated-server run to MLR-0302. The prior shared-host failure above remains part of the record. This result is the local MLR-0171 acceptance only.
+
+At Mailer source ea3da853aefeb6a280dc641afcede7643ced4d68, the unchanged harness ran from services/mailer using:
+
+~~~powershell
+pwsh -NoProfile -File scripts/local-load.ps1 -SustainedSeconds 10 -BurstSeconds 3
+~~~
+
+The labeled loopback PostgreSQL 16 fixture was running. The harness exited 0. The build recorded zero errors and inherited Visual Studio LIB search-path warnings.
+
+| Phase | Requested rate | Offered and accepted | Missed | p95 intake |
+| --- | ---: | ---: | ---: | ---: |
+| Sustained smoke (10 seconds) | 10/sec | 100 | 0 | 47.21 ms |
+| Burst smoke (3 seconds) | 50/sec | 150 | 0 | 41.43 ms |
+
+Messages, recipients, outbox rows and quota reservations each counted 253 including three warmups. The exact source, script digest, output and exit code are preserved in the local smoke checkpoint. Dedicated load qualification remains Pending in MLR-0302.
