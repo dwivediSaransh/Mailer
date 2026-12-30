@@ -86,3 +86,16 @@ MLR-0279 was independently accepted at `6a356d9d1e544d93a05501af0d131886fa35dafd
 The checkpointed full run started at `05:44:51Z` on December 30, 2026 with source `6a356d9d1e544d93a05501af0d131886fa35dafd` and script SHA-256 `c3f2a8be522e9544cb25115d75d323ffa91ef546e1bdad62600fe6d630a751db`. It built with zero warnings and errors and exited 1. The sustained phase stopped on the first scheduler miss at 25.63 seconds, including the drain of in-flight requests. At that point 249 requests had been accepted, 17,750 slots had been left unattempted, and the partial p95 was 310.84 ms. The longest scheduling gap was 202.56 ms. Peak in flight was seven and no slots were missed at the sender capacity limit. The burst was skipped. All four persistence counts were 252 with warmups.
 
 This result leaves the full throughput and latency qualification open. Before another full run, isolate the sender scheduling delay and verify a correction that addresses the missed slots and partial latency. The exact smoke and full outputs remain in the local run state.
+
+### Release build and sender timer qualification
+
+The Release build alone accepted all 100 sustained requests but stopped the 3-second burst after 51 of 150 accepted requests. The sender missed a scheduled slot with only three requests in flight. Measured p95 was 55.11 ms sustained and 45.31 ms in the partial burst. The Debug control accepted all 100 and 150 with p95 of 62.47 ms and 52.48 ms. All accepted requests persisted in both runs. These short comparisons did not establish Release alone as a correction.
+
+A disposable Release pilot paced requests on a dedicated Windows thread using a high-resolution waitable timer. It passed a 30-second sustained window and the full 10-second burst. It retained the same slot deadlines, concurrency cap, intake path, latency threshold and persistence checks.
+
+| Phase | Target requests/sec | Offered | Accepted | Scheduler misses | Sender capacity misses | p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sustained | 10 | 300 | 300 | 0 | 0 | 51.41 ms |
+| Burst | 50 | 500 | 500 | 0 | 0 | 37.39 ms |
+
+The pilot built with zero errors and one inherited Visual Studio LIB path warning and exited 0. All four persistence counts were 803 including three warmup requests. This exceeded the previous failing sustained interval of 25.63 seconds and exercised the entire burst. It qualifies the revised harness for exact-source smoke and full validation. The full 30-minute acceptance remains open until that run completes.
