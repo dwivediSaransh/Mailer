@@ -72,21 +72,43 @@ function Get-LocalPublishPath {
     return $absolute
 }
 
-function Remove-OwnedPublishDirectory {
-    param([System.IO.DirectoryInfo]$CreatedDirectory)
+function New-OwnedPublishDirectory {
+    param([string]$Path)
 
-    if ($null -eq $CreatedDirectory) {
+    $directory = New-Item -ItemType Directory -Path $Path
+    $ownerId = [guid]::NewGuid().ToString('N')
+    $markerPath = Join-Path $directory.FullName ('.mailer-publish-{0}.owner' -f $ownerId)
+    $marker = [System.IO.File]::Open(
+        $markerPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($ownerId)
+        $marker.Write($bytes, 0, $bytes.Length)
+    }
+    finally {
+        $marker.Dispose()
+    }
+    return [pscustomobject]@{ Path = $directory.FullName; MarkerPath = $markerPath; OwnerId = $ownerId }
+}
+
+function Remove-OwnedPublishDirectory {
+    param([pscustomobject]$Owner)
+
+    if ($null -eq $Owner) {
         return
     }
 
     try {
-        $path = Get-LocalPublishPath $CreatedDirectory.FullName
+        $path = Get-LocalPublishPath $Owner.Path
         if (-not (Test-Path -LiteralPath $path -PathType Container)) {
             return
         }
         $resolved = (Resolve-Path -LiteralPath $path).ProviderPath
-        if ($resolved -ne $CreatedDirectory.FullName) {
-            throw "The resolved path no longer matches the directory created by this run."
+        $markerPath = Get-LocalPublishPath $Owner.MarkerPath
+        if ($resolved -ne $Owner.Path -or
+            [System.IO.Path]::GetDirectoryName($markerPath) -ne $resolved -or
+            -not [System.IO.File]::Exists($markerPath) -or
+            [System.IO.File]::ReadAllText($markerPath) -cne $Owner.OwnerId) {
+            throw "The destination is no longer owned by this publish run."
         }
 
         $pending = [System.Collections.Generic.Stack[string]]::new()
@@ -102,10 +124,14 @@ function Remove-OwnedPublishDirectory {
             }
         }
 
+        $markerPath = Get-LocalPublishPath $markerPath
+        if ([System.IO.File]::ReadAllText($markerPath) -cne $Owner.OwnerId) {
+            throw "The destination is no longer owned by this publish run."
+        }
         Remove-Item -LiteralPath $resolved -Recurse -Force
     }
     catch {
-        Write-Warning "Could not safely clean $($CreatedDirectory.FullName): $_"
+        Write-Warning "Could not safely clean $($Owner.Path): $_"
     }
 }
 
@@ -158,7 +184,12 @@ if ($ManifestPath -eq $OutputPath -or (Test-Path -LiteralPath $ManifestPath)) {
 $publishDirectory = $null
 $startupDirectory = $null
 try {
-    $publishDirectory = New-Item -ItemType Directory -Path $OutputPath
+    if ($CleanUp) {
+        $publishDirectory = New-OwnedPublishDirectory $OutputPath
+    }
+    else {
+        New-Item -ItemType Directory -Path $OutputPath | Out-Null
+    }
     $publishArgs = @(
         'publish', $resolvedProject,
         '--configuration', $Configuration,
@@ -210,11 +241,11 @@ try {
 
     if (-not $SkipStartupCheck) {
         $startupPath = Get-LocalPublishPath (Join-Path $env:TEMP ('mailer-feedback-worker-rehearsal-{0:N}' -f [guid]::NewGuid()))
-        $startupDirectory = New-Item -ItemType Directory -Path $startupPath
+        $startupDirectory = New-OwnedPublishDirectory $startupPath
 
         $psi = [System.Diagnostics.ProcessStartInfo]::new()
         $psi.FileName = $exePath
-        $psi.WorkingDirectory = $startupDirectory.FullName
+        $psi.WorkingDirectory = $startupDirectory.Path
         $psi.UseShellExecute = $false
         $psi.RedirectStandardOutput = $true
         $psi.RedirectStandardError = $true

@@ -533,10 +533,85 @@ public sealed class SesFeedbackWorkerTests : IClassFixture<IntakeMigrationFixtur
         }
     }
 
+    [Fact]
+    public async Task PublishFeedbackWorkerScript_CleanupPreservesAReplacementDirectory()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var serviceRoot = FindMailerServiceRoot();
+        var scriptPath = Path.Combine(serviceRoot, "scripts", "publish-feedback-worker.ps1");
+        var tempRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
+        var scratch = Path.Combine(tempRoot, $"mailer-publish-owner-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(scratch);
+        const string probe = """
+            $ErrorActionPreference = 'Stop'
+            $tokens = $null
+            $errors = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+                $env:MAILER_PUBLISH_SCRIPT, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -ne 0) { throw 'Publisher script has parse errors.' }
+            foreach ($name in @('Get-LocalPublishPath', 'New-OwnedPublishDirectory', 'Remove-OwnedPublishDirectory')) {
+                $function = $ast.Find({
+                    param($node)
+                    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+                }, $true)
+                . ([scriptblock]::Create($function.Extent.Text))
+            }
+            $root = Get-LocalPublishPath $env:MAILER_PUBLISH_OWNERSHIP_FIXTURE
+            $output = Join-Path $root 'candidate'
+            $moved = Join-Path $root 'original'
+            $owner = New-OwnedPublishDirectory $output
+            if ($owner.Path -ne $output) { throw 'Unexpected fixture path.' }
+            [System.IO.Directory]::Move($output, $moved)
+            $null = New-Item -ItemType Directory -Path $output
+            $sentinel = Join-Path $output 'replacement.txt'
+            [System.IO.File]::WriteAllText($sentinel, 'preserve the replacement')
+            Remove-OwnedPublishDirectory $owner
+            if ([System.IO.File]::ReadAllText($sentinel) -ne 'preserve the replacement') {
+                throw 'Replacement destination was not preserved.'
+            }
+            $ownedOutput = Join-Path $root 'owned'
+            $currentOwner = New-OwnedPublishDirectory $ownedOutput
+            Remove-OwnedPublishDirectory $currentOwner
+            if (Test-Path -LiteralPath $ownedOutput) { throw 'Owned output was not cleaned.' }
+            """;
+        try
+        {
+            var startInfo = CreatePowerShellStartInfo(serviceRoot);
+            startInfo.ArgumentList.Add("-EncodedCommand");
+            startInfo.ArgumentList.Add(Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(probe)));
+            startInfo.Environment["MAILER_PUBLISH_SCRIPT"] = scriptPath;
+            startInfo.Environment["MAILER_PUBLISH_OWNERSHIP_FIXTURE"] = scratch;
+            using var process = Process.Start(startInfo);
+            Assert.NotNull(process);
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            await process.WaitForExitAsync(timeout.Token);
+            Assert.True(process.ExitCode == 0, (await stdout) + "\n" + (await stderr));
+            Assert.True(File.Exists(Path.Combine(scratch, "candidate", "replacement.txt")));
+            Assert.False(Directory.Exists(Path.Combine(scratch, "owned")));
+        }
+        finally
+        {
+            if (Directory.Exists(scratch) && Path.GetDirectoryName(Path.GetFullPath(scratch)) == tempRoot)
+                Directory.Delete(scratch, recursive: true);
+        }
+    }
+
     private static ProcessStartInfo CreatePublisherStartInfo(string serviceRoot)
     {
         var scriptPath = Path.Combine(serviceRoot, "scripts", "publish-feedback-worker.ps1");
         Assert.True(File.Exists(scriptPath), $"Expected publish script at '{scriptPath}'.");
+        var startInfo = CreatePowerShellStartInfo(serviceRoot);
+        startInfo.ArgumentList.Add("-File");
+        startInfo.ArgumentList.Add(scriptPath);
+        return startInfo;
+    }
+
+    private static ProcessStartInfo CreatePowerShellStartInfo(string serviceRoot)
+    {
         var startInfo = new ProcessStartInfo
         {
             FileName = "powershell.exe",
@@ -546,7 +621,7 @@ public sealed class SesFeedbackWorkerTests : IClassFixture<IntakeMigrationFixtur
             RedirectStandardError = true,
             CreateNoWindow = true
         };
-        foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath })
+        foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass" })
             startInfo.ArgumentList.Add(argument);
         return startInfo;
     }
