@@ -447,12 +447,58 @@ public sealed class SesFeedbackWorkerTests : IClassFixture<IntakeMigrationFixtur
             JsonElement artifacts = root.GetProperty("artifacts");
             Assert.Equal(ComputeSha256Hex(exePath), artifacts.GetProperty("exeSha256").GetString());
             Assert.Equal(ComputeSha256Hex(dllPath), artifacts.GetProperty("dllSha256").GetString());
+            Assert.Equal(ComputeSha256Hex(runtimeConfigPath), artifacts.GetProperty("runtimeConfigSha256").GetString());
+
+            Assert.Equal(1, root.GetProperty("artifactInventoryVersion").GetInt32());
+            var inventory = root.GetProperty("artifactInventory");
+            Assert.Equal(Directory.GetFiles(disposableOutput, "*", SearchOption.AllDirectories).Length - 1,
+                inventory.GetArrayLength());
+            const string dependencyName = "Mailer.Feedback.Worker.deps.json";
+            string dependencyPath = Path.Combine(disposableOutput, dependencyName);
+            Assert.Contains(inventory.EnumerateArray(), entry =>
+                entry.GetProperty("path").GetString() == dependencyName &&
+                entry.GetProperty("sha256").GetString() == ComputeSha256Hex(dependencyPath));
 
             JsonElement startupCheck = root.GetProperty("disabledStartupCheck");
             Assert.True(startupCheck.GetProperty("executed").GetBoolean());
             Assert.Equal(0, startupCheck.GetProperty("exitCode").GetInt32());
             Assert.False(startupCheck.GetProperty("liveProviderRouteEnabled").GetBoolean());
             Assert.False(startupCheck.GetProperty("windowsServiceRegistered").GetBoolean());
+
+            Task<(int ExitCode, string Stdout, string Stderr)> VerifyAsync()
+            {
+                var verification = CreatePublisherStartInfo(serviceRoot);
+                verification.ArgumentList.Add("-Verify");
+                verification.ArgumentList.Add("-OutputPath");
+                verification.ArgumentList.Add(disposableOutput);
+                return RunPublisherProbeAsync(verification, TimeSpan.FromSeconds(30));
+            }
+
+            byte[] originalReceipt = await File.ReadAllBytesAsync(manifestPath);
+            var intact = await VerifyAsync();
+            Assert.True(intact.ExitCode == 0, intact.Stdout + "\n" + intact.Stderr);
+            Assert.Contains("against the supplied receipt", intact.Stdout);
+            Assert.Equal(originalReceipt, await File.ReadAllBytesAsync(manifestPath));
+
+            byte[] dependency = await File.ReadAllBytesAsync(dependencyPath);
+            await File.AppendAllTextAsync(dependencyPath, "\n ");
+            var tampered = await VerifyAsync();
+            Assert.NotEqual(0, tampered.ExitCode);
+            Assert.Contains("Publish inventory differs", tampered.Stderr);
+            File.Delete(dependencyPath);
+            var missing = await VerifyAsync();
+            Assert.NotEqual(0, missing.ExitCode);
+            Assert.Contains("Publish inventory count changed", missing.Stderr);
+            await File.WriteAllBytesAsync(dependencyPath, dependency);
+            await File.WriteAllTextAsync(Path.Combine(disposableOutput, "unlisted-fixture.txt"), "fixture");
+            var extra = await VerifyAsync();
+            Assert.NotEqual(0, extra.ExitCode);
+            Assert.Contains("Publish inventory count changed", extra.Stderr);
+            Assert.Equal(originalReceipt, await File.ReadAllBytesAsync(manifestPath));
+            await File.WriteAllTextAsync(manifestPath, """{"artifactInventoryVersion":99}""");
+            var unsupported = await VerifyAsync();
+            Assert.NotEqual(0, unsupported.ExitCode);
+            Assert.Contains("unsupported or empty artifact inventory", unsupported.Stderr);
         }
         finally
         {

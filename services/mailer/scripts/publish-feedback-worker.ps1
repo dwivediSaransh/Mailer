@@ -6,8 +6,11 @@
     Rehearses a disabled Windows worker release locally without registering, starting,
     or deploying any Windows service and without creating an AWS or database client.
     Produces a framework-dependent win-x64 net11.0 publish output in a disposable
-    directory, records SHA-256 digests and runtime prerequisites in publish-manifest.json,
+    directory, records the complete file inventory and runtime prerequisites in publish-manifest.json,
     and optionally rehearses disabled startup against the published executable.
+
+.PARAMETER Verify
+    Check an existing output tree against its receipt without publishing or making changes.
 
 .PARAMETER ProjectPath
     Path to Mailer.Feedback.Worker.csproj, relative to services/mailer or absolute.
@@ -33,15 +36,25 @@
 .PARAMETER CleanUp
     Delete OutputPath after completing publish, manifest recording, and startup check.
 #>
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Publish')]
 param(
+    [Parameter(ParameterSetName = 'Publish')]
     [string]$ProjectPath = 'src/Mailer.Feedback.Worker/Mailer.Feedback.Worker.csproj',
+    [Parameter(ParameterSetName = 'Publish')]
     [string]$Configuration = 'Release',
+    [Parameter(ParameterSetName = 'Publish')]
     [string]$RuntimeIdentifier = 'win-x64',
+    [Parameter(ParameterSetName = 'Publish')]
     [string]$Framework = 'net11.0',
+    [Parameter(ParameterSetName = 'Publish')]
+    [Parameter(Mandatory, ParameterSetName = 'Verify')]
     [string]$OutputPath = '',
     [string]$ManifestPath = '',
+    [Parameter(Mandatory, ParameterSetName = 'Verify')]
+    [switch]$Verify,
+    [Parameter(ParameterSetName = 'Publish')]
     [switch]$SkipStartupCheck,
+    [Parameter(ParameterSetName = 'Publish')]
     [switch]$CleanUp
 )
 
@@ -153,6 +166,69 @@ function Get-PublishFileSha256 {
     }
 }
 
+function Get-PublishInventory {
+    param([string]$Directory, [string[]]$ExcludedPaths)
+
+    $rootPath = (Get-Item -LiteralPath (Get-LocalPublishPath $Directory)).FullName
+    $separator = [System.IO.Path]::DirectorySeparatorChar
+    $prefix = $rootPath.TrimEnd($separator) + $separator
+    $pending = [System.Collections.Generic.Stack[string]]::new()
+    $pending.Push($rootPath)
+    $files = [System.Collections.Generic.SortedDictionary[string,System.IO.FileInfo]]::new([StringComparer]::Ordinal)
+    while ($pending.Count -gt 0) {
+        foreach ($item in Get-ChildItem -LiteralPath ($pending.Pop()) -Force) {
+            if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                throw "Publish inventory cannot traverse reparse points: $($item.FullName)"
+            }
+            if ($item.PSIsContainer) {
+                $pending.Push($item.FullName)
+            }
+            elseif ($item.FullName -notin $ExcludedPaths) {
+                $relative = $item.FullName.Substring($prefix.Length).Replace($separator, [char]'/')
+                $files.Add($relative, $item)
+            }
+        }
+    }
+
+    foreach ($entry in $files.GetEnumerator()) {
+        [ordered]@{
+            path = $entry.Key
+            bytes = $entry.Value.Length
+            sha256 = Get-PublishFileSha256 $entry.Value.FullName
+        }
+    }
+}
+
+function Confirm-PublishInventory {
+    param([string]$Directory, [string]$ReceiptPath)
+
+    if (-not (Test-Path -LiteralPath $Directory -PathType Container)) {
+        throw "Publish output directory not found: $Directory"
+    }
+    $receipt = Get-Content -LiteralPath $ReceiptPath -Raw | ConvertFrom-Json
+    if ($receipt.artifactInventoryVersion -ne 1 -or -not $receipt.artifactInventory) {
+        throw 'Publish receipt has an unsupported or empty artifact inventory.'
+    }
+
+    $expected = @($receipt.artifactInventory)
+    $actual = @(Get-PublishInventory -Directory $Directory -ExcludedPaths @($ReceiptPath))
+    if ($expected.Count -ne $actual.Count) {
+        throw "Publish inventory count changed. Expected $($expected.Count), found $($actual.Count)."
+    }
+
+    for ($index = 0; $index -lt $actual.Count; $index++) {
+        $file = $actual[$index]
+        $record = $expected[$index]
+        if ($record.path -cne $file.path -or
+            ($record.bytes -isnot [int] -and $record.bytes -isnot [long]) -or
+            $record.bytes -ne $file.bytes -or $record.sha256 -cne $file.sha256) {
+            throw "Publish inventory differs at $($file.path)."
+        }
+    }
+
+    Write-Output "Verified $($actual.Count) publish files against the supplied receipt."
+}
+
 function Invoke-DisabledStartupProcess {
     param([System.Diagnostics.ProcessStartInfo]$StartInfo, [int]$TimeoutMilliseconds)
 
@@ -202,6 +278,21 @@ function Invoke-DisabledStartupProcess {
     }
 }
 
+if ([string]::IsNullOrWhiteSpace($OutputPath)) {
+    $OutputPath = Join-Path $env:TEMP ('mailer-feedback-worker-publish-{0:N}' -f [guid]::NewGuid())
+}
+$OutputPath = Get-LocalPublishPath $OutputPath
+
+if ([string]::IsNullOrWhiteSpace($ManifestPath)) {
+    $ManifestPath = Join-Path $OutputPath 'publish-manifest.json'
+}
+$ManifestPath = Get-LocalPublishPath $ManifestPath
+
+if ($Verify) {
+    Confirm-PublishInventory -Directory $OutputPath -ReceiptPath $ManifestPath
+    return
+}
+
 $serviceRoot = Split-Path -Parent $PSScriptRoot
 $resolvedProject = if ([System.IO.Path]::IsPathRooted($ProjectPath)) {
     $ProjectPath
@@ -212,16 +303,6 @@ $resolvedProject = if ([System.IO.Path]::IsPathRooted($ProjectPath)) {
 if (-not (Test-Path -LiteralPath $resolvedProject)) {
     throw "Project file not found: $resolvedProject"
 }
-
-if ([string]::IsNullOrWhiteSpace($OutputPath)) {
-    $OutputPath = Join-Path $env:TEMP ('mailer-feedback-worker-publish-{0:N}' -f [guid]::NewGuid())
-}
-$OutputPath = Get-LocalPublishPath $OutputPath
-
-if ([string]::IsNullOrWhiteSpace($ManifestPath)) {
-    $ManifestPath = Join-Path $OutputPath 'publish-manifest.json'
-}
-$ManifestPath = Get-LocalPublishPath $ManifestPath
 
 if (Test-Path -LiteralPath $OutputPath) {
     throw "Publish output already exists: $OutputPath"
@@ -337,6 +418,9 @@ try {
 
     $manifest = [ordered]@{
         story                = 'MLR-0272'
+        artifactInventoryVersion = 1
+        artifactInventory    = @(Get-PublishInventory -Directory $OutputPath -ExcludedPaths @(
+            $ManifestPath, $publishDirectory.MarkerPath))
         publishedAtUtc       = (Get-Date).ToUniversalTime().ToString('O')
         project              = $ProjectPath
         configuration        = $Configuration
