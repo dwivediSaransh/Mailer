@@ -51,6 +51,15 @@ public static class PortalEndpoints
         Task<PortalGrant?> ResolveAsync(ClaimsPrincipal session, CancellationToken cancellationToken);
     }
 
+    public sealed record DomainStatusRead(
+        Guid Id, Scope Scope, string Domain, DomainVerificationStatus Status,
+        DateTimeOffset? LastCheckedAt, DateTimeOffset? VerifiedAt);
+
+    public interface IPortalDomainStatusReader
+    {
+        Task<DomainStatusRead?> ReadAsync(Scope scope, Guid id, CancellationToken cancellationToken);
+    }
+
     public enum SupportCaseState { Open = 1, Investigating, Resolved }
 
     public enum SupportDiagnosis { DeliveryPending = 1, DeliveryReported, ConsentOrSuppression, UsageQuestion }
@@ -143,11 +152,11 @@ public static class PortalEndpoints
         if (!AcceptsQuery(context))
             return BadQuery(context);
         var scope = context.Features.Get<PortalGrant>()!.Scope;
-        var reader = context.RequestServices.GetService<DomainEndpoints.IDomainChallengePort>();
+        var reader = context.RequestServices.GetService<IPortalDomainStatusReader>();
         if (reader is null)
             return Unavailable(context);
 
-        var domain = await reader.GetChallengeAsync(scope, id, cancellationToken);
+        var domain = await reader.ReadAsync(scope, id, cancellationToken);
         if (domain is null || domain.Id != id || domain.Scope != scope)
             return NotFound(context);
 
@@ -158,7 +167,7 @@ public static class PortalEndpoints
             status = domain.Status.ToString().ToLowerInvariant(),
             domain.LastCheckedAt,
             domain.VerifiedAt,
-            // The existing challenge port has no authoritative drift/route read.
+            // The verification status does not establish DNS drift or route state.
             driftDetected = (bool?)null,
             routeDisabled = (bool?)null,
         });
