@@ -1,5 +1,7 @@
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import { ActivatedRoute, RouterLink, Routes } from '@angular/router';
+import { DomainStatusComponent } from './domain-status.component';
+import { UsageComponent } from './usage.component';
 
 @Component({
   imports: [RouterLink],
@@ -21,20 +23,20 @@ class PortalSectionComponent {
 }
 
 export const portalSections = [
-  { path: '', label: 'Overview' },
-  { path: 'domains', label: 'Domains' },
-  { path: 'events', label: 'Delivery log' },
-  { path: 'usage', label: 'Usage' },
-  { path: 'suppressions', label: 'Suppressions' },
-  { path: 'support', label: 'Support' },
+  { path: '', label: 'Overview', component: PortalSectionComponent },
+  { path: 'domains', label: 'Domains', component: DomainStatusComponent },
+  { path: 'events', label: 'Delivery log', component: PortalSectionComponent },
+  { path: 'usage', label: 'Usage', component: UsageComponent },
+  { path: 'suppressions', label: 'Suppressions', component: PortalSectionComponent },
+  { path: 'support', label: 'Support', component: PortalSectionComponent },
 ] as const;
 
 export const routes: Routes = [
-  ...portalSections.map(({ path, label }) => ({
+  ...portalSections.map(({ path, label, component }) => ({
     path,
     title: `${label} | Mailer`,
     data: { heading: label },
-    component: PortalSectionComponent,
+    component,
   })),
   { path: '**', redirectTo: '' },
 ];
