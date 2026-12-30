@@ -3523,13 +3523,13 @@
   "MLR-0174": {
     "Issue Type": "Story",
     "kind": "Story",
-    "Entry Gate": "INTERNAL_HARDENING_SCOPE",
+    "Entry Gate": "MAILER_LOCAL_PORTAL_SECURITY_20261230",
     "requiresScopeSplit": false,
     "plannedFiles": [
       "autopilot/projects/mailer/backend/evidence/SecurityGate.md"
     ],
-    "executionQueue": "held",
-    "executionApproved": false,
+    "executionQueue": "backend",
+    "executionApproved": true,
     "parentV3": "08.03",
     "wave": "W4a",
     "roleId": "A08",
@@ -3537,7 +3537,7 @@
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0174.md",
     "testCommand": "Run git diff --check; inspect the exact artifact against listed inputs/criterion; record actual source/decision/evidence references. Independent reviewer verifies claims; no placeholder approval.",
     "lastParentUnit": true,
-    "operatorOnly": true
+    "operatorOnly": false
   },
   "MLR-0175": {
     "Issue Type": "Story",
@@ -4020,13 +4020,13 @@
   "MLR-0199": {
     "Issue Type": "Story",
     "kind": "Story",
-    "Entry Gate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+    "Entry Gate": "MAILER_LOCAL_PORTAL_SECURITY_20261230",
     "requiresScopeSplit": false,
     "plannedFiles": [
       "autopilot/projects/mailer/backend/docs/PublicDeveloperQuickstart.md"
     ],
-    "executionQueue": "held",
-    "executionApproved": false,
+    "executionQueue": "backend",
+    "executionApproved": true,
     "parentV3": "10.03",
     "wave": "W5",
     "roleId": "A10",
@@ -4034,7 +4034,7 @@
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0199.md",
     "testCommand": "Run git diff --check; inspect the exact artifact against listed inputs/criterion; record actual source/decision/evidence references. Independent reviewer verifies claims; no placeholder approval.",
     "lastParentUnit": true,
-    "operatorOnly": true
+    "operatorOnly": false
   },
   "MLR-0200": {
     "Issue Type": "Story",
@@ -4121,13 +4121,13 @@
   "MLR-0204": {
     "Issue Type": "Story",
     "kind": "Story",
-    "Entry Gate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+    "Entry Gate": "MAILER_LOCAL_PORTAL_SECURITY_20261230",
     "requiresScopeSplit": false,
     "plannedFiles": [
       "autopilot/projects/mailer/backend/architecture/CustomerPortalPlan.md"
     ],
-    "executionQueue": "held",
-    "executionApproved": false,
+    "executionQueue": "backend",
+    "executionApproved": true,
     "parentV3": "10.06",
     "wave": "W5",
     "roleId": "A10",
@@ -4135,19 +4135,20 @@
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0204.md",
     "testCommand": "Run git diff --check; inspect the exact artifact against listed inputs/criterion; record actual source/decision/evidence references. Independent reviewer verifies claims; no placeholder approval.",
     "lastParentUnit": false,
-    "operatorOnly": true
+    "operatorOnly": false
   },
   "MLR-0205": {
     "Issue Type": "Story",
     "kind": "Story",
-    "Entry Gate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+    "Entry Gate": "MAILER_LOCAL_PORTAL_SECURITY_20261230",
     "requiresScopeSplit": false,
     "plannedFiles": [
       "services/mailer/src/Mailer.Api/Endpoints/PortalEndpoints.cs",
-      "services/mailer/tests/Mailer.Tests/PortalEndpointTests.cs"
+      "services/mailer/tests/Mailer.Tests/PortalEndpointTests.cs",
+      "services/mailer/src/Mailer.Api/Program.cs"
     ],
-    "executionQueue": "held",
-    "executionApproved": false,
+    "executionQueue": "backend",
+    "executionApproved": true,
     "parentV3": "10.06",
     "wave": "W5",
     "roleId": "A10",
@@ -4155,7 +4156,7 @@
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0205.md",
     "testCommand": "From services/mailer: dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~PortalEndpointTests\" ; require at least one matching test and exit 0. Run dotnet build Mailer.sln for changed project refs.",
     "lastParentUnit": false,
-    "operatorOnly": true
+    "operatorOnly": false
   },
   "MLR-0206": {
     "Issue Type": "Story",
