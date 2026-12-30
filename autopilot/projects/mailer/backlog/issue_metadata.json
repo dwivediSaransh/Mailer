@@ -5866,5 +5866,109 @@
     "testCommand": "Run CustomerOnboardingTests and ArchitectureDependencyTests using the isolated fixture; build Mailer.sln.",
     "lastParentUnit": false,
     "operatorOnly": false
+  },
+  "MLR-0290": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Persistence.PostgreSql/Migrations/020_portal_session_selections.sql",
+      "services/mailer/src/Mailer.Persistence.PostgreSql/PortalSessionSelectionStore.cs",
+      "services/mailer/tests/Mailer.Tests/PortalSessionSelectionStoreTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W5",
+    "roleId": "A01",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0290.md",
+    "testCommand": "Run PortalSessionSelectionStoreTests and ArchitectureDependencyTests on the isolated PostgreSQL fixture; build Mailer.sln.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0291": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Api/Program.cs",
+      "services/mailer/src/Mailer.Api/Endpoints/PortalEndpoints.cs",
+      "services/mailer/src/Mailer.Api/Hosting/PostgresPortalGrantResolver.cs",
+      "services/mailer/tests/Mailer.Tests/PortalEndpointTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W5",
+    "roleId": "A01",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0291.md",
+    "testCommand": "Run PortalEndpointTests, PortalSessionSelectionStoreTests, CustomerOnboardingTests and ArchitectureDependencyTests; build Mailer.sln.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0292": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Persistence.PostgreSql/Migrations/forward-migrations.json",
+      "services/mailer/tests/Mailer.Tests/ForwardMigrationManifestTests.cs",
+      "services/mailer/tests/Mailer.Tests/IntakeMigrationTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W5",
+    "roleId": "A01",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0292.md",
+    "testCommand": "Run ForwardMigrationManifestTests and ArchitectureDependencyTests, then build Mailer.sln.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0293": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/scripts/publish-feedback-worker.ps1",
+      "services/mailer/tests/Mailer.Tests/SesFeedbackWorkerTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W5",
+    "roleId": "A01",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0293.md",
+    "testCommand": "Run the focused Windows feedback publisher negative and positive rehearsal tests; build Mailer.sln.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0294": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/scripts/publish-feedback-worker.ps1",
+      "services/mailer/tests/Mailer.Tests/SesFeedbackWorkerTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W5",
+    "roleId": "A01",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0294.md",
+    "testCommand": "Run focused Windows PublishFeedbackWorkerScript and ArchitectureDependencyTests without inherited build node overrides; build Mailer.sln.",
+    "lastParentUnit": false,
+    "operatorOnly": false
   }
 }

@@ -113,6 +113,12 @@ if (portalEnabled &&
 {
     PostgresPortalSupportReader.Register(builder.Services, supportConnection);
 }
+if (portalEnabled &&
+    builder.Configuration.GetConnectionString("MailerPortalAuthorizationRead") is { } portalAuthorizationConnection &&
+    !string.IsNullOrWhiteSpace(portalAuthorizationConnection))
+{
+    PostgresPortalGrantResolver.Register(builder.Services, portalAuthorizationConnection);
+}
 
 var app = builder.Build();
 

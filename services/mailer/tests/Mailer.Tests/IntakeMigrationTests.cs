@@ -225,7 +225,7 @@ public sealed class IntakeMigrationFixture : IAsyncLifetime
     public string ReadMigration(string fileName) =>
         File.ReadAllText(Path.Combine(FindMigrationsDirectory(), fileName));
 
-    private static string FindMigrationsDirectory()
+    internal static string FindMigrationsDirectory()
     {
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
         {
