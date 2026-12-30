@@ -62,6 +62,55 @@ public sealed class ArchitectureSchemaTests
     private const string ContractsSnapshot = "7fd2aaa55bce8704f4032438a622e9870dd97550926f1ebe1cc5cb70efa2ff03";
     private const string PortsSnapshot = "41198fdd783a1beea4c4a0d3e17ebd7c906645a988b053f742576f07263cb8f3";
 
+    // These additions must exist without changing the original MLR-0092 schema baselines.
+    private static readonly string[] ApprovedDomainAdditions =
+    [
+        "Mailer.Domain.Billing.ChargeDecision",
+        "Mailer.Domain.Billing.OverageMeter",
+        "Mailer.Domain.Billing.PriceVersion",
+        "Mailer.Domain.Billing.UsageCharge",
+        "Mailer.Domain.Consent.ConsentRecord",
+        "Mailer.Domain.Consent.ConsentSourceKind",
+        "Mailer.Domain.Consent.ConsentStatus",
+        "Mailer.Domain.Consent.PreferenceVersion",
+        "Mailer.Domain.Customers.CustomerOnboardingMode",
+        "Mailer.Domain.Customers.CustomerProject",
+        "Mailer.Domain.Customers.CustomerProjectRole",
+        "Mailer.Domain.Customers.CustomerProjectState",
+        "Mailer.Domain.Customers.CustomerRole",
+        "Mailer.Domain.Customers.CustomerRoleStatus",
+        "Mailer.Domain.Dispatch.DeadLetterReasonCode",
+        "Mailer.Domain.Dispatch.DeadLetterRecord",
+        "Mailer.Domain.Suppression.SuppressionReason",
+        "Mailer.Domain.Suppression.SuppressionRecord",
+        "Mailer.Domain.Suppression.SuppressionScopeKind",
+        "Mailer.Domain.Tenancy.DomainChallenge",
+        "Mailer.Domain.Tenancy.DomainVerificationStatus",
+        "Mailer.Domain.Usage.BillingUnitBasis",
+        "Mailer.Domain.Usage.TransportEffort",
+        "Mailer.Domain.Usage.TransportUsageFact",
+        "Mailer.Domain.Usage.UsageCategory",
+        "Mailer.Domain.Usage.UsageFact",
+        "Mailer.Domain.Usage.UsageSummary",
+    ];
+
+    private static readonly string[] ApprovedContractsAdditions =
+    [
+        "Mailer.Contracts.BatchContractInvariants",
+        "Mailer.Contracts.BatchItemErrorDto",
+        "Mailer.Contracts.BatchItemOutcomeDto",
+        "Mailer.Contracts.BatchItemStatus",
+        "Mailer.Contracts.BatchLimits",
+        "Mailer.Contracts.BatchMessageIntakeDto",
+        "Mailer.Contracts.BatchMessageItemDto",
+        "Mailer.Contracts.BatchMessageResultDto",
+        "Mailer.Contracts.SignedWebhookPayload",
+        "Mailer.Contracts.WebhookEvent",
+        "Mailer.Contracts.WebhookEventInvariants",
+        "Mailer.Contracts.WebhookEventSchemaVersion",
+        "Mailer.Contracts.WebhookSignatureHeaders",
+    ];
+
     private static readonly HashSet<string> ExpectedDeliveryProperties = new(StringComparer.Ordinal)
     {
         "eventId",
@@ -142,41 +191,11 @@ public sealed class ArchitectureSchemaTests
     [Fact]
     public void Neutral_core_schema_snapshot_is_stable()
     {
-        // Additive compatibility proof: preserve the unchanged MLR-0092 Domain, Contracts, and Ports
-        // baseline hashes while requiring every approved literal addition to exist.
-        string[] approvedDomainAdditions =
-        [
-            "Mailer.Domain.Suppression.SuppressionReason",
-            "Mailer.Domain.Suppression.SuppressionRecord",
-            "Mailer.Domain.Suppression.SuppressionScopeKind",
-            "Mailer.Domain.Dispatch.DeadLetterReasonCode",
-            "Mailer.Domain.Dispatch.DeadLetterRecord",
-            "Mailer.Domain.Consent.ConsentRecord",
-            "Mailer.Domain.Consent.ConsentSourceKind",
-            "Mailer.Domain.Consent.ConsentStatus",
-            "Mailer.Domain.Consent.PreferenceVersion",
-            "Mailer.Domain.Usage.UsageCategory",
-            "Mailer.Domain.Usage.UsageFact",
-            "Mailer.Domain.Usage.UsageSummary"
-        ];
-
-        string[] approvedContractsAdditions =
-        [
-            "Mailer.Contracts.BatchContractInvariants",
-            "Mailer.Contracts.BatchItemErrorDto",
-            "Mailer.Contracts.BatchItemOutcomeDto",
-            "Mailer.Contracts.BatchItemStatus",
-            "Mailer.Contracts.BatchLimits",
-            "Mailer.Contracts.BatchMessageIntakeDto",
-            "Mailer.Contracts.BatchMessageItemDto",
-            "Mailer.Contracts.BatchMessageResultDto"
-        ];
-
         string[] domainTypes = ExportedTypes("Mailer.Domain").ToArray();
         string[] contractsTypes = ExportedTypes("Mailer.Contracts").ToArray();
 
-        AssertAdditiveSnapshot(domainTypes, approvedDomainAdditions, DomainSnapshot, "Mailer.Domain");
-        AssertAdditiveSnapshot(contractsTypes, approvedContractsAdditions, ContractsSnapshot, "Mailer.Contracts");
+        AssertAdditiveSnapshot(domainTypes, ApprovedDomainAdditions, DomainSnapshot, "Mailer.Domain");
+        AssertAdditiveSnapshot(contractsTypes, ApprovedContractsAdditions, ContractsSnapshot, "Mailer.Contracts");
         AssertSnapshot(LoadAssembly("Mailer.Ports"), PortsSnapshot);
 
         // The loaded surface is real: key neutral schema types are present.
@@ -189,28 +208,12 @@ public sealed class ArchitectureSchemaTests
     [Fact]
     public void Additive_schema_snapshot_controls_reject_extra_missing_baseline_and_missing_approved_types()
     {
-        string[] approvedDomainAdditions =
-        [
-            "Mailer.Domain.Suppression.SuppressionReason",
-            "Mailer.Domain.Suppression.SuppressionRecord",
-            "Mailer.Domain.Suppression.SuppressionScopeKind",
-            "Mailer.Domain.Dispatch.DeadLetterReasonCode",
-            "Mailer.Domain.Dispatch.DeadLetterRecord",
-            "Mailer.Domain.Consent.ConsentRecord",
-            "Mailer.Domain.Consent.ConsentSourceKind",
-            "Mailer.Domain.Consent.ConsentStatus",
-            "Mailer.Domain.Consent.PreferenceVersion",
-            "Mailer.Domain.Usage.UsageCategory",
-            "Mailer.Domain.Usage.UsageFact",
-            "Mailer.Domain.Usage.UsageSummary"
-        ];
-
         string[] currentDomainTypes = ExportedTypes("Mailer.Domain").ToArray();
 
         // 1. Unknown extra type must be rejected (baseline hash mismatch).
         string[] withUnknownExtra = currentDomainTypes.Append("Mailer.Domain.Unapproved.UnexpectedType").ToArray();
         var extraFailure = Assert.Throws<InvalidOperationException>(() =>
-            AssertAdditiveSnapshot(withUnknownExtra, approvedDomainAdditions, DomainSnapshot, "Mailer.Domain"));
+            AssertAdditiveSnapshot(withUnknownExtra, ApprovedDomainAdditions, DomainSnapshot, "Mailer.Domain"));
         Assert.Contains("baseline snapshot changed", extraFailure.Message, StringComparison.Ordinal);
 
         // 2. Missing original baseline type must be rejected (baseline hash mismatch).
@@ -218,7 +221,7 @@ public sealed class ArchitectureSchemaTests
             .Where(name => !string.Equals(name, "Mailer.Domain.Messages.Message", StringComparison.Ordinal))
             .ToArray();
         var missingBaselineFailure = Assert.Throws<InvalidOperationException>(() =>
-            AssertAdditiveSnapshot(withoutBaselineType, approvedDomainAdditions, DomainSnapshot, "Mailer.Domain"));
+            AssertAdditiveSnapshot(withoutBaselineType, ApprovedDomainAdditions, DomainSnapshot, "Mailer.Domain"));
         Assert.Contains("baseline snapshot changed", missingBaselineFailure.Message, StringComparison.Ordinal);
 
         // 3. Missing approved addition must be rejected.
@@ -226,7 +229,7 @@ public sealed class ArchitectureSchemaTests
             .Where(name => !string.Equals(name, "Mailer.Domain.Usage.UsageSummary", StringComparison.Ordinal))
             .ToArray();
         var missingApprovedFailure = Assert.Throws<InvalidOperationException>(() =>
-            AssertAdditiveSnapshot(withoutApprovedAddition, approvedDomainAdditions, DomainSnapshot, "Mailer.Domain"));
+            AssertAdditiveSnapshot(withoutApprovedAddition, ApprovedDomainAdditions, DomainSnapshot, "Mailer.Domain"));
         Assert.Contains("Mailer.Domain.Usage.UsageSummary", missingApprovedFailure.Message, StringComparison.Ordinal);
     }
 
