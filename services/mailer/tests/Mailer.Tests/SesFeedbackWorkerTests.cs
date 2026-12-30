@@ -438,6 +438,28 @@ public sealed class SesFeedbackWorkerTests : IClassFixture<IntakeMigrationFixtur
             Assert.Equal("win-x64", root.GetProperty("runtimeIdentifier").GetString());
             Assert.Equal("framework-dependent", root.GetProperty("deploymentMode").GetString());
             Assert.False(root.GetProperty("selfContained").GetBoolean());
+            var git = new ProcessStartInfo
+            {
+                FileName = "git.exe",
+                WorkingDirectory = serviceRoot,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            foreach (var argument in new[] { "--no-replace-objects", "rev-parse", "HEAD", "HEAD^{tree}" })
+                git.ArgumentList.Add(argument);
+            var observedGit = await RunPublisherProbeAsync(git, TimeSpan.FromSeconds(15));
+            Assert.True(observedGit.ExitCode == 0, observedGit.Stderr);
+            var ids = observedGit.Stdout.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+            Assert.Equal(2, ids.Length);
+            var source = root.GetProperty("source");
+            Assert.Equal("local-rehearsal", source.GetProperty("observation").GetString());
+            Assert.True(source.GetProperty("available").GetBoolean());
+            Assert.Equal(ids[0], source.GetProperty("commit").GetString());
+            Assert.Equal(ids[1], source.GetProperty("tree").GetString());
+            Assert.Equal("services/mailer/src/Mailer.Feedback.Worker/Mailer.Feedback.Worker.csproj",
+                source.GetProperty("projectRelativePath").GetString());
 
             JsonElement prereq = root.GetProperty("runtimePrerequisite");
             Assert.Equal("net11.0", prereq.GetProperty("tfm").GetString());
@@ -751,6 +773,109 @@ public sealed class SesFeedbackWorkerTests : IClassFixture<IntakeMigrationFixtur
         finally
         {
             File.Delete(pidFile);
+        }
+    }
+
+    [Fact]
+    public async Task PublishFeedbackWorkerScript_ObservesActualLocalGitWithoutLeakingOriginCredentials()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var serviceRoot = FindMailerServiceRoot();
+        var tempRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
+        var scratch = Path.Combine(tempRoot, $"mailer-publish-source-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(scratch);
+        const string probe = """
+            $ErrorActionPreference = 'Stop'
+            $tokens = $null
+            $errors = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+                $env:MAILER_PUBLISH_SCRIPT, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -ne 0) { throw 'Publisher script has parse errors.' }
+            foreach ($name in @('Get-LocalPublishPath', 'Get-PublishPathSpelling', 'Get-ObservedGitOutput',
+                               'Get-ObservedGitOrigin', 'Get-PublishSourceSnapshot', 'Confirm-PublishSource')) {
+                $function = $ast.Find({
+                    param($node)
+                    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+                }, $true)
+                . ([scriptblock]::Create($function.Extent.Text))
+            }
+            $repo = Join-Path $env:MAILER_PUBLISH_SOURCE_FIXTURE 'repo'
+            $outside = Join-Path $env:MAILER_PUBLISH_SOURCE_FIXTURE 'outside'
+            $null = New-Item -ItemType Directory -Path $repo
+            $null = New-Item -ItemType Directory -Path $outside
+            $project = Join-Path $repo 'fixture.csproj'
+            $unknown = Join-Path $outside 'fixture.csproj'
+            [IO.File]::WriteAllText($project, '<Project/>')
+            [IO.File]::WriteAllText($unknown, '<Project/>')
+            $git = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
+            function Invoke-FixtureGit {
+                param([string[]]$Arguments)
+                $command = Get-ObservedGitOutput $git $repo $Arguments
+                if ($command.ExitCode -ne 0) { throw 'Disposable Git fixture failed.' }
+            }
+            Invoke-FixtureGit @('init', '--quiet', '-b', 'rehearsal-fixture')
+            Invoke-FixtureGit @('remote', 'add', 'origin', 'https://fixture-user:fixture-value@example.invalid/group/repo.git?private=fixture-query')
+            Invoke-FixtureGit @('add', 'fixture.csproj')
+            Invoke-FixtureGit @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'fixture')
+            $env:GIT_DIR = Join-Path $outside '.git'
+            $before = Get-PublishSourceSnapshot $project
+            if (-not $before.available -or -not $before.clean -or $before.branch -ne 'rehearsal-fixture' -or
+                $before.origin -cne 'https://example.invalid/group/repo.git' -or $before.projectRelativePath -ne 'fixture.csproj') {
+                throw 'Observed Git identity was unexpectedly missing, redirected or unsanitized.'
+            }
+            if ($env:GIT_DIR -ne (Join-Path $outside '.git')) { throw 'Git override was not restored.' }
+            if ((Get-PublishSourceSnapshot $unknown).available) { throw 'An outside-Git project gained provenance.' }
+            Remove-Item Env:GIT_DIR
+            [IO.File]::AppendAllText($project, ' ')
+            $dirty = Confirm-PublishSource $before (Get-PublishSourceSnapshot $project)
+            if (-not $dirty.worktreeCleanBefore -or $dirty.worktreeCleanAfter -or $dirty.observation -ne 'local-rehearsal') {
+                throw 'Modified worktree status was not reflected honestly.'
+            }
+            Invoke-FixtureGit @('add', 'fixture.csproj')
+            Invoke-FixtureGit @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'changed')
+            try {
+                $null = Confirm-PublishSource $before (Get-PublishSourceSnapshot $project)
+                throw 'Known source change was accepted.'
+            }
+            catch {
+                if ($_.Exception.Message -notmatch '^Git source identity changed') { throw }
+            }
+            Write-Output 'Observed local Git source verified'
+            """;
+        try
+        {
+            var startInfo = CreatePowerShellStartInfo(serviceRoot);
+            startInfo.ArgumentList.Add("-EncodedCommand");
+            startInfo.ArgumentList.Add(Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(probe)));
+            startInfo.Environment["MAILER_PUBLISH_SCRIPT"] = Path.Combine(serviceRoot, "scripts", "publish-feedback-worker.ps1");
+            startInfo.Environment["MAILER_PUBLISH_SOURCE_FIXTURE"] = scratch;
+            foreach (var key in new[] { "GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS" })
+                startInfo.Environment.Remove(key);
+            var (exitCode, stdout, stderr) = await RunPublisherProbeAsync(startInfo, TimeSpan.FromSeconds(30));
+            Assert.True(exitCode == 0, stdout + "\n" + stderr);
+            Assert.Contains("Observed local Git source verified", stdout);
+            Assert.DoesNotContain("fixture-value", stdout + stderr);
+            Assert.DoesNotContain("fixture-query", stdout + stderr);
+        }
+        finally
+        {
+            if (Directory.Exists(scratch) && Path.GetDirectoryName(Path.GetFullPath(scratch)) == tempRoot)
+            {
+                var enumeration = new EnumerationOptions
+                {
+                    RecurseSubdirectories = true,
+                    AttributesToSkip = FileAttributes.ReparsePoint,
+                };
+                foreach (var file in Directory.EnumerateFiles(scratch, "*", enumeration))
+                {
+                    var attributes = File.GetAttributes(file);
+                    if ((attributes & FileAttributes.ReadOnly) != 0)
+                        File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+                }
+                Directory.Delete(scratch, recursive: true);
+            }
         }
     }
 

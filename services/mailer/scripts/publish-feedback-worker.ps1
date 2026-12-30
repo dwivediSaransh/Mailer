@@ -332,6 +332,114 @@ function Invoke-DisabledStartupProcess {
     }
 }
 
+function Get-ObservedGitOutput {
+    param([string]$Git, [string]$Directory, [string[]]$Arguments)
+
+    # Windows PowerShell treats native stderr as an error record even when it is redirected.
+    $ErrorActionPreference = 'Continue'
+    $lines = @(& $Git --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $Directory @Arguments 2>$null)
+    return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Lines = $lines }
+}
+
+function Get-ObservedGitOrigin {
+    param([string]$Origin)
+
+    $uri = $null
+    if ([uri]::TryCreate($Origin, [UriKind]::Absolute, [ref]$uri) -and
+        $uri.Scheme -in @('https', 'http', 'ssh') -and $uri.Host -and
+        $uri.AbsolutePath -cmatch '\A/[A-Za-z0-9._/-]+\z') {
+        $parts = [UriComponents]::SchemeAndServer -bor [UriComponents]::Path
+        return $uri.GetComponents($parts, [UriFormat]::UriEscaped)
+    }
+    if ($Origin -cmatch '\A[A-Za-z0-9._-]+@([A-Za-z0-9.-]+):([A-Za-z0-9._/-]+)\z') {
+        return "ssh://$($Matches[1])/$($Matches[2].TrimStart('/'))"
+    }
+    return $null
+}
+
+function Get-PublishSourceSnapshot {
+    param([string]$Project)
+
+    $git = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $unknown = [ordered]@{ available = $false }
+    if ($null -eq $git) {
+        return $unknown
+    }
+    $projectPath = Get-PublishPathSpelling $Project
+    $directory = [System.IO.Path]::GetDirectoryName($projectPath)
+    $localVariables = Get-ObservedGitOutput $git.Source $directory @('rev-parse', '--local-env-vars')
+    if ($localVariables.ExitCode -ne 0) {
+        throw 'Could not determine Git repository overrides for source observation.'
+    }
+
+    $environment = @{}
+    try {
+        foreach ($name in @($localVariables.Lines + @('GIT_NAMESPACE', 'GIT_CEILING_DIRECTORIES') | Select-Object -Unique)) {
+            if ($name -notmatch '\AGIT_[A-Z0-9_]+\z') { continue }
+            $environment[$name] = [Environment]::GetEnvironmentVariable($name)
+            [Environment]::SetEnvironmentVariable($name, $null, [EnvironmentVariableTarget]::Process)
+        }
+        $top = Get-ObservedGitOutput $git.Source $directory @('rev-parse', '--show-toplevel')
+        if ($top.ExitCode -ne 0 -or $top.Lines.Count -ne 1) {
+            return $unknown
+        }
+        $repo = Get-PublishPathSpelling $top.Lines[0]
+        $prefix = $repo.TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+        if (-not $projectPath.StartsWith($prefix, [StringComparison]::Ordinal)) {
+            throw 'The publish project is outside its observed Git repository.'
+        }
+
+        $head = Get-ObservedGitOutput $git.Source $repo @('rev-parse', '--verify', 'HEAD^{commit}')
+        if ($head.ExitCode -ne 0 -or $head.Lines.Count -ne 1) {
+            return $unknown
+        }
+        $revision = $head.Lines[0]
+        $tree = Get-ObservedGitOutput $git.Source $repo @('rev-parse', '--verify', ($revision + '^{tree}'))
+        $branch = Get-ObservedGitOutput $git.Source $repo @('symbolic-ref', '--quiet', '--short', 'HEAD')
+        $origin = Get-ObservedGitOutput $git.Source $repo @('config', '--local', '--no-includes', '--get', 'remote.origin.url')
+        $status = Get-ObservedGitOutput $git.Source $repo @('status', '--porcelain=v1', '--untracked-files=normal', '--ignore-submodules=none')
+        if ($tree.ExitCode -ne 0 -or $tree.Lines.Count -ne 1 -or $status.ExitCode -ne 0) {
+            throw 'Could not determine the observed Git tree or worktree state.'
+        }
+        return [ordered]@{
+            available = $true
+            projectRelativePath = $projectPath.Substring($prefix.Length).Replace('\', '/')
+            commit = $revision
+            tree = $tree.Lines[0]
+            branch = if ($branch.ExitCode -eq 0) { $branch.Lines[0] } else { $null }
+            origin = if ($origin.ExitCode -eq 0) { Get-ObservedGitOrigin $origin.Lines[0] } else { $null }
+            clean = ($status.Lines.Count -eq 0)
+        }
+    }
+    finally {
+        foreach ($name in $environment.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $environment[$name], [EnvironmentVariableTarget]::Process)
+        }
+    }
+}
+
+function Confirm-PublishSource {
+    param([System.Collections.IDictionary]$Before, [System.Collections.IDictionary]$After)
+
+    foreach ($field in @('available', 'projectRelativePath', 'commit', 'tree', 'branch', 'origin')) {
+        if (-not [string]::Equals([string]$Before[$field], [string]$After[$field], [StringComparison]::Ordinal)) {
+            throw 'Git source identity changed during publish or startup rehearsal.'
+        }
+    }
+
+    return [ordered]@{
+        observation = 'local-rehearsal'
+        available = $After.available
+        projectRelativePath = $After.projectRelativePath
+        commit = $After.commit
+        tree = $After.tree
+        branch = $After.branch
+        origin = $After.origin
+        worktreeCleanBefore = $Before.clean
+        worktreeCleanAfter = $After.clean
+    }
+}
+
 if ([string]::IsNullOrWhiteSpace($OutputPath)) {
     $OutputPath = Join-Path $env:TEMP ('mailer-feedback-worker-publish-{0:N}' -f [guid]::NewGuid())
 }
@@ -365,6 +473,7 @@ if ($ManifestPath -eq $OutputPath -or (Test-Path -LiteralPath $ManifestPath)) {
     throw "Publish manifest destination is already in use: $ManifestPath"
 }
 
+$sourceBefore = Get-PublishSourceSnapshot $resolvedProject
 $publishDirectory = $null
 $startupDirectory = $null
 try {
@@ -470,6 +579,7 @@ try {
         }
     }
 
+    $source = Confirm-PublishSource -Before $sourceBefore -After (Get-PublishSourceSnapshot $resolvedProject)
     $manifest = [ordered]@{
         story                = 'MLR-0272'
         artifactInventoryVersion = 1
@@ -482,6 +592,7 @@ try {
         project              = $ProjectPath
         configuration        = $Configuration
         framework            = $Framework
+        source               = $source
         runtimeIdentifier    = $RuntimeIdentifier
         deploymentMode       = 'framework-dependent'
         selfContained        = $false
