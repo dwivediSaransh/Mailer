@@ -47,6 +47,7 @@ public sealed class PortalEndpointTests
         using var http = factory.CreateClient();
         Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync(BasePath + "/usage")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync(BasePath + "/suppressions")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync(BasePath + $"/support/cases/{Guid.NewGuid():D}")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await http.GetAsync("/health")).StatusCode);
     }
 
@@ -232,7 +233,7 @@ public sealed class PortalEndpointTests
     internal static WebApplicationFactory<Program> Host(
         Fixture? fixture, string? suppressionReadConnection = null, string? eventReadConnection = null,
         bool enableCoreEventFixture = false, string? domainReadConnection = null,
-        string? usageReadConnection = null) =>
+        string? usageReadConnection = null, string? supportConnection = null) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseSetting("Mailer:Endpoints:PortalEnabled", "true");
@@ -244,6 +245,8 @@ public sealed class PortalEndpointTests
                 builder.UseSetting("ConnectionStrings:MailerPortalDomainRead", domainReadConnection);
             if (usageReadConnection is not null)
                 builder.UseSetting("ConnectionStrings:MailerPortalUsageRead", usageReadConnection);
+            if (supportConnection is not null)
+                builder.UseSetting("ConnectionStrings:MailerPortalSupport", supportConnection);
             if (fixture is null)
                 return;
 
@@ -253,7 +256,8 @@ public sealed class PortalEndpointTests
                 services.AddAuthentication().AddScheme<AuthenticationSchemeOptions, FixtureSession>(SessionScheme, _ => { });
                 services.AddSingleton<IApiCredentialLookup>(fixture);
                 services.AddSingleton<IPortalGrantResolver>(fixture);
-                services.AddSingleton<IPortalSupportReader>(fixture);
+                if (supportConnection is null)
+                    services.AddSingleton<IPortalSupportReader>(fixture);
                 services.AddSingleton<DomainEndpoints.IDomainChallengePort>(fixture);
                 if (domainReadConnection is null)
                     services.AddSingleton<IPortalDomainStatusReader>(fixture);
@@ -373,6 +377,80 @@ public sealed class PortalEndpointTests
 
 public sealed class PostgresPortalEndpointTests(IntakeMigrationFixture database) : IClassFixture<IntakeMigrationFixture>
 {
+    [Fact]
+    public async Task SupportRouteReturnsOnlyTheAssignedCaseWithACommittedAudit()
+    {
+        await database.ResetAsync();
+        await database.ExecuteAsync(database.ReadMigration("019_portal_support_cases.sql"));
+        await database.ExecuteAsync("""
+            INSERT INTO mailer_portal_support_cases (id, tenant_id, app_id, assigned_actor_id, state, diagnosis)
+            VALUES ('32000000-0000-4000-8000-000000000001', 'acme', 'billing', 'fixture-operator', 2, 3);
+            """);
+
+        static Scope Project(string tenant) =>
+            Scope.Create(TenantId.Create(tenant), AppId.Create("billing"), StreamId.Create("transactional"));
+        var grant = new PortalGrant(Project("acme"), "fixture-operator", IsSupportOperator: true);
+        var auth = new PortalEndpointTests.Fixture { Authenticated = false, Grant = grant };
+        using var host = PortalEndpointTests.Host(auth, supportConnection: database.ConnectionString);
+        using var http = host.CreateClient();
+        const string endpoint = BasePath + "/support/cases/32000000-0000-4000-8000-000000000001";
+        using var anonymous = await http.GetAsync(endpoint);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        auth.Authenticated = true;
+        auth.Grant = new PortalGrant(grant.Scope, grant.ActorId, CustomerProjectRole.Viewer);
+        using var member = await http.GetAsync(endpoint);
+        Assert.Equal(HttpStatusCode.Forbidden, member.StatusCode);
+        Assert.Equal(0, await database.ScalarAsync<long>("SELECT COUNT(*) FROM mailer_portal_support_access;"));
+
+        auth.Grant = grant;
+        using var available = await http.GetAsync(endpoint);
+        Assert.Equal(HttpStatusCode.OK, available.StatusCode);
+        using var projection = JsonDocument.Parse(await available.Content.ReadAsStringAsync());
+        Assert.Equal("32000000-0000-4000-8000-000000000001", projection.RootElement.GetProperty("id").GetString());
+        Assert.Equal(nameof(SupportCaseState.Investigating), projection.RootElement.GetProperty("state").GetString());
+        Assert.Equal(nameof(SupportDiagnosis.ConsentOrSuppression), projection.RootElement.GetProperty("diagnosis").GetString());
+        Assert.Equal(3, projection.RootElement.EnumerateObject().Count());
+        Assert.Equal(1, await database.ScalarAsync<long>("""
+            SELECT COUNT(*) FROM mailer_portal_support_access
+            WHERE tenant_id = 'acme' AND app_id = 'billing' AND actor_id = 'fixture-operator';
+            """));
+
+        auth.Grant = grant with { Scope = Project("globex") };
+        using var foreign = await http.GetAsync(endpoint);
+        auth.Grant = grant with { ActorId = "another-operator" };
+        using var unassigned = await http.GetAsync(endpoint);
+        auth.Grant = grant;
+        using var absent = await http.GetAsync(BasePath + $"/support/cases/{Guid.NewGuid():D}");
+        Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+        Assert.Equal(absent.StatusCode, unassigned.StatusCode);
+        Assert.Equal(absent.StatusCode, foreign.StatusCode);
+        Assert.Equal(1, await database.ScalarAsync<long>("SELECT COUNT(*) FROM mailer_portal_support_access;"));
+
+        await database.ExecuteAsync("""
+            ALTER TABLE mailer_portal_support_access
+            ADD CONSTRAINT ck_fixture_reject_support_access CHECK (false) NOT VALID;
+            """);
+        try
+        {
+            using var auditFailure = await http.GetAsync(endpoint);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, auditFailure.StatusCode);
+            Assert.DoesNotContain("ck_fixture_reject_support_access", await auditFailure.Content.ReadAsStringAsync());
+            Assert.Equal(1, await database.ScalarAsync<long>("SELECT COUNT(*) FROM mailer_portal_support_access;"));
+        }
+        finally
+        {
+            await database.ExecuteAsync("""
+                ALTER TABLE mailer_portal_support_access DROP CONSTRAINT ck_fixture_reject_support_access;
+                """);
+        }
+
+        using var unconfigured = PortalEndpointTests.Host(auth, supportConnection: string.Empty);
+        using var unconfiguredHttp = unconfigured.CreateClient();
+        using var unavailable = await unconfiguredHttp.GetAsync(endpoint);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailable.StatusCode);
+        Assert.Empty(auth.SupportAudits);
+    }
+
     [Fact]
     public async Task DomainStatusUsesItsOwnReadOnlyPostgresReader()
     {
