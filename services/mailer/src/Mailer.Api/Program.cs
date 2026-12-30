@@ -68,12 +68,20 @@ builder.Services.AddScoped<BatchIntakeService>(serviceProvider => new BatchIntak
     serviceProvider.GetRequiredService<IMessageStatusReader>(),
     BatchLimits.Default));
 
-// Fail-closed defaults for the durable ports. Until the host supplies their authorized
-// implementations, intake and status requests cannot silently succeed (the store/quota throw, the status reader
-// reports null, the template reader reports unpublished, the sender lookup reports unknown).
-builder.Services.AddScoped<IIntakeStore, UnconfiguredIntakeStore>();
-builder.Services.AddScoped<IIntakeQuota, UnconfiguredIntakeQuota>();
-builder.Services.AddScoped<IMessageStatusReader, UnconfiguredStatusReader>();
+if (builder.Configuration.GetValue<bool>("Mailer:Intake:LocalPostgreSqlEnabled"))
+{
+    PostgresIntakePorts.Register(builder.Services,
+        builder.Configuration.GetConnectionString("MailerIntake"),
+        builder.Configuration["Mailer:Intake:LocalQuotaLimit"]);
+}
+else
+{
+    builder.Services.AddScoped<IIntakeStore, UnconfiguredIntakeStore>();
+    builder.Services.AddScoped<IIntakeQuota, UnconfiguredIntakeQuota>();
+    builder.Services.AddScoped<IMessageStatusReader, UnconfiguredStatusReader>();
+}
+
+// Sender and template lookups still require an authorized host binding before intake can succeed.
 builder.Services.AddScoped<EventQueryEndpoints.IEventQueryReader, UnconfiguredEventQueryReader>();
 builder.Services.AddScoped<IUsageQueryReader, UnconfiguredUsageQueryReader>();
 builder.Services.AddScoped<DomainEndpoints.IDomainChallengePort, UnconfiguredDomainChallengePort>();

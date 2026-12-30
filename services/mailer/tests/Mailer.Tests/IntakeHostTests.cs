@@ -28,10 +28,8 @@ using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Npgsql;
 using Xunit;
 
 namespace Mailer.Tests;
@@ -51,6 +49,7 @@ public sealed class IntakeHostTests : IAsyncLifetime
     private static readonly string ForeignApiKey = "mailer-foreign-test-" + new string('b', 21);
     private const string SeededSenderId = "11111111-1111-1111-1111-111111111111";
     private const string ForeignSenderId = "99999999-9999-9999-9999-999999999999";
+    private const string SingleRecipientJson = """{"senderIdentityId":"11111111-1111-1111-1111-111111111111","recipients":[{"address":"ada@invalid.test"}],"templateId":"welcome","templateVersion":1,"variables":{"name":"Ada"}}""";
 
     private static readonly Guid CredentialId = Guid.Parse("22222222-2222-2222-2222-222222222222");
     private static readonly Guid ForeignCredentialId = Guid.Parse("33333333-3333-3333-3333-333333333333");
@@ -210,6 +209,59 @@ public sealed class IntakeHostTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Host_Replay_Uses_No_More_Quota_And_Rejected_Intake_Leaves_No_Rows()
+    {
+        using var accepted = await PostJson(_client, Content(SingleRecipientJson), "host-quota-first");
+        Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
+
+        using var replay = await PostJson(_client, Content(SingleRecipientJson), "host-quota-first");
+        Assert.Equal(HttpStatusCode.Accepted, replay.StatusCode);
+        Assert.Equal((await ReadBodyAsync<MessageAcceptedDto>(accepted)).MessageId,
+            (await ReadBodyAsync<MessageAcceptedDto>(replay)).MessageId);
+
+        using var next = await PostJson(_client, Content(SingleRecipientJson), "host-quota-second");
+        Assert.Equal(HttpStatusCode.Accepted, next.StatusCode);
+        using var rejected = await PostJson(_client, Content(SingleRecipientJson), "host-quota-rejected");
+        Assert.Equal(HttpStatusCode.TooManyRequests, rejected.StatusCode);
+
+        Assert.Equal(2, await CountAsync("mailer_messages"));
+        Assert.Equal(2, await CountAsync("mailer_recipients"));
+        Assert.Equal(2, await CountAsync("mailer_outbox"));
+        Assert.Equal(2, await CountAsync("mailer_idempotency"));
+        Assert.Equal(2, await CountAsync("mailer_quota_reservations"));
+        Assert.Equal(1, await CountAsync("mailer_quota_counters"));
+        Assert.Equal(2, await _fixture.ScalarAsync<int>("SELECT used_units FROM mailer_quota_counters"));
+    }
+
+    [Fact]
+    public async Task Host_Does_Not_Enable_PostgreSql_Intake_From_A_Connection_Alone()
+    {
+        using var factory = CreateFactory(postgresEnabled: false);
+        using var client = factory.CreateClient();
+        using var response = await PostJson(client, Content(SingleRecipientJson), "host-no-pg-opt-in");
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal(0, await CountAsync("mailer_messages"));
+        Assert.Equal(0, await CountAsync("mailer_quota_counters"));
+    }
+
+    [Theory]
+    [InlineData("", "2")]
+    [InlineData("not a connection string", "2")]
+    [InlineData("Host=192.0.2.10;Database=mailer_test", "2")]
+    [InlineData("Host=127.0.0.1,192.0.2.10;Database=mailer_test", "2")]
+    [InlineData("Host=127.0.0.1;Database=mailer_test", "0")]
+    [InlineData("Host=127.0.0.1;Database=mailer_test", "")]
+    public void Host_With_Invalid_PostgreSql_Intake_Config_Refuses_Startup(string connection, string quotaLimit)
+    {
+        using var factory = CreateFactory(connection: connection, quotaLimit: quotaLimit);
+
+        var error = Assert.Throws<InvalidOperationException>(() => factory.CreateClient());
+        Assert.StartsWith("Local PostgreSQL intake", error.Message, StringComparison.Ordinal);
+        Assert.Null(error.InnerException);
+    }
+
+    [Fact]
         public async Task Host_With_Failing_Durable_Store_Fails_Closed_On_Intake_And_Commits_Nothing()
         {
             using var factory = CreateFactory().WithWebHostBuilder(builder =>
@@ -233,18 +285,22 @@ public sealed class IntakeHostTests : IAsyncLifetime
             Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
 
             ProblemDto problem = await ReadBodyAsync<ProblemDto>(response);
-                        Assert.Equal("urn:mailer:problem:precommit-unavailable", problem.Type);
-                        Assert.Equal(503, problem.Status);
+            Assert.Equal("urn:mailer:problem:precommit-unavailable", problem.Type);
+            Assert.Equal(503, problem.Status);
 
-                        Assert.Equal(0, await CountAsync("mailer_messages"));
-                        Assert.Equal(0, await CountAsync("mailer_idempotency"));
-                        Assert.Equal(0, await CountAsync("mailer_quota_reservations"));
-                        Assert.Equal(0, await CountAsync("mailer_quota_counters"));
-                    }
+            Assert.Equal(0, await CountAsync("mailer_messages"));
+            Assert.Equal(0, await CountAsync("mailer_idempotency"));
+            Assert.Equal(0, await CountAsync("mailer_quota_reservations"));
+            Assert.Equal(0, await CountAsync("mailer_quota_counters"));
+    }
 
-    private WebApplicationFactory<Program> CreateFactory() =>
+    private WebApplicationFactory<Program> CreateFactory(
+        bool postgresEnabled = true, string? connection = null, string quotaLimit = "2") =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
+            builder.UseSetting("Mailer:Intake:LocalPostgreSqlEnabled", postgresEnabled ? "true" : "false");
+            builder.UseSetting("ConnectionStrings:MailerIntake", connection ?? _fixture.ConnectionString);
+            builder.UseSetting("Mailer:Intake:LocalQuotaLimit", quotaLimit);
             builder.ConfigureTestServices(services =>
             {
                 services.RemoveAll<IApiCredentialLookup>();
@@ -252,15 +308,6 @@ public sealed class IntakeHostTests : IAsyncLifetime
                     ApiCredential.Create(CredentialId, Scope, RawApiKey),
                     ApiCredential.Create(ForeignCredentialId, ForeignScope, ForeignApiKey)));
 
-                services.AddDbContext<MailerDbContext>(options => options.UseNpgsql(_fixture.ConnectionString));
-
-                services.AddScoped<IIntakeStore>(serviceProvider => new IntakeStoreAdapter(
-                    new IntakeStore(serviceProvider.GetRequiredService<MailerDbContext>())));
-                services.AddScoped<IIntakeQuota>(serviceProvider => new QuotaAdapter(
-                    new QuotaReservationStore(serviceProvider.GetRequiredService<MailerDbContext>()),
-                    1000));
-                services.AddScoped<IIntakeTransaction>(serviceProvider => new IntakeTransactionAdapter(
-                    new IntakeStore(serviceProvider.GetRequiredService<MailerDbContext>())));
                 services.AddScoped<ITemplateVersionReader>(_ => new FakeTemplateReader(
                     PublishTemplate("welcome", 1, "Hello {{name}}"),
                     TemplateVariableSchema.Create(
@@ -268,8 +315,6 @@ public sealed class IntakeHostTests : IAsyncLifetime
                 services.AddSingleton<ISenderIdentityLookup>(new FakeSenderLookup(
                     (SeededSenderId, SenderIdentity.Create(Scope, SenderVerificationStatus.Verified, "dkim")),
                     (ForeignSenderId, SenderIdentity.Create(ForeignScope, SenderVerificationStatus.Verified, "dkim"))));
-                services.AddScoped<IMessageStatusReader>(serviceProvider => new StatusReaderAdapter(
-                    new MessageStatusReader(serviceProvider.GetRequiredService<MailerDbContext>())));
             });
         });
 
@@ -417,93 +462,6 @@ public sealed class IntakeHostTests : IAsyncLifetime
         TemplateDefinition definition = TemplateDefinition.Create(templateId, Scope, now);
         TemplateVersion draft = TemplateVersion.CreateDraft(definition, version, content, now.AddMinutes(-5));
         return TemplateVersion.Publish(draft, "admin", Scope, now.AddMinutes(-4));
-    }
-
-    private sealed class IntakeStoreAdapter : IIntakeStore
-    {
-        private readonly IntakeStore _inner;
-
-        public IntakeStoreAdapter(IntakeStore inner) => _inner = inner;
-
-        public async Task<IntakeResult> SubmitAsync(IntakeCommand command, CancellationToken cancellationToken = default)
-        {
-            IntakeStoreResult result = await _inner
-                .SubmitAsync(command.Message, command.IdempotencyKey, command.KeyExpiresAt, command.Now, cancellationToken)
-                .ConfigureAwait(false);
-
-            return new IntakeResult(
-                result.MessageId,
-                result.ContentHash,
-                result.ObservedAt,
-                result.Decision switch
-                {
-                    IntakeStoreDecision.Accepted => IntakeDecision.Accepted,
-                    IntakeStoreDecision.Duplicate => IntakeDecision.Duplicate,
-                    _ => IntakeDecision.Conflict
-                });
-        }
-    }
-
-    private sealed class IntakeTransactionAdapter : IIntakeTransaction
-    {
-        private readonly IntakeStore _store;
-
-        public IntakeTransactionAdapter(IntakeStore store) => _store = store;
-
-        public Task<T> ExecuteAsync<T>(
-            Func<CancellationToken, Task<T>> action,
-            Func<T, bool> shouldCommit,
-            CancellationToken cancellationToken = default) =>
-            _store.ExecuteInTransactionAsync(action, shouldCommit, cancellationToken);
-    }
-
-    private sealed class QuotaAdapter : IIntakeQuota
-    {
-        private readonly QuotaReservationStore _store;
-        private readonly int _limit;
-
-        public QuotaAdapter(QuotaReservationStore store, int limit)
-        {
-            _store = store;
-            _limit = limit;
-        }
-
-        public Task<QuotaReservationResult> ReserveAsync(
-            Scope scope,
-            string reservationKey,
-            int units,
-            DateTimeOffset now,
-            CancellationToken cancellationToken = default) =>
-            _store.ReserveAsync(scope, reservationKey, units, _limit, now, cancellationToken);
-    }
-
-    private sealed class StatusReaderAdapter : IMessageStatusReader
-    {
-        private readonly MessageStatusReader _reader;
-
-        public StatusReaderAdapter(MessageStatusReader reader) => _reader = reader;
-
-        public async Task<MessageStatus?> ReadAsync(
-            MessageStatusQuery query,
-            CancellationToken cancellationToken = default)
-        {
-            MessageStatusResult? result = await _reader
-                .ReadAsync(query.MessageId, query.Tenant, query.App, cancellationToken)
-                .ConfigureAwait(false);
-
-            return result is null
-                ? null
-                : new MessageStatus(
-                    result.MessageId,
-                    result.Recipients.Select(row => new RecipientStatus
-                    {
-                        MessageId = row.MessageId,
-                        RecipientId = row.RecipientId,
-                        Status = row.Status,
-                        LastAttemptId = row.LastAttemptId,
-                        UpdatedAt = row.UpdatedAt
-                    }).ToList());
-        }
     }
 
     private sealed class ThrowingIntakeStore : IIntakeStore
