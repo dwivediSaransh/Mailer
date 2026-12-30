@@ -13,6 +13,7 @@ namespace Mailer.Tests.Fixtures;
 public sealed class PostgresFixture : IAsyncDisposable
 {
     public const string ConnectionStringEnvironmentVariable = "MAILER_POSTGRES_TEST_CONNECTION";
+    internal const long SharedDatabaseAdmissionKey = 0x4D4C525F46495854;
 
     private const string ContainerImage = "postgres:16-alpine";
     private const string SharedContainer = "mailer-test-postgres-shared";
@@ -133,6 +134,15 @@ public sealed class PostgresFixture : IAsyncDisposable
         var database = DatabaseName + "_" + Guid.NewGuid().ToString("N");
         await using var connection = new NpgsqlConnection(admin.ConnectionString);
         await connection.OpenAsync(cancellationToken);
+
+        // CREATE DATABASE cannot run inside a transaction. Hold the session lock across
+        // the count and create, then release it by disposing the unpooled connection.
+        await using (var admission = new NpgsqlCommand("SELECT pg_advisory_lock(@key)", connection))
+        {
+            admission.Parameters.AddWithValue("key", SharedDatabaseAdmissionKey);
+            await admission.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         await using (var count = new NpgsqlCommand(
             "SELECT count(*) FROM pg_database WHERE starts_with(datname, 'mailer_test_')", connection))
         {
