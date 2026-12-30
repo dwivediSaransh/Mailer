@@ -59,6 +59,12 @@ public interface IScopedTemplateVersionReader
         Scope scope, string templateId, int templateVersion, CancellationToken cancellationToken);
 }
 
+/// <summary>Persists a newly accepted render inside the host's intake transaction.</summary>
+public interface IIntakeRenderSnapshotWriter
+{
+    Task StoreAsync(Guid messageId, Scope scope, RenderedContent rendered, CancellationToken cancellationToken);
+}
+
 /// <summary>
 /// Typed, non-sensitive outcome of rejecting an intake before the durable commit. The transport
 /// maps <see cref="StatusCode"/> to the HTTP response and <see cref="ProblemType"/> to the
@@ -180,6 +186,7 @@ public sealed class MessageIntakeService
     private readonly IntakeLimits _limits;
     private readonly RecipientValidationMode _recipientMode;
     private readonly IIntakeTransaction? _transaction;
+    private readonly IIntakeRenderSnapshotWriter? _snapshotWriter;
 
     /// <summary>
     /// Creates the service. The renderer is the pinned-snapshot service so a commit or a retry
@@ -227,6 +234,23 @@ public sealed class MessageIntakeService
         IIntakeTransaction? transaction,
         IScopedSenderIdentityReader? scopedSenderReader,
         IScopedTemplateVersionReader? scopedTemplateReader)
+        : this(senderLookup, store, quota, templates, renderer, limits, recipientMode, transaction, scopedSenderReader, scopedTemplateReader, null)
+    {
+    }
+
+    /// <summary>Creates intake with the host's scoped readers and transactional render writer.</summary>
+    public MessageIntakeService(
+        ISenderIdentityLookup senderLookup,
+        IIntakeStore store,
+        IIntakeQuota quota,
+        ITemplateVersionReader templates,
+        RenderSnapshotService renderer,
+        IntakeLimits limits,
+        RecipientValidationMode recipientMode,
+        IIntakeTransaction? transaction,
+        IScopedSenderIdentityReader? scopedSenderReader,
+        IScopedTemplateVersionReader? scopedTemplateReader,
+        IIntakeRenderSnapshotWriter? snapshotWriter)
     {
         _senderLookup = senderLookup ?? throw new ArgumentNullException(nameof(senderLookup));
         _scopedSenderReader = scopedSenderReader;
@@ -238,6 +262,12 @@ public sealed class MessageIntakeService
         _limits = limits ?? throw new ArgumentNullException(nameof(limits));
         _recipientMode = recipientMode;
         _transaction = transaction;
+        if (snapshotWriter is not null && transaction is null)
+        {
+            throw new ArgumentException("Protected render snapshots require an intake transaction.", nameof(transaction));
+        }
+
+        _snapshotWriter = snapshotWriter;
     }
 
     /// <summary>
@@ -481,6 +511,12 @@ public sealed class MessageIntakeService
                         return outcome;
                     }
 
+                    if (_snapshotWriter is not null)
+                    {
+                        await _snapshotWriter.StoreAsync(outcome.MessageId, command.Message.Scope, rendered, ct)
+                            .ConfigureAwait(false);
+                    }
+
                     var failure = await ReserveQuotaAsync(command, reservationKey, bodyBytes, compiledBodyBytes,
                         chargeNewGeneration: true, ct).ConfigureAwait(false);
                     return failure ?? outcome;
@@ -587,8 +623,16 @@ public sealed class MessageIntakeService
             Failure: null);
     }
 
-    private static int CompiledBodyBytes(RenderedContent rendered) =>
-        rendered.PlainByteLength > int.MaxValue ? int.MaxValue : (int)rendered.PlainByteLength;
+    private int CompiledBodyBytes(RenderedContent rendered)
+    {
+        long bytes = rendered.PlainByteLength;
+        if (_snapshotWriter is not null)
+        {
+            bytes += rendered.HtmlByteLength;
+        }
+
+        return (int)Math.Min(bytes, int.MaxValue);
+    }
 
     private static QuotaReservationResult GrantedReservation(int units) => new(
         Guid.Empty,

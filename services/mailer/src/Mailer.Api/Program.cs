@@ -53,7 +53,23 @@ builder.Services
         _ => { });
 builder.Services.AddAuthorization();
 builder.Services.AddSingleton<IApiCredentialLookup>(new ConfigurationApiCredentialLookup(builder.Configuration));
-builder.Services.AddSingleton<RenderSnapshotService>();
+bool localIntakeEnabled = builder.Configuration.GetValue<bool>("Mailer:Intake:LocalPostgreSqlEnabled");
+bool protectedSnapshotsEnabled = builder.Configuration.GetValue<bool>("Mailer:Intake:LocalProtectedSnapshotsEnabled");
+if (protectedSnapshotsEnabled)
+{
+    if (!localIntakeEnabled)
+    {
+        throw new InvalidOperationException("Protected render snapshots require local PostgreSQL intake.");
+    }
+
+    builder.Services.AddScoped<RenderSnapshotService>();
+    PostgresIntakeSnapshotWriter.Register(builder.Services);
+}
+else
+{
+    builder.Services.AddSingleton<RenderSnapshotService>();
+}
+
 builder.Services.AddScoped<MessageIntakeService>(serviceProvider => new MessageIntakeService(
     serviceProvider.GetRequiredService<ISenderIdentityLookup>(),
     serviceProvider.GetRequiredService<IIntakeStore>(),
@@ -64,13 +80,14 @@ builder.Services.AddScoped<MessageIntakeService>(serviceProvider => new MessageI
     RecipientValidationMode.Local,
     serviceProvider.GetService<IIntakeTransaction>(),
     serviceProvider.GetService<IScopedSenderIdentityReader>(),
-    serviceProvider.GetService<IScopedTemplateVersionReader>()));
+    serviceProvider.GetService<IScopedTemplateVersionReader>(),
+    serviceProvider.GetService<IIntakeRenderSnapshotWriter>()));
 builder.Services.AddScoped<BatchIntakeService>(serviceProvider => new BatchIntakeService(
     serviceProvider.GetRequiredService<MessageIntakeService>(),
     serviceProvider.GetRequiredService<IMessageStatusReader>(),
     BatchLimits.Default));
 
-if (builder.Configuration.GetValue<bool>("Mailer:Intake:LocalPostgreSqlEnabled"))
+if (localIntakeEnabled)
 {
     PostgresIntakePorts.Register(builder.Services,
         builder.Configuration.GetConnectionString("MailerIntake"),
@@ -137,6 +154,10 @@ if (portalEnabled &&
 }
 
 var app = builder.Build();
+if (protectedSnapshotsEnabled)
+{
+    PostgresIntakeSnapshotWriter.RequireDedicatedProvider(app.Services);
+}
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapMessageIntakeEndpoints();

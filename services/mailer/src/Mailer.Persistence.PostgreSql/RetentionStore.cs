@@ -7,6 +7,7 @@ using Mailer.Contracts;
 using Mailer.Domain.Messages;
 using Mailer.Domain.Tenancy;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -243,7 +244,8 @@ public sealed class RetentionStore
         }
 
         var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var cmd = new NpgsqlCommand(InsertPayloadSql, connection);
+        var transaction = (NpgsqlTransaction?)_context.Database.CurrentTransaction?.GetDbTransaction();
+        await using var cmd = new NpgsqlCommand(InsertPayloadSql, connection, transaction);
         cmd.Parameters.Add("@message_id", NpgsqlDbType.Uuid).Value = messageId;
         AddScopeParameters(cmd, scope);
         cmd.Parameters.Add("@encrypted_payload", NpgsqlDbType.Bytea).Value = encryptedPayload;

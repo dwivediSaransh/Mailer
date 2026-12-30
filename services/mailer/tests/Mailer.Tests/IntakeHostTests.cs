@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -23,6 +24,7 @@ using Mailer.Persistence.PostgreSql;
 using Mailer.Tests.Fixtures;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
@@ -159,6 +161,7 @@ public sealed class IntakeHostTests : IAsyncLifetime
         Assert.Equal(1, await CountAsync("mailer_idempotency"));
         Assert.Equal(1, await CountAsync("mailer_message_sender_bindings WHERE tenant_id = 'acme' AND app_id = 'billing' AND stream_id = 'transactional'"));
         Assert.Equal(Guid.Parse(SeededSenderId), await ReadSenderBindingAsync(messageId));
+        Assert.Equal(0, await CountAsync("mailer_rendered_payloads"));
         Assert.Equal(1, await CountAsync("mailer_quota_reservations"));
         Assert.Equal(2, await _fixture.ScalarAsync<int>("SELECT used_units FROM mailer_quota_counters"));
 
@@ -296,6 +299,117 @@ public sealed class IntakeHostTests : IAsyncLifetime
         Assert.Equal(2, await CountAsync("mailer_quota_reservations"));
         Assert.Equal(1, await CountAsync("mailer_quota_counters"));
         Assert.Equal(2, await _fixture.ScalarAsync<int>("SELECT used_units FROM mailer_quota_counters"));
+    }
+
+    [Fact]
+    public async Task ProtectedSnapshotKeepsTheExactFrozenRenderAcrossReplayAndQuotaRefusal()
+    {
+        var provider = new EphemeralDataProtectionProvider();
+        using var factory = CreateFactory(quotaLimit: "1", protectSnapshots: true, snapshotProvider: provider);
+        using var client = factory.CreateClient();
+        using var initial = await PostJson(client, Content(SingleRecipientJson), "protected-first");
+        Assert.Equal(HttpStatusCode.Accepted, initial.StatusCode);
+        Guid messageId = Guid.Parse((await ReadBodyAsync<MessageAcceptedDto>(initial)).MessageId);
+
+        await using var context = _fixture.CreateContext();
+        var payloads = new RetentionStore(context);
+        var payload = Assert.IsType<EncryptedRenderedPayload>(await payloads.ReadEncryptedPayloadAsync(messageId, Scope));
+        Assert.Equal("mailer/render-snapshot/v1", payload.KeyId);
+        byte[] protectedBytes = payload.Ciphertext.ToArray();
+        Assert.DoesNotContain("Hello Ada", Encoding.UTF8.GetString(protectedBytes), StringComparison.Ordinal);
+        Assert.Null(await payloads.ReadEncryptedPayloadAsync(messageId, ForeignScope));
+
+        byte[] clear = FixtureProtector(provider, Scope, messageId).Unprotect(protectedBytes);
+        try
+        {
+            using var json = JsonDocument.Parse(clear);
+            var snapshot = json.RootElement;
+            Assert.Equal(1, snapshot.GetProperty("version").GetInt32());
+            Assert.Equal("welcome", snapshot.GetProperty("templateId").GetString());
+            Assert.Equal(1, snapshot.GetProperty("templateVersion").GetInt32());
+            Assert.Equal("Hello Ada", snapshot.GetProperty("plainText").GetString());
+            Assert.Contains("Ada", snapshot.GetProperty("html").GetString());
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(clear);
+        }
+
+        Assert.Throws<CryptographicException>(() => FixtureProtector(provider, ForeignScope, messageId).Unprotect(protectedBytes));
+        Assert.Throws<CryptographicException>(() => FixtureProtector(provider, Scope, Guid.NewGuid()).Unprotect(protectedBytes));
+
+        using var replay = await PostJson(client, Content(SingleRecipientJson), "protected-first");
+        Assert.Equal(HttpStatusCode.Accepted, replay.StatusCode);
+        Assert.Equal(messageId, Guid.Parse((await ReadBodyAsync<MessageAcceptedDto>(replay)).MessageId));
+        Assert.Equal(protectedBytes, (await payloads.ReadEncryptedPayloadAsync(messageId, Scope))!.Ciphertext.ToArray());
+
+        using var quota = await PostJson(client, Content(SingleRecipientJson), "protected-quota-rejected");
+        Assert.Equal(HttpStatusCode.TooManyRequests, quota.StatusCode);
+        Assert.Equal(1, await CountAsync("mailer_messages"));
+        Assert.Equal(1, await CountAsync("mailer_recipients"));
+        Assert.Equal(1, await CountAsync("mailer_outbox"));
+        Assert.Equal(1, await CountAsync("mailer_idempotency"));
+        Assert.Equal(1, await CountAsync("mailer_message_sender_bindings"));
+        Assert.Equal(1, await CountAsync("mailer_rendered_payloads"));
+        Assert.Equal(1, await CountAsync("mailer_quota_reservations"));
+    }
+
+    [Fact]
+    public async Task ProtectionFailureRollsBackIntakeWithoutPartialRows()
+    {
+        using var factory = CreateFactory(protectSnapshots: true, snapshotProvider: new RefusingProtectionProvider());
+        using var client = factory.CreateClient();
+        await AssertSnapshotFailureAsync(client, "protected-crypto-rejected");
+    }
+
+    [Fact]
+    public async Task SnapshotInsertFailureRollsBackIntakeWithoutPartialRows()
+    {
+        await _fixture.ExecuteAsync("ALTER TABLE mailer_rendered_payloads ADD CONSTRAINT ck_fixture_refuses_snapshot CHECK (false);");
+        try
+        {
+            using var factory = CreateFactory(protectSnapshots: true, snapshotProvider: new EphemeralDataProtectionProvider());
+            using var client = factory.CreateClient();
+            await AssertSnapshotFailureAsync(client, "protected-store-rejected");
+        }
+        finally
+        {
+            await _fixture.ExecuteAsync("ALTER TABLE mailer_rendered_payloads DROP CONSTRAINT ck_fixture_refuses_snapshot;");
+        }
+    }
+
+    [Fact]
+    public void ProtectedSnapshotsRequireLocalIntakeAndAnExplicitDedicatedProvider()
+    {
+        using var noLocal = CreateFactory(postgresEnabled: false, protectSnapshots: true,
+            snapshotProvider: new EphemeralDataProtectionProvider());
+        var missingLocal = Assert.Throws<InvalidOperationException>(() => noLocal.CreateClient());
+        Assert.Contains("require local PostgreSQL intake", missingLocal.Message, StringComparison.Ordinal);
+
+        using var defaultOnly = CreateFactory(protectSnapshots: true).WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services =>
+                services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider())));
+        var missingProvider = Assert.Throws<InvalidOperationException>(() => defaultOnly.CreateClient());
+        Assert.Contains("require a dedicated mailer-render-snapshots data protector", missingProvider.Message,
+            StringComparison.Ordinal);
+    }
+
+    private async Task AssertSnapshotFailureAsync(HttpClient client, string key)
+    {
+        using var response = await PostJson(client, Content(SingleRecipientJson), key);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal("urn:mailer:problem:precommit-unavailable", (await ReadBodyAsync<ProblemDto>(response)).Type);
+        await AssertNoIntakeRowsAsync();
+    }
+
+    private static IDataProtector FixtureProtector(IDataProtectionProvider provider, Scope scope, Guid messageId) =>
+        provider.CreateProtector("mailer/render-snapshot/v1", scope.Tenant.Value, scope.App.Value, scope.Stream.Value,
+            messageId.ToString("N"));
+
+    private sealed class RefusingProtectionProvider : IDataProtectionProvider
+    {
+        public IDataProtector CreateProtector(string purpose) =>
+            throw new CryptographicException("The dedicated fixture protector is unavailable.");
     }
 
     [Fact]
@@ -459,7 +573,8 @@ public sealed class IntakeHostTests : IAsyncLifetime
 
     private async Task AssertNoIntakeRowsAsync()
     {
-        foreach (string table in new[] { "mailer_messages", "mailer_recipients", "mailer_outbox", "mailer_idempotency", "mailer_message_sender_bindings",
+        foreach (string table in new[] { "mailer_messages", "mailer_recipients", "mailer_outbox", "mailer_idempotency",
+            "mailer_message_sender_bindings", "mailer_rendered_payloads",
             "mailer_quota_reservations", "mailer_quota_counters" })
         {
             Assert.Equal(0, await CountAsync(table));
@@ -544,18 +659,25 @@ public sealed class IntakeHostTests : IAsyncLifetime
     }
 
     private WebApplicationFactory<Program> CreateFactory(
-        bool postgresEnabled = true, string? connection = null, string quotaLimit = "2") =>
+        bool postgresEnabled = true, string? connection = null, string quotaLimit = "2",
+        bool protectSnapshots = false, IDataProtectionProvider? snapshotProvider = null) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseSetting("Mailer:Intake:LocalPostgreSqlEnabled", postgresEnabled ? "true" : "false");
             builder.UseSetting("ConnectionStrings:MailerIntake", connection ?? _fixture.ConnectionString);
             builder.UseSetting("Mailer:Intake:LocalQuotaLimit", quotaLimit);
+            builder.UseSetting("Mailer:Intake:LocalProtectedSnapshotsEnabled", protectSnapshots ? "true" : "false");
             builder.ConfigureTestServices(services =>
             {
                 services.RemoveAll<IApiCredentialLookup>();
                 services.AddSingleton<IApiCredentialLookup>(new FixedCredentialLookup(
                     ApiCredential.Create(CredentialId, Scope, RawApiKey),
                     ApiCredential.Create(ForeignCredentialId, ForeignScope, ForeignApiKey)));
+
+                if (snapshotProvider is not null)
+                {
+                    services.AddKeyedSingleton<IDataProtectionProvider>("mailer-render-snapshots", snapshotProvider);
+                }
 
                 if (!postgresEnabled)
                 {
