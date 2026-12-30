@@ -101,6 +101,10 @@
     {
       "file": "024_message_sender_bindings.sql",
       "sha256": "afc87fa8cdb2844ecb966ded95e65d2fbec47a2f5b94d5b793f2d834b96bf1e1"
+    },
+    {
+      "file": "025_outbox_route_assignments.sql",
+      "sha256": "def7ae10bcc32ecc0136e1ec04a2f1ca2927fd47f305c804339d0ddae97893f2"
     }
   ],
   "rollbackOnly": [
