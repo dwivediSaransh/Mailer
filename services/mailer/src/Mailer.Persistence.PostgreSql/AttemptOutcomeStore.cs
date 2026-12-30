@@ -221,7 +221,7 @@ public sealed class AttemptOutcomeStore
         command.Parameters.AddWithValue("attemptId", attemptId);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false) || reader.IsDBNull(0))
         {
             return null;
         }
