@@ -58,9 +58,9 @@ describe('Portal usage', () => {
     expect(second.host.querySelector('[role="alert"]')?.textContent).toContain('does not allow');
   });
 
-  it('supports a successful retry after transient unavailability', () => {
+  it.each([404, 503])('supports a successful retry after usage returns HTTP %s', (status) => {
     const { fixture, host, http } = render();
-    http.expectOne((request) => request.url === url).flush(null, { status: 503, statusText: 'Fixture response' });
+    http.expectOne((request) => request.url === url).flush(null, { status, statusText: 'Fixture response' });
     fixture.detectChanges();
     expect(host.textContent).toContain('Usage is unavailable');
     host.querySelector('button')!.click();
