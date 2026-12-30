@@ -153,6 +153,55 @@ function Get-PublishFileSha256 {
     }
 }
 
+function Invoke-DisabledStartupProcess {
+    param([System.Diagnostics.ProcessStartInfo]$StartInfo, [int]$TimeoutMilliseconds)
+
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $process = [System.Diagnostics.Process]::Start($StartInfo)
+    if ($null -eq $process) {
+        throw 'Could not start the disabled worker rehearsal.'
+    }
+
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $remaining = [int][Math]::Max(0, $TimeoutMilliseconds - $clock.ElapsedMilliseconds)
+        if (-not $process.WaitForExit($remaining)) {
+            throw "Disabled startup rehearsal timed out after $TimeoutMilliseconds ms."
+        }
+
+        $remaining = [int][Math]::Max(0, $TimeoutMilliseconds - $clock.ElapsedMilliseconds)
+        $streams = [System.Threading.Tasks.Task[]]@($stdout, $stderr)
+        if (-not [System.Threading.Tasks.Task]::WaitAll($streams, $remaining)) {
+            throw "Disabled startup rehearsal timed out waiting for output after $TimeoutMilliseconds ms."
+        }
+
+        return [pscustomobject]@{
+            ExitCode = $process.ExitCode
+            Stdout = $stdout.GetAwaiter().GetResult().Trim()
+            Stderr = $stderr.GetAwaiter().GetResult().Trim()
+        }
+    }
+    finally {
+        try {
+            if (-not $process.HasExited) {
+                try {
+                    $process.Kill()
+                    $null = $process.WaitForExit(2000)
+                }
+                catch [System.InvalidOperationException] {
+                    if (-not $process.HasExited) { throw }
+                }
+            }
+        }
+        finally {
+            $process.StandardOutput.Dispose()
+            $process.StandardError.Dispose()
+            $process.Dispose()
+        }
+    }
+}
+
 $serviceRoot = Split-Path -Parent $PSScriptRoot
 $resolvedProject = if ([System.IO.Path]::IsPathRooted($ProjectPath)) {
     $ProjectPath
@@ -192,6 +241,7 @@ try {
     }
     $publishArgs = @(
         'publish', $resolvedProject,
+        '--disable-build-servers',
         '--configuration', $Configuration,
         '--runtime', $RuntimeIdentifier,
         '--framework', $Framework,
@@ -271,16 +321,11 @@ try {
             $psi.Environment[$pair.Key] = $pair.Value
         }
 
-        $process = [System.Diagnostics.Process]::Start($psi)
-        $startupStdout = $process.StandardOutput.ReadToEnd().Trim()
-        $startupStderr = $process.StandardError.ReadToEnd().Trim()
-        if (-not $process.WaitForExit(30000)) {
-            $process.Kill($true)
-            throw 'Disabled startup rehearsal timed out after 30 seconds.'
-        }
-
+        $startup = Invoke-DisabledStartupProcess -StartInfo $psi -TimeoutMilliseconds 30000
+        $startupStdout = $startup.Stdout
+        $startupStderr = $startup.Stderr
         $startupExecuted = $true
-        $startupExitCode = $process.ExitCode
+        $startupExitCode = $startup.ExitCode
         if ($startupExitCode -ne 0) {
             throw "Disabled startup rehearsal failed with exit code $startupExitCode. Stderr: $startupStderr"
         }

@@ -410,19 +410,9 @@ public sealed class SesFeedbackWorkerTests : IClassFixture<IntakeMigrationFixtur
             var startInfo = CreatePublisherStartInfo(serviceRoot);
             startInfo.ArgumentList.Add("-OutputPath");
             startInfo.ArgumentList.Add(disposableOutput);
-
-            using Process? process = Process.Start(startInfo);
-            Assert.NotNull(process);
-
-            Task<string> stdoutTask = process!.StandardOutput.ReadToEndAsync();
-            Task<string> stderrTask = process.StandardError.ReadToEndAsync();
-            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-            await process.WaitForExitAsync(timeoutCts.Token);
-
-            string stdout = await stdoutTask;
-            string stderr = await stderrTask;
-
-            Assert.True(process.ExitCode == 0, $"publish-feedback-worker.ps1 exited with {process.ExitCode}.\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+            startInfo.Environment.Remove("MSBUILDDISABLENODEREUSE");
+            var (exitCode, stdout, stderr) = await RunPublisherProbeAsync(startInfo, TimeSpan.FromMinutes(2));
+            Assert.True(exitCode == 0, $"publish-feedback-worker.ps1 exited with {exitCode}.\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
 
             string exePath = Path.Combine(disposableOutput, "Mailer.Feedback.Worker.exe");
             string dllPath = Path.Combine(disposableOutput, "Mailer.Feedback.Worker.dll");
@@ -500,30 +490,13 @@ public sealed class SesFeedbackWorkerTests : IClassFixture<IntakeMigrationFixtur
             startInfo.ArgumentList.Add(receipt);
             startInfo.ArgumentList.Add("-SkipStartupCheck");
             startInfo.ArgumentList.Add("-CleanUp");
-            using var process = Process.Start(startInfo);
-            Assert.NotNull(process);
-            var stdout = process.StandardOutput.ReadToEndAsync();
-            var stderr = process.StandardError.ReadToEndAsync();
-            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-            try
-            {
-                await process.WaitForExitAsync(timeout.Token);
-            }
-            finally
-            {
-                if (!process.HasExited)
-                {
-                    process.Kill(entireProcessTree: true);
-                    await process.WaitForExitAsync();
-                }
-            }
-
-            Assert.NotEqual(0, process.ExitCode);
+            var (exitCode, stdout, stderr) = await RunPublisherProbeAsync(startInfo, TimeSpan.FromMinutes(2));
+            Assert.NotEqual(0, exitCode);
             Assert.Contains(existingOutput ? "Publish output already exists" : "Publish manifest destination is already in use",
-                await stderr);
+                stderr);
             Assert.Equal("keep this existing fixture", await File.ReadAllTextAsync(sentinel));
             Assert.False(File.Exists(Path.Combine(output, "Mailer.Feedback.Worker.exe")));
-            Assert.DoesNotContain("Published framework-dependent", await stdout);
+            Assert.DoesNotContain("Published framework-dependent", stdout);
             Assert.Equal(existingOutput, Directory.Exists(output));
         }
         finally
@@ -583,13 +556,8 @@ public sealed class SesFeedbackWorkerTests : IClassFixture<IntakeMigrationFixtur
             startInfo.ArgumentList.Add(Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(probe)));
             startInfo.Environment["MAILER_PUBLISH_SCRIPT"] = scriptPath;
             startInfo.Environment["MAILER_PUBLISH_OWNERSHIP_FIXTURE"] = scratch;
-            using var process = Process.Start(startInfo);
-            Assert.NotNull(process);
-            var stdout = process.StandardOutput.ReadToEndAsync();
-            var stderr = process.StandardError.ReadToEndAsync();
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-            await process.WaitForExitAsync(timeout.Token);
-            Assert.True(process.ExitCode == 0, (await stdout) + "\n" + (await stderr));
+            var (exitCode, stdout, stderr) = await RunPublisherProbeAsync(startInfo, TimeSpan.FromSeconds(20));
+            Assert.True(exitCode == 0, stdout + "\n" + stderr);
             Assert.True(File.Exists(Path.Combine(scratch, "candidate", "replacement.txt")));
             Assert.False(Directory.Exists(Path.Combine(scratch, "owned")));
         }
@@ -597,6 +565,106 @@ public sealed class SesFeedbackWorkerTests : IClassFixture<IntakeMigrationFixtur
         {
             if (Directory.Exists(scratch) && Path.GetDirectoryName(Path.GetFullPath(scratch)) == tempRoot)
                 Directory.Delete(scratch, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PublishFeedbackWorkerScript_BoundsDisabledStartupAndDrainsBothStreams(bool hangs)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var serviceRoot = FindMailerServiceRoot();
+        var pidFile = Path.Combine(Path.GetTempPath(), $"mailer-startup-probe-{Guid.NewGuid():N}.pid");
+        const string probe = """
+            $ErrorActionPreference = 'Stop'
+            $tokens = $null
+            $errors = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+                $env:MAILER_PUBLISH_SCRIPT, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -ne 0) { throw 'Publisher script has parse errors.' }
+            $function = $ast.Find({
+                param($node)
+                $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+                    $node.Name -eq 'Invoke-DisabledStartupProcess'
+            }, $true)
+            . ([scriptblock]::Create($function.Extent.Text))
+            $child = [System.Diagnostics.ProcessStartInfo]::new()
+            $child.FileName = (Get-Process -Id $PID).Path
+            $child.UseShellExecute = $false
+            $child.CreateNoWindow = $true
+            $child.RedirectStandardOutput = $true
+            $child.RedirectStandardError = $true
+            $payload = if ($env:MAILER_STARTUP_PROBE_MODE -eq 'hang') {
+                '[IO.File]::WriteAllText($env:MAILER_STARTUP_PROBE_PID, [string]$PID); Start-Sleep -Seconds 60'
+            } else {
+                '[Console]::Error.Write("x" * 131072); [Console]::Out.Write("rehearsal fixture"); exit 7'
+            }
+            $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($payload))
+            $child.Arguments = "-NoProfile -NonInteractive -EncodedCommand $encoded"
+            if ($env:MAILER_STARTUP_PROBE_MODE -eq 'hang') {
+                $timedOut = $false
+                try {
+                    $null = Invoke-DisabledStartupProcess -StartInfo $child -TimeoutMilliseconds 3000
+                }
+                catch {
+                    if ($_.Exception.Message -notmatch 'timed out') { throw }
+                    $timedOut = $true
+                }
+                $childPid = [int][IO.File]::ReadAllText($env:MAILER_STARTUP_PROBE_PID)
+                if (-not $timedOut -or (Get-Process -Id $childPid -ErrorAction SilentlyContinue)) {
+                    throw 'The hanging child was not stopped by the deadline.'
+                }
+                Write-Output 'Hanging startup child stopped'
+            }
+            else {
+                $result = Invoke-DisabledStartupProcess -StartInfo $child -TimeoutMilliseconds 10000
+                if ($result.ExitCode -ne 7 -or $result.Stdout -ne 'rehearsal fixture' -or
+                    $result.Stderr.Length -ne 131072) { throw 'The process result or redirected streams changed.' }
+                Write-Output 'Noisy startup streams drained'
+            }
+            """;
+        try
+        {
+            var startInfo = CreatePowerShellStartInfo(serviceRoot);
+            startInfo.ArgumentList.Add("-EncodedCommand");
+            startInfo.ArgumentList.Add(Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(probe)));
+            startInfo.Environment["MAILER_PUBLISH_SCRIPT"] = Path.Combine(serviceRoot, "scripts", "publish-feedback-worker.ps1");
+            startInfo.Environment["MAILER_STARTUP_PROBE_MODE"] = hangs ? "hang" : "noisy";
+            startInfo.Environment["MAILER_STARTUP_PROBE_PID"] = pidFile;
+            var (exitCode, stdout, stderr) = await RunPublisherProbeAsync(startInfo, TimeSpan.FromSeconds(20));
+            Assert.True(exitCode == 0, stdout + "\n" + stderr);
+            Assert.Contains(hangs ? "Hanging startup child stopped" : "Noisy startup streams drained", stdout);
+        }
+        finally
+        {
+            File.Delete(pidFile);
+        }
+    }
+
+    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunPublisherProbeAsync(
+        ProcessStartInfo startInfo, TimeSpan budget)
+    {
+        using var process = Process.Start(startInfo);
+        Assert.NotNull(process);
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        using var timeout = new CancellationTokenSource(budget);
+        try
+        {
+            await process.WaitForExitAsync(timeout.Token);
+            await Task.WhenAll(stdout, stderr).WaitAsync(timeout.Token);
+            return (process.ExitCode, await stdout, await stderr);
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            }
         }
     }
 
