@@ -4161,70 +4161,78 @@
   "MLR-0206": {
     "Issue Type": "Story",
     "kind": "Story",
-    "Entry Gate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+    "Entry Gate": "MAILER_LOCAL_PORTAL_FRONTEND",
     "requiresScopeSplit": false,
     "plannedFiles": [
       "apps/mailer/package.json",
+      "apps/mailer/package-lock.json",
       "apps/mailer/tsconfig.json",
       "apps/mailer/angular.json",
+      "apps/mailer/src/index.html",
+      "apps/mailer/src/styles.css",
       "apps/mailer/src/main.ts",
-      "apps/mailer/src/app/app.component.ts"
+      "apps/mailer/src/app/app.component.ts",
+      "apps/mailer/src/app/app.component.spec.ts",
+      "apps/mailer/src/app/app.routes.ts"
     ],
-    "executionQueue": "held",
-    "executionApproved": false,
+    "executionQueue": "backend",
+    "executionApproved": true,
     "parentV3": "10.06",
     "wave": "W5",
     "roleId": "A10",
     "estimatedMinutes": 30,
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0206.md",
-    "testCommand": "From apps/mailer (future approved frontend lane): npm run build; npm test -- configured targeted spec; record actual browser/UI requirements; git diff --check.",
+    "testCommand": "Build apps/mailer and run its configured focused Angular tests; submit exact reviewed source.",
     "lastParentUnit": false,
-    "operatorOnly": true
+    "operatorOnly": false
   },
   "MLR-0207": {
     "Issue Type": "Story",
     "kind": "Story",
-    "Entry Gate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+    "Entry Gate": "MAILER_LOCAL_PORTAL_FRONTEND",
     "requiresScopeSplit": false,
     "plannedFiles": [
+      "apps/mailer/src/app/app.routes.ts",
       "apps/mailer/src/app/domain-status.component.ts",
       "apps/mailer/src/app/usage.component.ts",
       "apps/mailer/src/app/portal-api.service.ts",
       "apps/mailer/src/app/domain-status.component.spec.ts",
       "apps/mailer/src/app/usage.component.spec.ts"
     ],
-    "executionQueue": "held",
-    "executionApproved": false,
+    "executionQueue": "backend",
+    "executionApproved": true,
     "parentV3": "10.06",
     "wave": "W5",
     "roleId": "A10",
     "estimatedMinutes": 30,
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0207.md",
-    "testCommand": "From apps/mailer (future approved frontend lane): npm run build; npm test -- configured targeted spec; record actual browser/UI requirements; git diff --check.",
+    "testCommand": "Build apps/mailer and run its configured focused Angular tests; submit exact reviewed source.",
     "lastParentUnit": false,
-    "operatorOnly": true
+    "operatorOnly": false
   },
   "MLR-0208": {
     "Issue Type": "Story",
     "kind": "Story",
-    "Entry Gate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+    "Entry Gate": "MAILER_LOCAL_PORTAL_FRONTEND",
     "requiresScopeSplit": false,
     "plannedFiles": [
+      "apps/mailer/src/app/app.routes.ts",
+      "apps/mailer/src/app/portal-api.service.ts",
       "apps/mailer/src/app/suppressions.component.ts",
       "apps/mailer/src/app/support.component.ts",
       "apps/mailer/src/app/suppressions.component.spec.ts",
       "apps/mailer/src/app/support.component.spec.ts"
     ],
-    "executionQueue": "held",
-    "executionApproved": false,
+    "executionQueue": "backend",
+    "executionApproved": true,
     "parentV3": "10.06",
     "wave": "W5",
     "roleId": "A10",
     "estimatedMinutes": 30,
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0208.md",
-    "testCommand": "From apps/mailer (future approved frontend lane): npm run build; npm test -- configured targeted spec; record actual browser/UI requirements; git diff --check.",
+    "testCommand": "Build apps/mailer and run its configured focused Angular tests; submit exact reviewed source.",
     "lastParentUnit": false,
-    "operatorOnly": true
+    "operatorOnly": false
   },
   "MLR-0209": {
     "Issue Type": "Story",
@@ -5684,6 +5692,26 @@
     "estimatedMinutes": 45,
     "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0281.md",
     "testCommand": "Run PortalEndpointTests and SuppressionQueryTests including PostgresSuppressionQueryTests; build Mailer.sln.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0282": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/tests/Mailer.Tests/Fixtures/PostgresFixture.cs",
+      "services/mailer/tests/Mailer.Tests/PostgresFixtureTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W5",
+    "roleId": "A08",
+    "estimatedMinutes": 25,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0282.md",
+    "testCommand": "Run PostgresFixtureTests on the isolated fixture and build Mailer.sln.",
     "lastParentUnit": false,
     "operatorOnly": false
   }

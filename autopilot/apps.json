@@ -26,7 +26,26 @@
         "services/mailer"
       ],
       "backend_files": [
-        ".github/workflows/standalone-ci.yml"
+        ".github/workflows/standalone-ci.yml",
+        "apps/mailer/package.json",
+        "apps/mailer/package-lock.json",
+        "apps/mailer/tsconfig.json",
+        "apps/mailer/angular.json",
+        "apps/mailer/src/index.html",
+        "apps/mailer/src/styles.css",
+        "apps/mailer/src/main.ts",
+        "apps/mailer/src/app/app.component.ts",
+        "apps/mailer/src/app/app.component.spec.ts",
+        "apps/mailer/src/app/app.routes.ts",
+        "apps/mailer/src/app/domain-status.component.ts",
+        "apps/mailer/src/app/usage.component.ts",
+        "apps/mailer/src/app/portal-api.service.ts",
+        "apps/mailer/src/app/domain-status.component.spec.ts",
+        "apps/mailer/src/app/usage.component.spec.ts",
+        "apps/mailer/src/app/suppressions.component.ts",
+        "apps/mailer/src/app/support.component.ts",
+        "apps/mailer/src/app/suppressions.component.spec.ts",
+        "apps/mailer/src/app/support.component.spec.ts"
       ],
       "execution_policies": {
         "backend": "autopilot/projects/mailer/automation/BACKEND_EXECUTION.json"

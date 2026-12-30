@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Mailer.Tests.Fixtures;
 using Npgsql;
 using Xunit;
@@ -102,6 +103,56 @@ public sealed class PostgresFixtureTests : IAsyncLifetime
         await secondSql.OpenAsync();
         Assert.Equal(0L, await secondSql.ScalarAsync<long>(
             "SELECT count(*) FROM information_schema.tables WHERE table_name = 'mailer_isolation_probe'"));
+    }
+
+    [Fact]
+    public async Task Shared_database_admission_waits_for_the_current_allocator()
+    {
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(PostgresFixture.ConnectionStringEnvironmentVariable)))
+            return;
+
+        var settings = new NpgsqlConnectionStringBuilder(_fixture.ConnectionString) { Database = "postgres", Pooling = false };
+        await using var admin = new NpgsqlConnection(settings.ConnectionString);
+        await admin.OpenAsync();
+        const long key = PostgresFixture.SharedDatabaseAdmissionKey;
+        await using (var owner = new NpgsqlCommand("SELECT pg_advisory_lock(@key)", admin))
+        {
+            owner.Parameters.AddWithValue("key", key);
+            await owner.ExecuteNonQueryAsync();
+        }
+
+        var allocation = PostgresFixture.StartAsync();
+        var sawWaitingAllocator = false;
+        try
+        {
+            await using var probe = new NpgsqlCommand(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_locks
+                    WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1
+                      AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                      AND classid::bigint = @high_key AND objid::bigint = @low_key)
+                """, admin);
+            probe.Parameters.AddWithValue("high_key", key >> 32);
+            probe.Parameters.AddWithValue("low_key", key & uint.MaxValue);
+            var elapsed = Stopwatch.StartNew();
+            while (!allocation.IsCompleted && elapsed.Elapsed < TimeSpan.FromSeconds(25))
+            {
+                if (await probe.ExecuteScalarAsync() is true)
+                {
+                    sawWaitingAllocator = true;
+                    break;
+                }
+                await Task.Delay(100);
+            }
+        }
+        finally
+        {
+            await admin.CloseAsync();
+            await using var created = await allocation;
+        }
+
+        Assert.True(sawWaitingAllocator, "PostgreSQL did not observe a waiting fixture allocator.");
     }
 
     [Fact]
