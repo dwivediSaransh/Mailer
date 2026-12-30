@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.Threading;
 using System.Threading.Tasks;
+using Mailer.Domain.Tenancy;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
@@ -177,7 +178,7 @@ public sealed class OutboxStore
     private const int FailedState = 3;
     private const int UnknownState = 4;
 
-    private const string ClaimSql = """
+    private const string ClaimCandidateSql = """
         WITH candidate AS (
             SELECT o.id
             FROM mailer_outbox o
@@ -185,6 +186,9 @@ public sealed class OutboxStore
             WHERE o.state = 0
               AND m.tenant_id = @tenantId
               AND o.available_at <= @now
+        """;
+
+    private const string ClaimLeaseSql = """
             ORDER BY o.available_at, o.sequence, o.id
             FOR UPDATE OF o SKIP LOCKED
             LIMIT 1
@@ -198,6 +202,10 @@ public sealed class OutboxStore
         WHERE o.id = c.id
         RETURNING o.id, o.message_id, o.recipient_id, o.sequence, o.created_at, o.available_at;
         """;
+
+    private const string ClaimSql = ClaimCandidateSql + "\n" + ClaimLeaseSql;
+    private const string ClaimScopedSql = ClaimCandidateSql +
+        "\n      AND m.app_id = @appId AND m.stream_id = @streamId\n" + ClaimLeaseSql;
 
     private const string CompleteSql = """
         UPDATE mailer_outbox
@@ -242,12 +250,37 @@ public sealed class OutboxStore
     /// claimable, and throws <see cref="ArgumentException"/> for an empty scope/owner, a
     /// non-positive duration or a default evaluation time before writing anything.
     /// </summary>
-    public async Task<OutboxClaimResult> ClaimAsync(
+    public Task<OutboxClaimResult> ClaimAsync(
         string tenantId,
         string leaseOwner,
         TimeSpan leaseDuration,
         DateTimeOffset now,
+        CancellationToken cancellationToken = default) =>
+        ClaimCoreAsync(tenantId, null, leaseOwner, leaseDuration, now, cancellationToken);
+
+    /// <summary>Claims the next due dispatch within the exact tenant, application and stream.</summary>
+    public Task<OutboxClaimResult> ClaimScopedAsync(
+        Scope scope,
+        string leaseOwner,
+        TimeSpan leaseDuration,
+        DateTimeOffset now,
         CancellationToken cancellationToken = default)
+    {
+        if (scope == default)
+        {
+            throw new ArgumentException("An outbox claim requires a complete tenancy scope.", nameof(scope));
+        }
+
+        return ClaimCoreAsync(scope.Tenant.Value, scope, leaseOwner, leaseDuration, now, cancellationToken);
+    }
+
+    private async Task<OutboxClaimResult> ClaimCoreAsync(
+        string tenantId,
+        Scope? scope,
+        string leaseOwner,
+        TimeSpan leaseDuration,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
     {
         ValidateClaimArguments(tenantId, leaseOwner, leaseDuration, now);
 
@@ -268,9 +301,16 @@ public sealed class OutboxStore
 
         OutboxClaim? claimed = null;
 
-        await using (var command = new NpgsqlCommand(ClaimSql, npgsqlConnection, npgsqlTransaction))
+        var sql = scope.HasValue ? ClaimScopedSql : ClaimSql;
+        await using (var command = new NpgsqlCommand(sql, npgsqlConnection, npgsqlTransaction))
         {
             command.Parameters.AddWithValue("tenantId", tenantId);
+            if (scope is Scope exact)
+            {
+                command.Parameters.AddWithValue("appId", exact.App.Value);
+                command.Parameters.AddWithValue("streamId", exact.Stream.Value);
+            }
+
             command.Parameters.AddWithValue("now", now.UtcDateTime);
             command.Parameters.AddWithValue("leaseExpiresAt", leaseExpiresAt.UtcDateTime);
             command.Parameters.AddWithValue("leaseId", leaseId);
@@ -302,7 +342,9 @@ public sealed class OutboxStore
             return new OutboxClaimResult
             {
                 Status = OutboxClaimStatus.NotAvailable,
-                Reason = "No pending, due dispatch is available in this tenant scope."
+                Reason = scope.HasValue
+                    ? "No pending, due dispatch is available in this application stream."
+                    : "No pending, due dispatch is available in this tenant scope."
             };
         }
 
