@@ -450,7 +450,10 @@ public sealed class MessageIntakeService
                 CreateRecipients(addresses, now),
                 preCheck.ResolvedExpiry ?? requestedExpiry,
                 now);
-            command = IntakeCommand.Create(message, idempotencyKey, keyExpiresAt, now);
+            command = IntakeCommand.Create(message, idempotencyKey, keyExpiresAt, now) with
+            {
+                VerifiedSenderIdentityId = _scopedSenderReader is null ? null : request.SenderIdentityId?.Trim()
+            };
         }
         catch (ArgumentException exception)
         {

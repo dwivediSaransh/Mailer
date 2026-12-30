@@ -63,8 +63,13 @@ internal sealed class PostgresIntakePorts(MailerDbContext context, int quotaLimi
 
     public async Task<IntakeResult> SubmitAsync(IntakeCommand command, CancellationToken cancellationToken = default)
     {
-        IntakeStoreResult result = await _intake.SubmitAsync(
-            command.Message, command.IdempotencyKey, command.KeyExpiresAt, command.Now, cancellationToken);
+        if (!Guid.TryParseExact(command.VerifiedSenderIdentityId, "D", out Guid senderId) || senderId == Guid.Empty)
+        {
+            throw new InvalidOperationException("Local PostgreSQL intake requires an authorized sender UUID.");
+        }
+
+        IntakeStoreResult result = await _intake.SubmitWithVerifiedSenderAsync(
+            command.Message, senderId, command.IdempotencyKey, command.KeyExpiresAt, command.Now, cancellationToken);
         IntakeDecision decision = result.Decision switch
         {
             IntakeStoreDecision.Accepted => IntakeDecision.Accepted,

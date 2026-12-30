@@ -97,6 +97,10 @@
     {
       "file": "023_rendered_payload_message_scope.sql",
       "sha256": "c00b29f2359710237642c9c6fb4a9feb93badab8de0b47ad3f71e21dc1d72e13"
+    },
+    {
+      "file": "024_message_sender_bindings.sql",
+      "sha256": "afc87fa8cdb2844ecb966ded95e65d2fbec47a2f5b94d5b793f2d834b96bf1e1"
     }
   ],
   "rollbackOnly": [

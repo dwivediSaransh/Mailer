@@ -50,6 +50,7 @@ public sealed class IntakeHostTests : IAsyncLifetime
     private const string SeededSenderId = "11111111-1111-1111-1111-111111111111";
     private const string ForeignSenderId = "99999999-9999-9999-9999-999999999999";
     private const string UnverifiedSenderId = "44444444-4444-4444-4444-444444444444";
+    private const string SubstituteSenderId = "55555555-5555-5555-5555-555555555555";
     private const string SingleRecipientJson = """{"senderIdentityId":"11111111-1111-1111-1111-111111111111","recipients":[{"address":"ada@invalid.test"}],"templateId":"welcome","templateVersion":1,"variables":{"name":"Ada"}}""";
 
     private static readonly Guid CredentialId = Guid.Parse("22222222-2222-2222-2222-222222222222");
@@ -91,6 +92,18 @@ public sealed class IntakeHostTests : IAsyncLifetime
         {
             await _fixture.ExecuteAsync(_fixture.ReadMigration("006_templates.sql") + "\n" +
                 _fixture.ReadMigration("021_template_variable_schema.sql"));
+        }
+
+        if (!await _fixture.ScalarAsync<bool>("SELECT to_regclass('mailer_message_sender_bindings') IS NOT NULL"))
+        {
+            foreach (string migration in new[]
+            {
+                "010_retention_audit.sql", "022_route_versions.sql", "023_rendered_payload_message_scope.sql",
+                "024_message_sender_bindings.sql"
+            })
+            {
+                await _fixture.ExecuteAsync(_fixture.ReadMigration(migration));
+            }
         }
 
         // The fixture resets intake rows only; quota counters and reservations are per-test state
@@ -144,6 +157,8 @@ public sealed class IntakeHostTests : IAsyncLifetime
         Assert.Equal(2, await CountAsync("mailer_outbox"));
         Assert.Equal(0, await CountAsync("mailer_outbox WHERE state <> 0"));
         Assert.Equal(1, await CountAsync("mailer_idempotency"));
+        Assert.Equal(1, await CountAsync("mailer_message_sender_bindings WHERE tenant_id = 'acme' AND app_id = 'billing' AND stream_id = 'transactional'"));
+        Assert.Equal(Guid.Parse(SeededSenderId), await ReadSenderBindingAsync(messageId));
         Assert.Equal(1, await CountAsync("mailer_quota_reservations"));
         Assert.Equal(2, await _fixture.ScalarAsync<int>("SELECT used_units FROM mailer_quota_counters"));
 
@@ -230,6 +245,7 @@ public sealed class IntakeHostTests : IAsyncLifetime
         Assert.Equal("sender identity is unknown.", problem.Detail);
         Assert.Equal(0, await CountAsync("mailer_messages"));
         Assert.Equal(0, await CountAsync("mailer_outbox"));
+        Assert.Equal(0, await CountAsync("mailer_message_sender_bindings"));
         Assert.Equal(0, await CountAsync("mailer_quota_reservations"));
         Assert.Equal(0, await CountAsync("mailer_quota_counters"));
     }
@@ -276,10 +292,94 @@ public sealed class IntakeHostTests : IAsyncLifetime
         Assert.Equal(2, await CountAsync("mailer_recipients"));
         Assert.Equal(2, await CountAsync("mailer_outbox"));
         Assert.Equal(2, await CountAsync("mailer_idempotency"));
+        Assert.Equal(2, await CountAsync("mailer_message_sender_bindings"));
         Assert.Equal(2, await CountAsync("mailer_quota_reservations"));
         Assert.Equal(1, await CountAsync("mailer_quota_counters"));
         Assert.Equal(2, await _fixture.ScalarAsync<int>("SELECT used_units FROM mailer_quota_counters"));
     }
+
+    [Fact]
+    public async Task ReplayRejectsAnotherVerifiedUuidWithTheSameVerificationMethod()
+    {
+        const string key = "bound-sender-replay";
+        using var accepted = await PostJson(_client, Content(SingleRecipientJson), key);
+        Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
+        var original = await ReadBodyAsync<MessageAcceptedDto>(accepted);
+        await _fixture.ExecuteAsync($"""
+            UPDATE mailer_sender_identities SET verification_method = 'verified-original' WHERE id = '{SeededSenderId}';
+            INSERT INTO mailer_sender_identities
+                (id, tenant_id, app_id, stream_id, verification_status, verification_method, created_at)
+            VALUES ('{SubstituteSenderId}', 'acme', 'billing', 'transactional', 1, 'dkim', now());
+            """);
+
+        using var replay = await PostJson(_client,
+            Content(SingleRecipientJson.Replace(SeededSenderId, SubstituteSenderId, StringComparison.Ordinal)), key);
+        Assert.Equal(HttpStatusCode.Conflict, replay.StatusCode);
+        Assert.Equal("urn:mailer:problem:idempotency-conflict", (await ReadBodyAsync<ProblemDto>(replay)).Type);
+        Assert.Equal(Guid.Parse(SeededSenderId), await ReadSenderBindingAsync(Guid.Parse(original.MessageId)));
+        Assert.Equal(1, await CountAsync("mailer_messages"));
+        Assert.Equal(1, await CountAsync("mailer_quota_reservations"));
+    }
+
+    [Fact]
+    public async Task ConcurrentReplaysUseOneMessageAndOneSenderBinding()
+    {
+        const string key = "bound-concurrent-replay";
+        var responses = await Task.WhenAll(
+            PostJson(_client, Content(SingleRecipientJson), key),
+            PostJson(_client, Content(SingleRecipientJson), key));
+        using var first = responses[0];
+        using var second = responses[1];
+        Assert.Equal(HttpStatusCode.Accepted, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, second.StatusCode);
+        var firstId = Guid.Parse((await ReadBodyAsync<MessageAcceptedDto>(first)).MessageId);
+        Assert.Equal(firstId, Guid.Parse((await ReadBodyAsync<MessageAcceptedDto>(second)).MessageId));
+        Assert.Equal(Guid.Parse(SeededSenderId), await ReadSenderBindingAsync(firstId));
+        Assert.Equal(1, await CountAsync("mailer_message_sender_bindings"));
+        Assert.Equal(1, await CountAsync("mailer_quota_reservations"));
+    }
+
+    [Fact]
+    public async Task LegacyReplayKeepsTheOriginalMessageWithoutCreatingABinding()
+    {
+        const string key = "legacy-sender-replay";
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        var message = Message.Create(Scope, SenderIdentity.Create(Scope, SenderVerificationStatus.Verified, "dkim"), "welcome", 1,
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["name"] = "Ada" },
+            [Recipient.Create("ada@invalid.test", 0, now)], now.AddHours(1), now);
+        await using var context = _fixture.CreateContext();
+        var legacy = await new IntakeStore(context).SubmitAsync(message, key, now.AddHours(2), now);
+        Assert.True(legacy.IsNew);
+
+        using var replay = await PostJson(_client, Content(SingleRecipientJson), key);
+        Assert.Equal(HttpStatusCode.Accepted, replay.StatusCode);
+        Assert.Equal(message.Id, Guid.Parse((await ReadBodyAsync<MessageAcceptedDto>(replay)).MessageId));
+        Assert.Equal(1, await CountAsync("mailer_messages"));
+        Assert.Equal(0, await CountAsync("mailer_message_sender_bindings"));
+        Assert.Equal(0, await CountAsync("mailer_quota_reservations"));
+    }
+
+    [Fact]
+    public async Task RevocationAfterAuthorizationRollsBackTheEntireIntake()
+    {
+        using var factory = CreateFactory().WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            var original = services.Last(descriptor => descriptor.ServiceType == typeof(IScopedSenderIdentityReader));
+            services.AddScoped<IScopedSenderIdentityReader>(provider => new RevokingSenderReader(
+                (IScopedSenderIdentityReader)original.ImplementationFactory!(provider),
+                () => _fixture.ExecuteAsync($"UPDATE mailer_sender_identities SET verification_status = 0 WHERE id = '{SeededSenderId}'")));
+        }));
+        using var client = factory.CreateClient();
+        using var response = await PostJson(client, Content(SingleRecipientJson), "stale-sender-binding");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal("urn:mailer:problem:precommit-unavailable", (await ReadBodyAsync<ProblemDto>(response)).Type);
+        Assert.Equal(0, await _fixture.ScalarAsync<int>(
+            $"SELECT verification_status FROM mailer_sender_identities WHERE id = '{SeededSenderId}'"));
+        await AssertNoIntakeRowsAsync();
+    }
+
+    private Task<Guid> ReadSenderBindingAsync(Guid messageId) => _fixture.ScalarAsync<Guid>(
+        $"SELECT sender_id FROM mailer_message_sender_bindings WHERE message_id = '{messageId}'");
 
     [Fact]
     public async Task Host_Requires_Exact_Published_Scoped_Template_With_Stored_Declarations()
@@ -359,7 +459,7 @@ public sealed class IntakeHostTests : IAsyncLifetime
 
     private async Task AssertNoIntakeRowsAsync()
     {
-        foreach (string table in new[] { "mailer_messages", "mailer_recipients", "mailer_outbox", "mailer_idempotency",
+        foreach (string table in new[] { "mailer_messages", "mailer_recipients", "mailer_outbox", "mailer_idempotency", "mailer_message_sender_bindings",
             "mailer_quota_reservations", "mailer_quota_counters" })
         {
             Assert.Equal(0, await CountAsync(table));
@@ -615,6 +715,20 @@ public sealed class IntakeHostTests : IAsyncLifetime
         public Task<TemplateVariableSchema?> GetSchemaAsync(string templateId, int templateVersion,
             CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("Durable template declarations must use the same stored row.");
+    }
+
+    private sealed class RevokingSenderReader(IScopedSenderIdentityReader reader, Func<Task> revoke) : IScopedSenderIdentityReader
+    {
+        public async Task<SenderIdentity?> FindVerifiedAsync(Scope scope, string senderIdentityId, CancellationToken cancellationToken)
+        {
+            SenderIdentity? sender = await reader.FindVerifiedAsync(scope, senderIdentityId, cancellationToken);
+            if (sender is not null)
+            {
+                await revoke();
+            }
+
+            return sender;
+        }
     }
 
     private static TemplateVersion PublishTemplate(Scope scope, string templateId, int version, string content)

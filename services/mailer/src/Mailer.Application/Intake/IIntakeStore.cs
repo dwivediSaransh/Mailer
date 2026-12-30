@@ -49,6 +49,9 @@ public sealed record IntakeCommand(
     DateTimeOffset KeyExpiresAt,
     DateTimeOffset Now)
 {
+    /// <summary>The identity reference resolved by a scoped intake reader, when the host uses one.</summary>
+    public string? VerifiedSenderIdentityId { get; internal init; }
+
     /// <summary>
     /// Creates a submission command. The message must not be expired, the key retention must be
     /// strictly in the future, and the key must be a single opaque token of at most 255 characters

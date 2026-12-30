@@ -4,17 +4,16 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Mailer.Domain.Messages;
+using Mailer.Domain.Tenancy;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 
 namespace Mailer.Persistence.PostgreSql;
 
 /// <summary>
-/// Persistence decision for one atomic intake submission. This primitive owns its input and output
-/// types so the persistence project does not reference the application project (the scoped commit
-/// cannot carry that project reference, and persistence should not depend on the application layer
-/// anyway). The application-facing <c>IIntakeStore</c> contract is adapted to this primitive by the
-/// composition/adapter layer.
+/// Persistence decision for one atomic intake submission. The host adapts this result to the
+/// application-facing intake contract.
 /// </summary>
 public enum IntakeStoreDecision
 {
@@ -52,6 +51,20 @@ public sealed record IntakeStoreResult(
 /// </summary>
 public sealed class IntakeStore
 {
+    private const string InsertSenderBindingSql = """
+        INSERT INTO mailer_message_sender_bindings (message_id, tenant_id, app_id, stream_id, sender_id)
+        SELECT @message, s.tenant_id, s.app_id, s.stream_id, s.id
+        FROM mailer_sender_identities s
+        WHERE s.tenant_id = @tenant AND s.app_id = @app AND s.stream_id = @stream
+          AND s.id = @sender AND s.verification_status = @verified AND s.verification_method = @method
+        FOR SHARE OF s;
+        """;
+
+    private const string ReadSenderBindingSql = """
+        SELECT sender_id FROM mailer_message_sender_bindings
+        WHERE message_id = @message AND tenant_id = @tenant AND app_id = @app AND stream_id = @stream;
+        """;
+
     private readonly MailerDbContext _context;
 
     public IntakeStore(MailerDbContext context)
@@ -124,12 +137,39 @@ public sealed class IntakeStore
     /// message; a duplicate returns the original id and content hash; a conflict returns the existing
     /// hash. Invalid arguments throw <see cref="ArgumentException"/> before any write.
     /// </summary>
-    public async Task<IntakeStoreResult> SubmitAsync(
+    public Task<IntakeStoreResult> SubmitAsync(
         Message message,
         string idempotencyKey,
         DateTimeOffset keyExpiresAt,
         DateTimeOffset now,
+        CancellationToken cancellationToken = default) =>
+        SubmitCoreAsync(message, null, idempotencyKey, keyExpiresAt, now, cancellationToken);
+
+    /// <summary>Submits intake with the exact scoped sender UUID verified by the host.</summary>
+    public Task<IntakeStoreResult> SubmitWithVerifiedSenderAsync(
+        Message message,
+        Guid verifiedSenderId,
+        string idempotencyKey,
+        DateTimeOffset keyExpiresAt,
+        DateTimeOffset now,
         CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        if (verifiedSenderId == Guid.Empty || message.Sender.Verification != SenderVerificationStatus.Verified)
+        {
+            throw new ArgumentException("Intake requires an explicit verified sender binding.", nameof(verifiedSenderId));
+        }
+
+        return SubmitCoreAsync(message, verifiedSenderId, idempotencyKey, keyExpiresAt, now, cancellationToken);
+    }
+
+    private async Task<IntakeStoreResult> SubmitCoreAsync(
+        Message message,
+        Guid? verifiedSenderId,
+        string idempotencyKey,
+        DateTimeOffset keyExpiresAt,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
     {
         if (message is null)
         {
@@ -165,7 +205,7 @@ public sealed class IntakeStore
         {
             if (existing.ExpiresAt > now)
             {
-                return Classify(message, idempotencyKey, existing, now);
+                return await ClassifyAsync(message, verifiedSenderId, existing, now, cancellationToken).ConfigureAwait(false);
             }
 
             // Retention window closed: the key may be reused. The delete happens inside the same
@@ -177,7 +217,7 @@ public sealed class IntakeStore
                     await _context.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
                 _context.IdempotencyKeys.Remove(existing);
                 await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-                await InsertNewIntakeAsync(message, idempotencyKey, keyExpiresAt, now, cancellationToken)
+                await InsertNewIntakeAsync(message, verifiedSenderId, idempotencyKey, keyExpiresAt, now, cancellationToken)
                     .ConfigureAwait(false);
                 await expiryTransaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             }
@@ -185,7 +225,7 @@ public sealed class IntakeStore
             {
                 _context.IdempotencyKeys.Remove(existing);
                 await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-                await InsertNewIntakeAsync(message, idempotencyKey, keyExpiresAt, now, cancellationToken)
+                await InsertNewIntakeAsync(message, verifiedSenderId, idempotencyKey, keyExpiresAt, now, cancellationToken)
                     .ConfigureAwait(false);
             }
 
@@ -200,7 +240,7 @@ public sealed class IntakeStore
         {
             try
             {
-                await InsertNewIntakeAsync(message, idempotencyKey, keyExpiresAt, now, cancellationToken)
+                await InsertNewIntakeAsync(message, verifiedSenderId, idempotencyKey, keyExpiresAt, now, cancellationToken)
                     .ConfigureAwait(false);
             }
             catch (DbUpdateException exception) when (IsIdempotencyKeyConflict(exception))
@@ -215,7 +255,7 @@ public sealed class IntakeStore
                     throw;
                 }
 
-                return Classify(message, idempotencyKey, winner, now);
+                return await ClassifyAsync(message, verifiedSenderId, winner, now, CancellationToken.None).ConfigureAwait(false);
             }
 
             return new IntakeStoreResult(
@@ -228,7 +268,7 @@ public sealed class IntakeStore
         await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await InsertNewIntakeAsync(message, idempotencyKey, keyExpiresAt, now, cancellationToken)
+            await InsertNewIntakeAsync(message, verifiedSenderId, idempotencyKey, keyExpiresAt, now, cancellationToken)
                 .ConfigureAwait(false);
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -244,7 +284,7 @@ public sealed class IntakeStore
                 throw;
             }
 
-            return Classify(message, idempotencyKey, winner, now);
+            return await ClassifyAsync(message, verifiedSenderId, winner, now, CancellationToken.None).ConfigureAwait(false);
         }
 
         return new IntakeStoreResult(
@@ -256,6 +296,7 @@ public sealed class IntakeStore
 
     private async Task InsertNewIntakeAsync(
         Message message,
+        Guid? verifiedSenderId,
         string idempotencyKey,
         DateTimeOffset keyExpiresAt,
         DateTimeOffset now,
@@ -286,6 +327,24 @@ public sealed class IntakeStore
         _context.Outbox.AddRange(outboxRows);
         _context.IdempotencyKeys.Add(keyRow);
         await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        if (verifiedSenderId is Guid senderId)
+        {
+            await WriteSenderBindingAsync(message, senderId, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task WriteSenderBindingAsync(Message message, Guid senderId, CancellationToken cancellationToken)
+    {
+        var transaction = _context.Database.CurrentTransaction
+            ?? throw new InvalidOperationException("A message sender binding requires the intake transaction.");
+        await using var command = BindingCommand(InsertSenderBindingSql, message.Id, message.Scope, transaction);
+        command.Parameters.AddWithValue("sender", senderId);
+        command.Parameters.AddWithValue("verified", (int)SenderVerificationStatus.Verified);
+        command.Parameters.AddWithValue("method", message.Sender.VerificationMethod);
+        if (await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
+        {
+            throw new InvalidOperationException("The validated sender evidence changed before intake committed.");
+        }
     }
 
     private async Task<IdempotencyRow?> FindKeyAsync(
@@ -303,17 +362,52 @@ public sealed class IntakeStore
                 cancellationToken).ConfigureAwait(false);
     }
 
-    private static IntakeStoreResult Classify(
+    private async Task<IntakeStoreResult> ClassifyAsync(
         Message message,
-        string idempotencyKey,
+        Guid? verifiedSenderId,
         IdempotencyRow existing,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
     {
-        var decision = existing.ContentHash == message.ContentHash
-            ? IntakeStoreDecision.Duplicate
-            : IntakeStoreDecision.Conflict;
+        var decision = IntakeStoreDecision.Conflict;
+        if (existing.ContentHash == message.ContentHash)
+        {
+            if (verifiedSenderId is null ||
+                await MatchesSenderBindingAsync(existing.MessageId, message.Scope, verifiedSenderId.Value, cancellationToken)
+                    .ConfigureAwait(false))
+            {
+                decision = IntakeStoreDecision.Duplicate;
+            }
+        }
 
         return new IntakeStoreResult(existing.MessageId, existing.ContentHash, now, decision);
+    }
+
+    private async Task<bool> MatchesSenderBindingAsync(
+        Guid messageId, Scope scope, Guid senderId, CancellationToken cancellationToken)
+    {
+        await _context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await using var command = BindingCommand(ReadSenderBindingSql, messageId, scope, _context.Database.CurrentTransaction);
+            object? recordedSender = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            return recordedSender is null || recordedSender is Guid recordedId && recordedId == senderId;
+        }
+        finally
+        {
+            await _context.Database.CloseConnectionAsync().ConfigureAwait(false);
+        }
+    }
+
+    private NpgsqlCommand BindingCommand(string sql, Guid messageId, Scope scope, IDbContextTransaction? transaction)
+    {
+        var command = new NpgsqlCommand(sql, (NpgsqlConnection)_context.Database.GetDbConnection(),
+            transaction is null ? null : (NpgsqlTransaction)transaction.GetDbTransaction());
+        command.Parameters.AddWithValue("message", messageId);
+        command.Parameters.AddWithValue("tenant", scope.Tenant.Value);
+        command.Parameters.AddWithValue("app", scope.App.Value);
+        command.Parameters.AddWithValue("stream", scope.Stream.Value);
+        return command;
     }
 
     private static void ValidateKey(string? idempotencyKey)
