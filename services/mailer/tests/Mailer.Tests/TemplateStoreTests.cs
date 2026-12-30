@@ -4,6 +4,8 @@ using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using Mailer.Application.Templates;
+using Mailer.Domain.Messages;
 using Mailer.Domain.Templates;
 using Mailer.Domain.Tenancy;
 using Mailer.Persistence.PostgreSql;
@@ -30,6 +32,7 @@ public sealed class TemplateStoreTests : IAsyncLifetime
     private const string ContentV2 = "Hello {{Name}}, welcome to the mailbox (updated).";
     private const string ContentOther = "Hello {{Name}}, hello from another tenant.";
     private const string Approver = "billing-owner";
+    private const string VariableSchemaMigration = "021_template_variable_schema.sql";
 
     private static readonly DateTimeOffset CreatedAt = new(2026, 12, 21, 3, 15, 0, TimeSpan.Zero);
 
@@ -74,6 +77,134 @@ public sealed class TemplateStoreTests : IAsyncLifetime
         }
 
         await _fixture.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task PublishedSchemaReadsAreFullyScopedAndKeepDeclarationOrder()
+    {
+        await ExecuteAsync(ReadMigration(VariableSchemaMigration));
+        var owner = ScopeA();
+        var other = ScopeB();
+        var ownerSchema = TemplateVariableSchema.Create([
+            TemplateVariableDefinition.Create("Name", TemplateVariableType.String, true, 42),
+            TemplateVariableDefinition.Create("Due", TemplateVariableType.DateTime, false, 36)
+        ]);
+        var otherSchema = TemplateVariableSchema.Create([
+            TemplateVariableDefinition.Create("Name", TemplateVariableType.Number, false, 10)
+        ]);
+
+        Assert.Throws<NotSupportedException>(() =>
+            ((IList<TemplateVariableDefinition>)ownerSchema.Variables)[0] = otherSchema.Variables[0]);
+
+        await using var context = CreateContext();
+        var store = new TemplateStore(context);
+        Assert.Equal(TemplateStoreDecision.Created,
+            (await store.CreateDraftWithSchemaAsync(owner, TemplateId, 1, ContentV1, CreatedAt, ownerSchema)).Decision);
+        Assert.Null(await store.GetPublishedWithSchemaAsync(owner, TemplateId, 1));
+        Assert.Equal(TemplateStoreDecision.Published,
+            (await store.PublishAsync(owner, TemplateId, 1, Approver, PublishedAtV1)).Decision);
+        Assert.Null(await store.GetPublishedWithSchemaAsync(other, TemplateId, 1));
+
+        Assert.Equal(TemplateStoreDecision.Created,
+            (await store.CreateDraftWithSchemaAsync(other, TemplateId, 1, ContentOther, CreatedAt, otherSchema)).Decision);
+        Assert.Equal(TemplateStoreDecision.Published,
+            (await store.PublishAsync(other, TemplateId, 1, Approver, PublishedAtV1)).Decision);
+        var ownerRead = Assert.IsType<PublishedTemplateWithSchema>(await store.GetPublishedWithSchemaAsync(owner, TemplateId, 1));
+        var otherRead = Assert.IsType<PublishedTemplateWithSchema>(await store.GetPublishedWithSchemaAsync(other, TemplateId, 1));
+        Assert.Equal(owner, ownerRead.Version.Template.Scope);
+        Assert.Equal(other, otherRead.Version.Template.Scope);
+        Assert.Collection(Assert.IsType<TemplateVariableSchema>(ownerRead.Schema).Variables,
+            name => Assert.Equal(("Name", TemplateVariableType.String, true, 42), (name.Name, name.Type, name.Required, name.MaxLength)),
+            due => Assert.Equal(("Due", TemplateVariableType.DateTime, false, 36), (due.Name, due.Type, due.Required, due.MaxLength)));
+        var separate = Assert.Single(Assert.IsType<TemplateVariableSchema>(otherRead.Schema).Variables);
+        Assert.Equal(("Name", TemplateVariableType.Number, false, 10),
+            (separate.Name, separate.Type, separate.Required, separate.MaxLength));
+
+        var foreignStream = Scope.Create(other.Tenant, other.App, StreamId.Create("reports"));
+        var foreignApp = Scope.Create(other.Tenant, AppId.Create("reports"), other.Stream);
+        Assert.Null(await store.GetPublishedWithSchemaAsync(foreignStream, TemplateId, 1));
+        Assert.Null(await store.GetPublishedWithSchemaAsync(foreignApp, TemplateId, 1));
+        Assert.Null(await store.GetPublishedWithSchemaAsync(owner, OtherTemplateId, 1));
+        Assert.Null(await store.GetPublishedWithSchemaAsync(owner, TemplateId, 2));
+    }
+
+    [Fact]
+    public async Task LegacyPublishedVersionSurvivesForwardMigrationAndDiffersFromEmptySchema()
+    {
+        var scope = ScopeA();
+        await using var context = CreateContext();
+        var store = new TemplateStore(context);
+        await store.CreateDraftAsync(scope, TemplateId, 1, ContentV1, CreatedAt);
+        Assert.Equal(TemplateStoreDecision.Published,
+            (await store.PublishAsync(scope, TemplateId, 1, Approver, PublishedAtV1)).Decision);
+
+        await ExecuteAsync(ReadMigration(VariableSchemaMigration));
+        var legacy = Assert.IsType<PublishedTemplateWithSchema>(await store.GetPublishedWithSchemaAsync(scope, TemplateId, 1));
+        Assert.Null(legacy.Schema);
+        Assert.Equal(ContentV1, legacy.Version.Content);
+
+        await store.CreateDraftWithSchemaAsync(scope, TemplateId, 2, "No variables.", CreatedAt, TemplateVariableSchema.Empty);
+        Assert.Equal(TemplateStoreDecision.Published,
+            (await store.PublishAsync(scope, TemplateId, 2, Approver, PublishedAtV2)).Decision);
+        var empty = Assert.IsType<PublishedTemplateWithSchema>(await store.GetPublishedWithSchemaAsync(scope, TemplateId, 2));
+        Assert.Empty(Assert.IsType<TemplateVariableSchema>(empty.Schema).Variables);
+
+        var rejected = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(
+            "UPDATE mailer_templates SET variable_schema = '[]'::jsonb WHERE version = 1"));
+        Assert.Equal(PostgresErrorCodes.RestrictViolation, rejected.SqlState);
+        Assert.Null((await store.GetPublishedWithSchemaAsync(scope, TemplateId, 1))!.Schema);
+    }
+
+    [Fact]
+    public async Task TypedDraftWriteRejectsTooManyDeclarationsAndSqlRejectsInvalidShapes()
+    {
+        await ExecuteAsync(ReadMigration(VariableSchemaMigration));
+        var tooMany = TemplateVariableSchema.Create(Enumerable.Range(0, Message.MaxVariables + 1).Select(index =>
+            TemplateVariableDefinition.Create($"v{index}", TemplateVariableType.String, false, 12)));
+        var scope = ScopeA();
+        await using var context = CreateContext();
+        var store = new TemplateStore(context);
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () =>
+            await store.CreateDraftWithSchemaAsync(scope, TemplateId, 1, ContentV1, CreatedAt, tooMany));
+        Assert.Empty(await store.GetVersionsAsync(scope, TemplateId));
+
+        Assert.Equal(TemplateStoreDecision.Created,
+            (await store.CreateDraftAsync(scope, TemplateId, 1, ContentV1, CreatedAt)).Decision);
+        foreach (string value in new[]
+        {
+            "'null'::jsonb", "'{}'::jsonb",
+            $"(SELECT jsonb_agg(0) FROM generate_series(1, {Message.MaxVariables + 1}))"
+        })
+        {
+            var rejected = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(
+                $"UPDATE mailer_templates SET variable_schema = {value}"));
+            Assert.Equal(PostgresErrorCodes.CheckViolation, rejected.SqlState);
+        }
+    }
+
+    [Theory]
+    [InlineData("""[{"Name":"Name","Type":0,"MaxLength":10}]""")]
+    [InlineData("""[{"Name":"Name","Type":123,"Required":true,"MaxLength":10}]""")]
+    [InlineData("""[{"Name":"Name","Type":0,"Required":false,"MaxLength":0}]""")]
+    [InlineData("""[{"Name":"Name","Type":0,"Required":false,"MaxLength":5},{"Name":"Name","Type":0,"Required":true,"MaxLength":10}]""")]
+    [InlineData("[null]")]
+    public async Task CorruptDeclarationsCannotResolveAsAnAuthoritativeSchema(string json)
+    {
+        await ExecuteAsync(ReadMigration(VariableSchemaMigration));
+        var scope = ScopeA();
+        await using var context = CreateContext();
+        var store = new TemplateStore(context);
+        await store.CreateDraftAsync(scope, TemplateId, 1, ContentV1, CreatedAt);
+        await using var connection = new NpgsqlConnection(_connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "UPDATE mailer_templates SET variable_schema = CAST(@json AS jsonb)", connection);
+        command.Parameters.AddWithValue("json", json);
+        Assert.Equal(1, await command.ExecuteNonQueryAsync());
+        Assert.Equal(TemplateStoreDecision.Published,
+            (await store.PublishAsync(scope, TemplateId, 1, Approver, PublishedAtV1)).Decision);
+        Assert.NotNull(await store.GetPublishedAsync(scope, TemplateId, 1));
+        await Assert.ThrowsAsync<InvalidDataException>(() => store.GetPublishedWithSchemaAsync(scope, TemplateId, 1));
     }
 
     [Fact]

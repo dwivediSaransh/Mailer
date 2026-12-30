@@ -29,6 +29,7 @@ public sealed class TemplateVersionRow
     public string Content { get; set; } = string.Empty;
 
     public string ContentHash { get; set; } = string.Empty;
+    public string? VariableSchemaJson { get; set; }
 
     public TemplateVersionState State { get; set; }
 
@@ -75,8 +76,8 @@ public sealed class TemplateVersionRow
 
 /// <summary>
 /// Maps the template version rows to PostgreSql tables and asserts the uniqueness and scope
-/// foreign key the store relies on. Nothing here relies on runtime conventions, so the generated
-/// schema equals the versioned SQL in <see cref="TemplateSchemaVersions"/>.
+/// foreign key the store relies on. The forward SQL migrations install the database constraints
+/// and published-row trigger.
 /// </summary>
 public static class TemplateMapping
 {
@@ -120,6 +121,9 @@ public static class TemplateMapping
                 .HasColumnType("text")
                 .HasMaxLength(64)
                 .IsRequired();
+            entity.Property(e => e.VariableSchemaJson)
+                .HasColumnName("variable_schema")
+                .HasColumnType("jsonb");
             entity.Property(e => e.State)
                 .HasColumnName("state")
                 .HasColumnType("integer")
@@ -158,8 +162,8 @@ public static class TemplateMapping
 /// </summary>
 public static class TemplateSchemaVersions
 {
-    /// <summary>The newest applied schema version.</summary>
-    public const string Current = "006";
+    /// <summary>The newest template schema migration.</summary>
+    public const string Current = "021";
 
     /// <summary>Version 006: one immutable row per logical template version per scope, with the unique scoped key and the published-row trigger.</summary>
     public const string CreateV006 = """

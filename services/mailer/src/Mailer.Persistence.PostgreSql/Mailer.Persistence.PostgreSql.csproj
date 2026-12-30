@@ -7,6 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../Mailer.Application/Mailer.Application.csproj" />
     <ProjectReference Include="../Mailer.Contracts/Mailer.Contracts.csproj" />
     <ProjectReference Include="../Mailer.Domain/Mailer.Domain.csproj" />
     <ProjectReference Include="../Mailer.Ports/Mailer.Ports.csproj" />

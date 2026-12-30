@@ -1,11 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Mailer.Application.Templates;
+using Mailer.Domain.Messages;
 using Mailer.Domain.Templates;
 using Mailer.Domain.Tenancy;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace Mailer.Persistence.PostgreSql;
 
@@ -40,6 +45,9 @@ public sealed record TemplateStoreResult(TemplateStoreDecision Decision, Templat
     public bool IsSuccess => Decision is TemplateStoreDecision.Created or TemplateStoreDecision.Published;
 }
 
+/// <summary>The exact published version and its recorded declarations. A legacy version can have no schema.</summary>
+public sealed record PublishedTemplateWithSchema(TemplateVersion Version, TemplateVariableSchema? Schema);
+
 /// <summary>
 /// Persistence for immutable, versioned templates. One row is one logical version inside one
 /// tenancy scope: the scoped key (tenant, app, stream, template id, version) is unique and the
@@ -53,10 +61,14 @@ public sealed class TemplateStore
     private const string SelectColumns =
         "id, tenant_id, app_id, stream_id, template_id, version, content, content_hash, state, approved_by, created_at, published_at";
 
-    private const string InsertSql =
-        "INSERT INTO mailer_templates " +
-        "(id, tenant_id, app_id, stream_id, template_id, version, content, content_hash, state, approved_by, created_at, published_at) " +
-        "VALUES (@id, @tenantId, @appId, @streamId, @templateId, @version, @content, @contentHash, 0, NULL, @createdAt, NULL)";
+    private const string InsertColumns =
+        "id, tenant_id, app_id, stream_id, template_id, version, content, content_hash, state, approved_by, created_at, published_at";
+    private const string InsertValues =
+        "@id, @tenantId, @appId, @streamId, @templateId, @version, @content, @contentHash, 0, NULL, @createdAt, NULL";
+
+    private const string InsertSql = "INSERT INTO mailer_templates (" + InsertColumns + ") VALUES (" + InsertValues + ")";
+    private const string InsertWithSchemaSql =
+        "INSERT INTO mailer_templates (" + InsertColumns + ", variable_schema) VALUES (" + InsertValues + ", @variableSchema)";
 
     private const string SelectForUpdateSql =
         "SELECT " + SelectColumns + " " +
@@ -65,11 +77,14 @@ public sealed class TemplateStore
         "AND template_id = @templateId AND version = @version " +
         "FOR UPDATE";
 
-    private const string SelectPublishedSql =
-        "SELECT " + SelectColumns + " " +
-        "FROM mailer_templates " +
+    private const string PublishedVersionFilter =
+        " FROM mailer_templates " +
         "WHERE tenant_id = @tenantId AND app_id = @appId AND stream_id = @streamId " +
         "AND template_id = @templateId AND version = @version AND state = 1";
+
+    private const string SelectPublishedSql = "SELECT " + SelectColumns + PublishedVersionFilter;
+    private const string SelectPublishedWithSchemaSql =
+        "SELECT " + SelectColumns + ", variable_schema" + PublishedVersionFilter;
 
     private const string SelectLatestPublishedSql =
         "SELECT " + SelectColumns + " " +
@@ -89,6 +104,11 @@ public sealed class TemplateStore
         "UPDATE mailer_templates SET state = 1, approved_by = @approvedBy, published_at = @publishedAt " +
         "WHERE id = @id AND state = 0";
 
+    private static readonly JsonSerializerOptions SchemaReadOptions = new()
+    {
+        RespectRequiredConstructorParameters = true
+    };
+
     private readonly MailerDbContext _context;
 
     public TemplateStore(MailerDbContext context)
@@ -102,20 +122,50 @@ public sealed class TemplateStore
     /// version number that already exists in the scope returns <see cref="TemplateStoreDecision.DuplicateVersion"/>
     /// and writes nothing; invalid arguments throw <see cref="ArgumentException"/> before any write.
     /// </summary>
-    public async Task<TemplateStoreResult> CreateDraftAsync(
+    public Task<TemplateStoreResult> CreateDraftAsync(
         Scope scope,
         string templateId,
         int version,
         string content,
         DateTimeOffset createdAt,
+        CancellationToken cancellationToken = default) =>
+        InsertDraftAsync(scope, templateId, version, content, createdAt, null, cancellationToken);
+
+    /// <summary>Persists a new draft with its explicit variable declarations, including an empty declaration set.</summary>
+    public Task<TemplateStoreResult> CreateDraftWithSchemaAsync(
+        Scope scope,
+        string templateId,
+        int version,
+        string content,
+        DateTimeOffset createdAt,
+        TemplateVariableSchema schema,
         CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(schema);
+        if (schema.Variables.Count > Message.MaxVariables)
+        {
+            throw new ArgumentOutOfRangeException(nameof(schema), $"At most {Message.MaxVariables} variables may be declared.");
+        }
+
+        return InsertDraftAsync(scope, templateId, version, content, createdAt,
+            JsonSerializer.Serialize(schema.Variables), cancellationToken);
+    }
+
+    private async Task<TemplateStoreResult> InsertDraftAsync(
+        Scope scope,
+        string templateId,
+        int version,
+        string content,
+        DateTimeOffset createdAt,
+        string? variableSchema,
+        CancellationToken cancellationToken)
     {
         var definition = TemplateDefinition.Create(templateId, scope, createdAt);
         var draft = TemplateVersion.CreateDraft(definition, version, content, createdAt);
 
         var connection = (NpgsqlConnection)_context.Database.GetDbConnection();
         await _context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var command = new NpgsqlCommand(InsertSql, connection);
+        await using var command = new NpgsqlCommand(variableSchema is null ? InsertSql : InsertWithSchemaSql, connection);
         AddParameters(
             command,
             ("id", Guid.NewGuid()),
@@ -127,6 +177,10 @@ public sealed class TemplateStore
             ("content", draft.Content),
             ("contentHash", draft.ContentHash),
             ("createdAt", draft.CreatedAt));
+        if (variableSchema is not null)
+        {
+            command.Parameters.AddWithValue("variableSchema", NpgsqlDbType.Jsonb, variableSchema);
+        }
 
         try
         {
@@ -248,6 +302,60 @@ public sealed class TemplateStore
 
         return await ReadOneAsync(command, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Reads the published version and its declarations from the same fully scoped row.
+    /// A null schema represents a published legacy version. Invalid stored declarations fail the read.
+    /// </summary>
+    public async Task<PublishedTemplateWithSchema?> GetPublishedWithSchemaAsync(
+        Scope scope,
+        string templateId,
+        int version,
+        CancellationToken cancellationToken = default)
+    {
+        await _context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand(SelectPublishedWithSchemaSql, Connection);
+        AddParameters(command, ("tenantId", scope.Tenant.Value), ("appId", scope.App.Value),
+            ("streamId", scope.Stream.Value), ("templateId", templateId), ("version", version));
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        var published = ReadRow(reader).ToTemplateVersion();
+        int schemaOrdinal = reader.GetOrdinal("variable_schema");
+        var schema = reader.IsDBNull(schemaOrdinal) ? null : ReadVariableSchema(reader.GetString(schemaOrdinal));
+        return new PublishedTemplateWithSchema(published, schema);
+    }
+
+    private static TemplateVariableSchema ReadVariableSchema(string json)
+    {
+        try
+        {
+            var declarations = JsonSerializer.Deserialize<StoredVariable[]>(json, SchemaReadOptions);
+            if (declarations is null || declarations.Length > Message.MaxVariables)
+            {
+                throw new InvalidDataException("Invalid stored template variable schema.");
+            }
+
+            var definitions = new TemplateVariableDefinition[declarations.Length];
+            for (int index = 0; index < definitions.Length; index++)
+            {
+                var variable = declarations[index] ?? throw new InvalidDataException("Invalid stored template variable declaration.");
+                definitions[index] = TemplateVariableDefinition.Create(variable.Name, variable.Type, variable.Required, variable.MaxLength);
+            }
+
+            return TemplateVariableSchema.Create(definitions);
+        }
+        catch (Exception error) when (error is JsonException or ArgumentException)
+        {
+            throw new InvalidDataException("Invalid stored template variable schema.");
+        }
+    }
+
+    private sealed record StoredVariable(string Name, TemplateVariableType Type, bool Required, int MaxLength);
 
     /// <summary>
     /// Reads the newest published version of a logical template in <paramref name="scope"/>, or null

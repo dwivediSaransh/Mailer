@@ -85,6 +85,10 @@
     {
       "file": "020_portal_session_selections.sql",
       "sha256": "d69dffeb2367f717318b31522c8c4ed5d5064514bad624df6097d642f66f8ba1"
+    },
+    {
+      "file": "021_template_variable_schema.sql",
+      "sha256": "36056715288e636819488803e4b48cc56dfb853155ea4195aa655b8e25e795dc"
     }
   ],
   "rollbackOnly": [

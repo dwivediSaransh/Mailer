@@ -156,7 +156,7 @@ public sealed class TemplateVariableSchema
 
     private TemplateVariableSchema(IEnumerable<TemplateVariableDefinition> variables)
     {
-        Variables = variables.ToArray();
+        Variables = Array.AsReadOnly(variables.ToArray());
     }
 
     /// <summary>
