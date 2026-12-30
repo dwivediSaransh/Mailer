@@ -10,6 +10,7 @@
   <ItemGroup>
     <ProjectReference Include="../Mailer.Application/Mailer.Application.csproj" />
     <ProjectReference Include="../Mailer.Contracts/Mailer.Contracts.csproj" />
+    <ProjectReference Include="../Mailer.Persistence.PostgreSql/Mailer.Persistence.PostgreSql.csproj" />
     <ProjectReference Include="../Mailer.Ports/Mailer.Ports.csproj" />
   </ItemGroup>
 

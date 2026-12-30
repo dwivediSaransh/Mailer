@@ -452,7 +452,7 @@ public sealed class SuppressionQueryTests
 /// <summary>
 /// PostgreSQL-backed integration tests for <see cref="SuppressionStore"/> bounded reads and
 /// opt-in <see cref="Program"/> hosting of <see cref="SuppressionEndpoints"/> with a
-/// test-composed <see cref="ISuppressionQueryReader"/> adapter.
+/// host-composed <see cref="ISuppressionQueryReader"/> adapter.
 /// </summary>
 public sealed class PostgresSuppressionQueryTests : IClassFixture<IntakeMigrationFixture>, IAsyncLifetime
 {
@@ -662,12 +662,15 @@ public sealed class PostgresSuppressionQueryTests : IClassFixture<IntakeMigratio
             }
         }
 
-        // Default host leaves suppression endpoints unmapped (opt-in).
-        using (var defaultFactory = new WebApplicationFactory<Program>())
+        // A configured connection alone leaves the routes and reader disabled.
+        using (var defaultFactory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+                   builder.UseSetting("ConnectionStrings:MailerSuppressionRead", _fixture.ConnectionString)))
         using (var defaultClient = defaultFactory.CreateClient())
         {
             var defaultResp = await defaultClient.GetAsync("/v1/suppressions");
             Assert.Equal(HttpStatusCode.NotFound, defaultResp.StatusCode);
+            await using var scope = defaultFactory.Services.CreateAsyncScope();
+            Assert.Null(scope.ServiceProvider.GetService<ISuppressionQueryReader>());
         }
 
         // Opt-in host without ISuppressionQueryReader fails closed with 503.
@@ -680,7 +683,7 @@ public sealed class PostgresSuppressionQueryTests : IClassFixture<IntakeMigratio
             Assert.Equal(HttpStatusCode.ServiceUnavailable, unconfiguredResp.StatusCode);
         }
 
-        // Opt-in host with test-composed Postgres ISuppressionQueryReader.
+        // Opt-in host with its PostgreSQL read connection configured.
         using var factory = CreateOptInHostFactory(withReader: true);
         using var client = factory.CreateClient();
 
@@ -925,10 +928,15 @@ public sealed class PostgresSuppressionQueryTests : IClassFixture<IntakeMigratio
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseSetting("Mailer:Endpoints:SuppressionsEnabled", "true");
+            builder.UseSetting("ConnectionStrings:MailerSuppressionRead", withReader
+                ? new NpgsqlConnectionStringBuilder(_fixture.ConnectionString)
+                {
+                    Options = "-c default_transaction_read_only=on",
+                }.ConnectionString
+                : string.Empty);
             builder.ConfigureTestServices(services =>
             {
                 services.RemoveAll<IApiCredentialLookup>();
-                services.RemoveAll<ISuppressionQueryReader>();
                 services.AddSingleton<IApiCredentialLookup>(new SuppressionQueryTests.FixedCredentialLookup(
                     ApiCredential.Create(
                         Guid.Parse("11111111-1111-1111-1111-111111111111"),
@@ -946,11 +954,6 @@ public sealed class PostgresSuppressionQueryTests : IClassFixture<IntakeMigratio
                         Guid.Parse("44444444-4444-4444-4444-444444444444"),
                         SuppressionQueryTests.GlobexBillingTransactional,
                         ForeignApiKey)));
-
-                if (withReader)
-                {
-                    services.AddSingleton<ISuppressionQueryReader>(new PostgresSuppressionQueryReader(_fixture));
-                }
             });
         });
 
@@ -961,31 +964,5 @@ public sealed class PostgresSuppressionQueryTests : IClassFixture<IntakeMigratio
         await using var command = new NpgsqlCommand("SELECT to_regclass(@name) IS NOT NULL", connection);
         command.Parameters.AddWithValue("name", table);
         return (bool)(await command.ExecuteScalarAsync())!;
-    }
-
-    private sealed class PostgresSuppressionQueryReader : ISuppressionQueryReader
-    {
-        private readonly IntakeMigrationFixture _fixture;
-
-        public PostgresSuppressionQueryReader(IntakeMigrationFixture fixture) => _fixture = fixture;
-
-        public async Task<IReadOnlyList<SuppressionRecord>> ListAsync(
-            Scope scope,
-            CancellationToken cancellationToken = default)
-        {
-            await using var context = _fixture.CreateContext();
-            var store = new SuppressionStore(context);
-            return await store.ListAsync(scope, SuppressionStore.DefaultQueryLimit, cancellationToken);
-        }
-
-        public async Task<SuppressionRecord?> FindByIdAsync(
-            Guid id,
-            Scope scope,
-            CancellationToken cancellationToken = default)
-        {
-            await using var context = _fixture.CreateContext();
-            var store = new SuppressionStore(context);
-            return await store.FindByIdAsync(id, scope, cancellationToken);
-        }
     }
 }

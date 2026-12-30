@@ -41,9 +41,8 @@ LocalHostStartupGate.Validate(settings);
 
 // Composition root: authentication and authorization for the scoped API-key scheme, the
 // application intake service over the host-supplied durable ports, and both endpoint groups
-// (POST /v1/messages and GET /v1/messages/{messageId}). The durable ports themselves are
-// supplied by the host composition because the API project deliberately references no
-// persistence assembly; until then the fail-closed defaults below refuse intake/status work.
+// (POST /v1/messages and GET /v1/messages/{messageId}). The fail-closed defaults below
+// refuse intake and status work until their durable ports are configured.
 builder.Services
     .AddAuthentication(ApiKeyAuthenticationOptions.DefaultSchemeName)
     .AddScheme<ApiKeyAuthenticationOptions, ApiKeyAuthenticationHandler>(
@@ -69,9 +68,8 @@ builder.Services.AddScoped<BatchIntakeService>(serviceProvider => new BatchIntak
     serviceProvider.GetRequiredService<IMessageStatusReader>(),
     BatchLimits.Default));
 
-// Fail-closed defaults for the durable ports. The API project references no persistence
-// assembly, so the host/test composition supplies the authorized implementations; until then
-// intake and status requests cannot silently succeed (the store/quota throw, the status reader
+// Fail-closed defaults for the durable ports. Until the host supplies their authorized
+// implementations, intake and status requests cannot silently succeed (the store/quota throw, the status reader
 // reports null, the template reader reports unpublished, the sender lookup reports unknown).
 builder.Services.AddScoped<IIntakeStore, UnconfiguredIntakeStore>();
 builder.Services.AddScoped<IIntakeQuota, UnconfiguredIntakeQuota>();
@@ -82,6 +80,15 @@ builder.Services.AddScoped<DomainEndpoints.IDomainChallengePort, UnconfiguredDom
 builder.Services.AddSingleton<IDnsTxtResolver, UnconfiguredDnsTxtResolver>();
 builder.Services.AddScoped<ITemplateVersionReader, UnconfiguredTemplateReader>();
 builder.Services.AddSingleton<ISenderIdentityLookup, UnconfiguredSenderLookup>();
+
+var suppressionsEnabled = builder.Configuration.GetValue<bool>("Mailer:Endpoints:SuppressionsEnabled");
+var portalEnabled = builder.Configuration.GetValue<bool>("Mailer:Endpoints:PortalEnabled");
+if ((suppressionsEnabled || portalEnabled) &&
+    builder.Configuration.GetConnectionString("MailerSuppressionRead") is { } suppressionConnection &&
+    !string.IsNullOrWhiteSpace(suppressionConnection))
+{
+    PostgresSuppressionQueryReader.Register(builder.Services, suppressionConnection);
+}
 
 var app = builder.Build();
 
@@ -97,12 +104,12 @@ if (builder.Configuration.GetValue<bool>("Mailer:Endpoints:UnsubscribeEnabled"))
     app.MapUnsubscribeEndpoints();
 }
 
-if (builder.Configuration.GetValue<bool>("Mailer:Endpoints:SuppressionsEnabled"))
+if (suppressionsEnabled)
 {
     app.MapSuppressionEndpoints();
 }
 
-if (builder.Configuration.GetValue<bool>("Mailer:Endpoints:PortalEnabled"))
+if (portalEnabled)
 {
     app.MapPortalEndpoints();
 }
