@@ -309,9 +309,10 @@ public sealed class IntakeHostTests : IAsyncLifetime
                     ApiCredential.Create(ForeignCredentialId, ForeignScope, ForeignApiKey)));
 
                 services.AddScoped<ITemplateVersionReader>(_ => new FakeTemplateReader(
-                    PublishTemplate("welcome", 1, "Hello {{name}}"),
                     TemplateVariableSchema.Create(
-                        new[] { TemplateVariableDefinition.Create("name", TemplateVariableType.String, true, 4096) })));
+                        new[] { TemplateVariableDefinition.Create("name", TemplateVariableType.String, true, 4096) }),
+                    PublishTemplate(Scope, "welcome", 1, "Hello {{name}}"),
+                    PublishTemplate(ForeignScope, "foreign-welcome", 1, "Hello {{name}}")));
                 services.AddSingleton<ISenderIdentityLookup>(new FakeSenderLookup(
                     (SeededSenderId, SenderIdentity.Create(Scope, SenderVerificationStatus.Verified, "dkim")),
                     (ForeignSenderId, SenderIdentity.Create(ForeignScope, SenderVerificationStatus.Verified, "dkim"))));
@@ -338,7 +339,7 @@ public sealed class IntakeHostTests : IAsyncLifetime
             {
                 SenderIdentityId = ForeignSenderId,
                 Recipients = [new MessageRecipientDto { Address = "dave@invalid.test" }],
-                TemplateId = "welcome",
+                TemplateId = "foreign-welcome",
                 TemplateVersion = 1,
                 Variables = new Dictionary<string, string>(StringComparer.Ordinal) { ["name"] = "Dave" }
             },
@@ -435,33 +436,34 @@ public sealed class IntakeHostTests : IAsyncLifetime
 
     private sealed class FakeTemplateReader : ITemplateVersionReader
     {
-        public TemplateVersion? Published { get; set; }
+        private readonly Dictionary<(string Id, int Version), TemplateVersion> _published;
+        private readonly TemplateVariableSchema _schema;
 
-        public TemplateVariableSchema? Schema { get; set; }
-
-        public FakeTemplateReader(TemplateVersion published, TemplateVariableSchema schema)
+        public FakeTemplateReader(TemplateVariableSchema schema, params TemplateVersion[] published)
         {
-            Published = published;
-            Schema = schema;
+            _published = published.ToDictionary(version => (version.Template.TemplateId, version.Version));
+            _schema = schema;
         }
 
         public Task<TemplateVersion?> GetPublishedVersionAsync(
             string templateId,
             int templateVersion,
-            CancellationToken cancellationToken = default) => Task.FromResult(Published);
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(_published.GetValueOrDefault((templateId, templateVersion)));
 
         public Task<TemplateVariableSchema?> GetSchemaAsync(
             string templateId,
             int templateVersion,
-            CancellationToken cancellationToken = default) => Task.FromResult(Schema);
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(_published.ContainsKey((templateId, templateVersion)) ? _schema : null);
     }
 
-    private static TemplateVersion PublishTemplate(string templateId, int version, string content)
+    private static TemplateVersion PublishTemplate(Scope scope, string templateId, int version, string content)
     {
         DateTimeOffset now = DateTimeOffset.UtcNow.AddMinutes(-10);
-        TemplateDefinition definition = TemplateDefinition.Create(templateId, Scope, now);
+        TemplateDefinition definition = TemplateDefinition.Create(templateId, scope, now);
         TemplateVersion draft = TemplateVersion.CreateDraft(definition, version, content, now.AddMinutes(-5));
-        return TemplateVersion.Publish(draft, "admin", Scope, now.AddMinutes(-4));
+        return TemplateVersion.Publish(draft, "admin", scope, now.AddMinutes(-4));
     }
 
     private sealed class ThrowingIntakeStore : IIntakeStore

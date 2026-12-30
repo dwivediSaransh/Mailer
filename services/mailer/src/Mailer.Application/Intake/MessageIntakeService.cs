@@ -311,7 +311,9 @@ public sealed class MessageIntakeService
             .GetPublishedVersionAsync(request.TemplateId, request.TemplateVersion, cancellationToken)
             .ConfigureAwait(false);
 
-        if (version is null)
+        if (version is null || !version.Template.Scope.Equals(scope.Scope) ||
+            !string.Equals(version.Template.TemplateId, request.TemplateId, StringComparison.Ordinal) ||
+            version.Version != request.TemplateVersion)
         {
             return Reject(IntakeFailureKind.TemplateNotFound, 422,
                 "urn:mailer:problem:template-not-found",
