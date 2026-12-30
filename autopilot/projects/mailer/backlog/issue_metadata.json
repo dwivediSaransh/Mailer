@@ -5990,5 +5990,25 @@
     "testCommand": "Run focused Windows PublishFeedbackWorkerScript and ArchitectureDependencyTests; build Mailer.sln.",
     "lastParentUnit": false,
     "operatorOnly": false
+  },
+  "MLR-0296": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/scripts/publish-feedback-worker.ps1",
+      "services/mailer/tests/Mailer.Tests/SesFeedbackWorkerTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W5",
+    "roleId": "A01",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0296.md",
+    "testCommand": "Run focused Windows PublishFeedbackWorkerScript and ArchitectureDependencyTests, then build Mailer.sln.",
+    "lastParentUnit": false,
+    "operatorOnly": false
   }
 }
