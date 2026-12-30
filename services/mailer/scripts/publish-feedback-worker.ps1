@@ -22,10 +22,10 @@
     Target framework moniker. Default: net11.0.
 
 .PARAMETER OutputPath
-    Disposable output directory. Default: a unique folder under %TEMP%.
+    Fresh disposable output directory. Default: a unique folder under %TEMP%.
 
 .PARAMETER ManifestPath
-    Output path for the JSON digest and prerequisite manifest. Default: <OutputPath>\publish-manifest.json.
+    New path for the JSON digest and prerequisite manifest. Default: <OutputPath>\publish-manifest.json.
 
 .PARAMETER SkipStartupCheck
     Skip executing the published executable in disabled-route mode.
@@ -47,6 +47,86 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+function Get-LocalPublishPath {
+    param([string]$Path)
+
+    $provider = $null
+    $drive = $null
+    $absolute = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
+        $Path, [ref]$provider, [ref]$drive)
+    if ($provider.Name -ne 'FileSystem') {
+        throw "Publish paths must use the local filesystem: $Path"
+    }
+    $absolute = [System.IO.Path]::GetFullPath($absolute)
+    if ($absolute.StartsWith('\\') -or
+        [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($absolute)).DriveType -eq [System.IO.DriveType]::Network) {
+        throw "Publish paths must use the local filesystem: $Path"
+    }
+
+    for ($part = $absolute; $part; $part = [System.IO.Path]::GetDirectoryName($part)) {
+        $item = Get-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
+        if ($null -ne $item -and ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+            throw "Publish paths cannot traverse reparse points: $part"
+        }
+    }
+    return $absolute
+}
+
+function Remove-OwnedPublishDirectory {
+    param([System.IO.DirectoryInfo]$CreatedDirectory)
+
+    if ($null -eq $CreatedDirectory) {
+        return
+    }
+
+    try {
+        $path = Get-LocalPublishPath $CreatedDirectory.FullName
+        if (-not (Test-Path -LiteralPath $path -PathType Container)) {
+            return
+        }
+        $resolved = (Resolve-Path -LiteralPath $path).ProviderPath
+        if ($resolved -ne $CreatedDirectory.FullName) {
+            throw "The resolved path no longer matches the directory created by this run."
+        }
+
+        $pending = [System.Collections.Generic.Stack[string]]::new()
+        $pending.Push($resolved)
+        while ($pending.Count -gt 0) {
+            foreach ($item in Get-ChildItem -LiteralPath ($pending.Pop()) -Force) {
+                if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                    throw "Cleanup encountered a reparse point: $($item.FullName)"
+                }
+                if ($item.PSIsContainer) {
+                    $pending.Push($item.FullName)
+                }
+            }
+        }
+
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
+    catch {
+        Write-Warning "Could not safely clean $($CreatedDirectory.FullName): $_"
+    }
+}
+
+function Get-PublishFileSha256 {
+    param([string]$Path)
+
+    $algorithm = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $file = [System.IO.File]::OpenRead($Path)
+        try {
+            return [BitConverter]::ToString($algorithm.ComputeHash($file)).Replace('-', '').ToLowerInvariant()
+        }
+        finally {
+            $file.Dispose()
+        }
+    }
+    finally {
+        $algorithm.Dispose()
+    }
+}
+
 $serviceRoot = Split-Path -Parent $PSScriptRoot
 $resolvedProject = if ([System.IO.Path]::IsPathRooted($ProjectPath)) {
     $ProjectPath
@@ -59,21 +139,26 @@ if (-not (Test-Path -LiteralPath $resolvedProject)) {
 }
 
 if ([string]::IsNullOrWhiteSpace($OutputPath)) {
-    $OutputPath = Join-Path $env:TEMP ('mailer-feedback-worker-publish-{0}' -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+    $OutputPath = Join-Path $env:TEMP ('mailer-feedback-worker-publish-{0:N}' -f [guid]::NewGuid())
 }
+$OutputPath = Get-LocalPublishPath $OutputPath
 
 if ([string]::IsNullOrWhiteSpace($ManifestPath)) {
     $ManifestPath = Join-Path $OutputPath 'publish-manifest.json'
 }
+$ManifestPath = Get-LocalPublishPath $ManifestPath
 
 if (Test-Path -LiteralPath $OutputPath) {
-    Remove-Item -LiteralPath $OutputPath -Recurse -Force
+    throw "Publish output already exists: $OutputPath"
 }
-New-Item -ItemType Directory -Path $OutputPath -Force | Out-Null
+if ($ManifestPath -eq $OutputPath -or (Test-Path -LiteralPath $ManifestPath)) {
+    throw "Publish manifest destination is already in use: $ManifestPath"
+}
 
-$startupWorkingDir = Join-Path $env:TEMP ('mailer-feedback-worker-rehearsal-{0}' -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
-
+$publishDirectory = $null
+$startupDirectory = $null
 try {
+    $publishDirectory = New-Item -ItemType Directory -Path $OutputPath
     $publishArgs = @(
         'publish', $resolvedProject,
         '--configuration', $Configuration,
@@ -109,9 +194,9 @@ try {
         throw "Missing runtimeOptions.framework in $runtimeConfigPath"
     }
 
-    $exeHash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
-    $dllHash = (Get-FileHash -LiteralPath $dllPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    $runtimeConfigHash = (Get-FileHash -LiteralPath $runtimeConfigPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $exeHash = Get-PublishFileSha256 $exePath
+    $dllHash = Get-PublishFileSha256 $dllPath
+    $runtimeConfigHash = Get-PublishFileSha256 $runtimeConfigPath
 
     $exeInfo = Get-Item -LiteralPath $exePath
     $dllInfo = Get-Item -LiteralPath $dllPath
@@ -124,11 +209,12 @@ try {
     $startupStderr = ''
 
     if (-not $SkipStartupCheck) {
-        New-Item -ItemType Directory -Path $startupWorkingDir -Force | Out-Null
+        $startupPath = Get-LocalPublishPath (Join-Path $env:TEMP ('mailer-feedback-worker-rehearsal-{0:N}' -f [guid]::NewGuid()))
+        $startupDirectory = New-Item -ItemType Directory -Path $startupPath
 
         $psi = [System.Diagnostics.ProcessStartInfo]::new()
         $psi.FileName = $exePath
-        $psi.WorkingDirectory = $startupWorkingDir
+        $psi.WorkingDirectory = $startupDirectory.FullName
         $psi.UseShellExecute = $false
         $psi.RedirectStandardOutput = $true
         $psi.RedirectStandardError = $true
@@ -210,13 +296,18 @@ try {
         }
     }
 
-    $manifestDir = Split-Path -Parent $ManifestPath
-    if (-not (Test-Path -LiteralPath $manifestDir)) {
-        New-Item -ItemType Directory -Path $manifestDir -Force | Out-Null
-    }
-
+    $ManifestPath = Get-LocalPublishPath $ManifestPath
+    $null = [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($ManifestPath))
     $manifestJson = $manifest | ConvertTo-Json -Depth 6
-    Set-Content -LiteralPath $ManifestPath -Value $manifestJson -Encoding UTF8
+    $manifestFile = [System.IO.File]::Open(
+        $ManifestPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($manifestJson + [Environment]::NewLine)
+        $manifestFile.Write($bytes, 0, $bytes.Length)
+    }
+    finally {
+        $manifestFile.Dispose()
+    }
 
     Write-Host "Published framework-dependent $RuntimeIdentifier ($Framework) worker to $OutputPath"
     Write-Host "EXE SHA-256: $exeHash"
@@ -225,10 +316,8 @@ try {
     Write-Host "Manifest: $ManifestPath"
 }
 finally {
-    if (Test-Path -LiteralPath $startupWorkingDir) {
-        Remove-Item -LiteralPath $startupWorkingDir -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    if ($CleanUp -and (Test-Path -LiteralPath $OutputPath)) {
-        Remove-Item -LiteralPath $OutputPath -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-OwnedPublishDirectory $startupDirectory
+    if ($CleanUp) {
+        Remove-OwnedPublishDirectory $publishDirectory
     }
 }

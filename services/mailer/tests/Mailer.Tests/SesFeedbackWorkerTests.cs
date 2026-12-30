@@ -404,27 +404,10 @@ public sealed class SesFeedbackWorkerTests : IClassFixture<IntakeMigrationFixtur
         }
 
         string serviceRoot = FindMailerServiceRoot();
-        string scriptPath = Path.Combine(serviceRoot, "scripts", "publish-feedback-worker.ps1");
-        Assert.True(File.Exists(scriptPath), $"Expected publish script at '{scriptPath}'.");
-
         string disposableOutput = Path.Combine(Path.GetTempPath(), $"mailer-publish-rehearsal-{Guid.NewGuid():N}");
         try
         {
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = "powershell.exe",
-                WorkingDirectory = serviceRoot,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
-            };
-            startInfo.ArgumentList.Add("-NoProfile");
-            startInfo.ArgumentList.Add("-NonInteractive");
-            startInfo.ArgumentList.Add("-ExecutionPolicy");
-            startInfo.ArgumentList.Add("Bypass");
-            startInfo.ArgumentList.Add("-File");
-            startInfo.ArgumentList.Add(scriptPath);
+            var startInfo = CreatePublisherStartInfo(serviceRoot);
             startInfo.ArgumentList.Add("-OutputPath");
             startInfo.ArgumentList.Add(disposableOutput);
 
@@ -488,6 +471,84 @@ public sealed class SesFeedbackWorkerTests : IClassFixture<IntakeMigrationFixtur
                 Directory.Delete(disposableOutput, recursive: true);
             }
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PublishFeedbackWorkerScript_RefusesAnExistingOutputOrReceipt(bool existingOutput)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var tempRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
+        var scratch = Path.Combine(tempRoot, $"mailer-publish-collision-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(scratch);
+        try
+        {
+            var output = Path.Combine(scratch, "output");
+            var receipt = Path.Combine(scratch, "previous-publish.json");
+            if (existingOutput)
+                Directory.CreateDirectory(output);
+            var sentinel = existingOutput ? Path.Combine(output, "previous-artifact.txt") : receipt;
+            await File.WriteAllTextAsync(sentinel, "keep this existing fixture");
+
+            var startInfo = CreatePublisherStartInfo(FindMailerServiceRoot());
+            startInfo.ArgumentList.Add("-OutputPath");
+            startInfo.ArgumentList.Add(output);
+            startInfo.ArgumentList.Add("-ManifestPath");
+            startInfo.ArgumentList.Add(receipt);
+            startInfo.ArgumentList.Add("-SkipStartupCheck");
+            startInfo.ArgumentList.Add("-CleanUp");
+            using var process = Process.Start(startInfo);
+            Assert.NotNull(process);
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            try
+            {
+                await process.WaitForExitAsync(timeout.Token);
+            }
+            finally
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                    await process.WaitForExitAsync();
+                }
+            }
+
+            Assert.NotEqual(0, process.ExitCode);
+            Assert.Contains(existingOutput ? "Publish output already exists" : "Publish manifest destination is already in use",
+                await stderr);
+            Assert.Equal("keep this existing fixture", await File.ReadAllTextAsync(sentinel));
+            Assert.False(File.Exists(Path.Combine(output, "Mailer.Feedback.Worker.exe")));
+            Assert.DoesNotContain("Published framework-dependent", await stdout);
+            Assert.Equal(existingOutput, Directory.Exists(output));
+        }
+        finally
+        {
+            if (Directory.Exists(scratch) && Path.GetDirectoryName(Path.GetFullPath(scratch)) == tempRoot)
+                Directory.Delete(scratch, recursive: true);
+        }
+    }
+
+    private static ProcessStartInfo CreatePublisherStartInfo(string serviceRoot)
+    {
+        var scriptPath = Path.Combine(serviceRoot, "scripts", "publish-feedback-worker.ps1");
+        Assert.True(File.Exists(scriptPath), $"Expected publish script at '{scriptPath}'.");
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = "powershell.exe",
+            WorkingDirectory = serviceRoot,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath })
+            startInfo.ArgumentList.Add(argument);
+        return startInfo;
     }
 
     private static string FindMailerServiceRoot()
