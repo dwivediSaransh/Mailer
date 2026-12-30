@@ -26,13 +26,20 @@ public sealed class ForwardMigrationManifestTests(IntakeMigrationFixture fixture
             INSERT INTO public.mailer_migration_marker VALUES (1);
             """);
         const string publicTables = "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename;";
-        var before = await fixture.QueryAsync(publicTables);
+        const string publicRoutines = """
+            SELECT p.oid::regprocedure::text FROM pg_proc AS p
+            JOIN pg_namespace AS n ON n.oid = p.pronamespace
+            WHERE n.nspname = 'public' ORDER BY 1;
+            """;
+        var beforeTables = await fixture.QueryAsync(publicTables);
+        var beforeRoutines = await fixture.QueryAsync(publicRoutines);
 
         await fixture.ExecuteAsync(
             "BEGIN; CREATE SCHEMA mailer; SET LOCAL search_path TO mailer, pg_catalog;\n" +
             string.Join("\n", sql) + "\nCOMMIT;");
 
-        Assert.Equal(before, await fixture.QueryAsync(publicTables));
+        Assert.Equal(beforeTables, await fixture.QueryAsync(publicTables));
+        Assert.Equal(beforeRoutines, await fixture.QueryAsync(publicRoutines));
         Assert.Equal(1, await fixture.ScalarAsync<int>("SELECT id FROM public.mailer_migration_marker;"));
         Assert.True(await fixture.ScalarAsync<bool>("""
             SELECT to_regclass('mailer.mailer_messages') IS NOT NULL
@@ -40,9 +47,7 @@ public sealed class ForwardMigrationManifestTests(IntakeMigrationFixture fixture
                AND to_regclass('mailer.mailer_portal_support_access') IS NOT NULL
                AND to_regclass('mailer.mailer_portal_session_selections') IS NOT NULL
                AND to_regprocedure('mailer.mailer_lock_feedback_attempt(uuid)') IS NOT NULL
-               AND to_regprocedure('mailer.mailer_read_portal_support_case(uuid,text,text,text,uuid)') IS NOT NULL
-               AND to_regprocedure('public.mailer_lock_feedback_attempt(uuid)') IS NULL
-               AND to_regprocedure('public.mailer_read_portal_support_case(uuid,text,text,text,uuid)') IS NULL;
+               AND to_regprocedure('mailer.mailer_read_portal_support_case(uuid,text,text,text,uuid)') IS NOT NULL;
             """));
     }
 
