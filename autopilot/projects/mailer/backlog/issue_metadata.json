@@ -6054,5 +6054,26 @@
     "testCommand": "Build the local Angular portal and run its full non-interactive test suite using the pinned local Node tool.",
     "lastParentUnit": false,
     "operatorOnly": false
+  },
+  "MLR-0299": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Api/Program.cs",
+      "services/mailer/src/Mailer.Api/Hosting/PostgresIntakePorts.cs",
+      "services/mailer/tests/Mailer.Tests/IntakeHostTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W4a",
+    "roleId": "A01",
+    "estimatedMinutes": 60,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0299.md",
+    "testCommand": "From services/mailer: dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~IntakeHostTests|FullyQualifiedName~BatchIntakeTests|FullyQualifiedName~IntakeTransactionTests|FullyQualifiedName~ArchitectureDependencyTests\" and dotnet build Mailer.sln.",
+    "lastParentUnit": false,
+    "operatorOnly": false
   }
 }
