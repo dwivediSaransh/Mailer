@@ -89,6 +89,12 @@ if ((suppressionsEnabled || portalEnabled) &&
 {
     PostgresSuppressionQueryReader.Register(builder.Services, suppressionConnection);
 }
+if (portalEnabled &&
+    builder.Configuration.GetConnectionString("MailerPortalEventRead") is { } eventReadConnection &&
+    !string.IsNullOrWhiteSpace(eventReadConnection))
+{
+    PostgresPortalEventQueryReader.Register(builder.Services, eventReadConnection);
+}
 
 var app = builder.Build();
 

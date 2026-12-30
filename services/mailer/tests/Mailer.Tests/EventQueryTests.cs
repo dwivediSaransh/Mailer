@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Mailer.Api.Endpoints;
 using Mailer.Api.Security;
 using Mailer.Application.Security;
+using Mailer.Application.Status;
 using Mailer.Contracts;
 using Mailer.Domain.Security;
 using Mailer.Domain.Tenancy;
@@ -47,6 +48,80 @@ public sealed class EventQueryTests : IAsyncLifetime
     public Task InitializeAsync() => _fixture.InitializeAsync();
 
     public Task DisposeAsync() => _fixture.DisposeAsync();
+
+    [Fact]
+    public async Task PortalReadsProjectEventsThroughItsOwnReadOnlyPostgresReader()
+    {
+        const string endpoint = "/v1/portal/events";
+        const string rawEventId = "portal-private-event-01";
+        var message = Guid.NewGuid();
+        var recipient = Guid.NewGuid();
+        var otherAppMessage = Guid.NewGuid();
+        var otherAppRecipient = Guid.NewGuid();
+        var otherTenantMessage = Guid.NewGuid();
+        var otherTenantRecipient = Guid.NewGuid();
+        var project = Scope.Create(Acme, Billing, StreamId.Create("transactional"));
+        await _fixture.SeedScopeAsync("acme", "billing", "transactional", message, recipient, "private@invalid.test");
+        await _fixture.SeedScopeAsync("acme", "alerts", "transactional", otherAppMessage, otherAppRecipient, "app@invalid.test");
+        await _fixture.SeedScopeAsync("globex", "billing", "transactional", otherTenantMessage, otherTenantRecipient, "tenant@invalid.test");
+        await _fixture.InsertEventAsync(rawEventId, "acme", message, recipient, BaseTime, DeliveryEventType.Queued);
+        await _fixture.InsertEventAsync("portal-private-event-02", "acme", message, recipient, BaseTime, DeliveryEventType.Leased);
+        await _fixture.InsertEventAsync("other-app", "acme", otherAppMessage, otherAppRecipient, BaseTime, DeliveryEventType.Queued);
+        await _fixture.InsertEventAsync("other-tenant", "globex", otherTenantMessage, otherTenantRecipient, BaseTime, DeliveryEventType.Queued);
+
+        var auth = new PortalEndpointTests.Fixture
+        {
+            Grant = new PortalEndpoints.PortalGrant(project, "fixture-project-member",
+                Mailer.Domain.Customers.CustomerProjectRole.Viewer),
+        };
+        using var host = PortalEndpointTests.Host(auth, eventReadConnection: _fixture.ReadConnectionString);
+        using var http = host.CreateClient();
+        using var denied = await http.GetAsync(endpoint);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        auth.Grant = auth.Grant with { CanReadProjectLog = true };
+
+        var filtered = $"{endpoint}?messageId={message:D}";
+        var firstText = await http.GetStringAsync(filtered + "&limit=1");
+        Assert.DoesNotContain(rawEventId, firstText, StringComparison.Ordinal);
+        Assert.DoesNotContain(recipient.ToString("D"), firstText, StringComparison.Ordinal);
+        Assert.DoesNotContain("private@invalid.test", firstText, StringComparison.Ordinal);
+        using var firstPage = JsonDocument.Parse(firstText);
+        var queued = Assert.Single(firstPage.RootElement.GetProperty("items").EnumerateArray());
+        Assert.Equal(message, queued.GetProperty("messageId").GetGuid());
+        Assert.Equal("queued", queued.GetProperty("type").GetString());
+        Assert.True(firstPage.RootElement.GetProperty("hasMore").GetBoolean());
+        var cursor = Assert.IsType<string>(firstPage.RootElement.GetProperty("nextCursor").GetString());
+        Assert.False(EventPageCursor.TryParse(cursor, out _));
+
+        using var secondPage = JsonDocument.Parse(await http.GetStringAsync(
+            filtered + "&limit=1&cursor=" + Uri.EscapeDataString(cursor)));
+        var leased = Assert.Single(secondPage.RootElement.GetProperty("items").EnumerateArray());
+        Assert.Equal("leased", leased.GetProperty("type").GetString());
+        Assert.NotEqual(queued.GetProperty("eventId").GetString(), leased.GetProperty("eventId").GetString());
+        Assert.False(secondPage.RootElement.GetProperty("hasMore").GetBoolean());
+        using var otherFilter = await http.GetAsync(endpoint + "?cursor=" + Uri.EscapeDataString(cursor));
+        Assert.Equal(HttpStatusCode.BadRequest, otherFilter.StatusCode);
+
+        using var projectPage = JsonDocument.Parse(await http.GetStringAsync(endpoint));
+        var items = projectPage.RootElement.GetProperty("items").EnumerateArray().ToArray();
+        Assert.Equal(2, items.Length);
+        Assert.All(items, item => Assert.Equal(message, item.GetProperty("messageId").GetGuid()));
+        foreach (var foreign in new[] { otherAppMessage, otherTenantMessage })
+        {
+            using var foreignPage = JsonDocument.Parse(await http.GetStringAsync($"{endpoint}?messageId={foreign:D}"));
+            Assert.Empty(foreignPage.RootElement.GetProperty("items").EnumerateArray());
+        }
+
+        await using var scope = host.Services.CreateAsyncScope();
+        var core = scope.ServiceProvider.GetRequiredService<EventQueryEndpoints.IEventQueryReader>();
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            core.ReadAsync(new EventQueryEndpoints.EventQueryRequest(Acme, Billing, null, null, null, 1)));
+
+        using var unconfigured = PortalEndpointTests.Host(auth, eventReadConnection: string.Empty);
+        using var unconfiguredHttp = unconfigured.CreateClient();
+        using var unavailable = await unconfiguredHttp.GetAsync(endpoint);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailable.StatusCode);
+    }
 
     [Fact]
     public async Task ReadAsync_Enforces_Tenant_And_App_Isolation_And_Returns_Empty_For_Foreign_Ids()
@@ -556,6 +631,11 @@ public sealed class EventQueryTests : IAsyncLifetime
 
         public MailerDbContext CreateContext() =>
             new(new DbContextOptionsBuilder<MailerDbContext>().UseNpgsql(_connectionString).Options);
+
+        public string ReadConnectionString => new NpgsqlConnectionStringBuilder(_connectionString)
+        {
+            Options = "-c default_transaction_read_only=on"
+        }.ConnectionString;
 
         public async Task SeedScopeAsync(
             string tenantId,

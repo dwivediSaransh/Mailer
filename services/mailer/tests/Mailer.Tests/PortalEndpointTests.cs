@@ -226,12 +226,15 @@ public sealed class PortalEndpointTests
         Assert.Equal(3, result.EnumerateObject().Count());
     }
 
-    internal static WebApplicationFactory<Program> Host(Fixture? fixture, string? suppressionReadConnection = null) =>
+    internal static WebApplicationFactory<Program> Host(
+        Fixture? fixture, string? suppressionReadConnection = null, string? eventReadConnection = null) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseSetting("Mailer:Endpoints:PortalEnabled", "true");
             if (suppressionReadConnection is not null)
                 builder.UseSetting("ConnectionStrings:MailerSuppressionRead", suppressionReadConnection);
+            if (eventReadConnection is not null)
+                builder.UseSetting("ConnectionStrings:MailerPortalEventRead", eventReadConnection);
             if (fixture is null)
                 return;
 
@@ -243,7 +246,8 @@ public sealed class PortalEndpointTests
                 services.AddSingleton<IPortalGrantResolver>(fixture);
                 services.AddSingleton<IPortalSupportReader>(fixture);
                 services.AddSingleton<DomainEndpoints.IDomainChallengePort>(fixture);
-                services.AddSingleton<EventQueryEndpoints.IEventQueryReader>(fixture);
+                if (eventReadConnection is null)
+                    services.AddSingleton<EventQueryEndpoints.IEventQueryReader>(fixture);
                 services.AddSingleton<IUsageQueryReader>(fixture);
                 if (suppressionReadConnection is null)
                     services.AddSingleton<ISuppressionQueryReader>(fixture);
