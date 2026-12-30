@@ -5561,5 +5561,24 @@
     "testCommand": "Run QuotaReservationTests, IntakeHostTests, BatchIntakeTests, solution build, and 10s/3s local load smoke.",
     "lastParentUnit": false,
     "operatorOnly": false
+  },
+  "MLR-0276": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/tests/Mailer.Tests/FailureLoadTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W4a",
+    "roleId": "A08",
+    "estimatedMinutes": 40,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0276.md",
+    "testCommand": "Run FailureLoadTests on the labeled loopback PostgreSQL fixture and build Mailer.sln.",
+    "lastParentUnit": false,
+    "operatorOnly": false
   }
 }
