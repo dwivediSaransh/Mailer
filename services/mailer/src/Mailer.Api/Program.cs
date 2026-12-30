@@ -107,6 +107,12 @@ if (portalEnabled &&
 {
     PostgresPortalUsageQueryReader.Register(builder.Services, usageReadConnection);
 }
+if (portalEnabled &&
+    builder.Configuration.GetConnectionString("MailerPortalSupport") is { } supportConnection &&
+    !string.IsNullOrWhiteSpace(supportConnection))
+{
+    PostgresPortalSupportReader.Register(builder.Services, supportConnection);
+}
 
 var app = builder.Build();
 
