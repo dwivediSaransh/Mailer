@@ -227,7 +227,8 @@ public sealed class PortalEndpointTests
     }
 
     internal static WebApplicationFactory<Program> Host(
-        Fixture? fixture, string? suppressionReadConnection = null, string? eventReadConnection = null) =>
+        Fixture? fixture, string? suppressionReadConnection = null, string? eventReadConnection = null,
+        bool enableCoreEventFixture = false) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseSetting("Mailer:Endpoints:PortalEnabled", "true");
@@ -247,6 +248,8 @@ public sealed class PortalEndpointTests
                 services.AddSingleton<IPortalSupportReader>(fixture);
                 services.AddSingleton<DomainEndpoints.IDomainChallengePort>(fixture);
                 if (eventReadConnection is null)
+                    services.AddKeyedSingleton<EventQueryEndpoints.IEventQueryReader>(typeof(PortalEndpoints), fixture);
+                if (enableCoreEventFixture)
                     services.AddSingleton<EventQueryEndpoints.IEventQueryReader>(fixture);
                 services.AddSingleton<IUsageQueryReader>(fixture);
                 if (suppressionReadConnection is null)

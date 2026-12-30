@@ -18,7 +18,6 @@ public static class PortalEndpoints
     public const string BasePath = "/v1/portal";
     public const string SessionScheme = "MailerPortalSession";
     internal const string SkipApiKeyScheme = "MailerPortalSkipApiKey";
-    internal const string EventReaderKey = "MailerPortalEventReader";
     private const int DefaultSuppressionPageSize = 25;
     private const int MaxSuppressionPageSize = 100;
 
@@ -173,8 +172,7 @@ public static class PortalEndpoints
             return BadQuery(context);
 
         var scope = context.Features.Get<PortalGrant>()!.Scope;
-        var reader = context.RequestServices.GetKeyedService<EventQueryEndpoints.IEventQueryReader>(EventReaderKey)
-            ?? context.RequestServices.GetService<EventQueryEndpoints.IEventQueryReader>();
+        var reader = context.RequestServices.GetKeyedService<EventQueryEndpoints.IEventQueryReader>(typeof(PortalEndpoints));
         var protection = context.RequestServices.GetService<IDataProtectionProvider>();
         if (reader is null || protection is null)
             return Unavailable(context);

@@ -117,10 +117,12 @@ public sealed class EventQueryTests : IAsyncLifetime
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             core.ReadAsync(new EventQueryEndpoints.EventQueryRequest(Acme, Billing, null, null, null, 1)));
 
-        using var unconfigured = PortalEndpointTests.Host(auth, eventReadConnection: string.Empty);
+        using var unconfigured = PortalEndpointTests.Host(
+            auth, eventReadConnection: string.Empty, enableCoreEventFixture: true);
         using var unconfiguredHttp = unconfigured.CreateClient();
         using var unavailable = await unconfiguredHttp.GetAsync(endpoint);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailable.StatusCode);
+        Assert.Null(auth.LastEventQuery);
     }
 
     [Fact]

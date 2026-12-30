@@ -13,7 +13,7 @@ internal sealed class PostgresPortalEventQueryReader(MailerDbContext context)
     internal static void Register(IServiceCollection services, string connectionString)
     {
         var options = new DbContextOptionsBuilder<MailerDbContext>().UseNpgsql(connectionString).Options;
-        services.AddKeyedScoped<EventQueryEndpoints.IEventQueryReader>(PortalEndpoints.EventReaderKey,
+        services.AddKeyedScoped<EventQueryEndpoints.IEventQueryReader>(typeof(PortalEndpoints),
             (_, _) => new PostgresPortalEventQueryReader(new MailerDbContext(options)));
     }
 
