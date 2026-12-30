@@ -101,3 +101,69 @@ jobs:
             [[ "$(docker inspect --format '{{index .Config.Labels "com.coefficiant.ci.owner"}}' mailer-test-postgres-shared)" == "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]]
             docker rm -f -v mailer-test-postgres-shared
           fi
+
+  feedback-windows-package:
+    name: Build and verify the Windows feedback worker package
+    needs: backend
+    if: >-
+      github.repository == 'dwivediSaransh/Mailer' &&
+      ((github.event_name == 'pull_request' && github.base_ref == 'main') ||
+       (github.ref == 'refs/heads/main' && github.ref_protected &&
+        (github.event_name == 'push' || github.event_name == 'workflow_dispatch')))
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: services/mailer
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '11.0.101'
+      - name: Publish the exact commit with the pinned SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Checkout SHA mismatch' }
+          if ((dotnet --version) -cne '11.0.101') { throw 'Unexpected .NET SDK' }
+          $publishDir = Join-Path $env:RUNNER_TEMP 'mailer-feedback-publish'
+          dotnet publish src/Mailer.Feedback.Worker/Mailer.Feedback.Worker.csproj `
+            --configuration Release --runtime win-x64 --self-contained true `
+            --output $publishDir -p:ContinuousIntegrationBuild=true
+          $worker = Join-Path $publishDir 'Mailer.Feedback.Worker.exe'
+          if (-not (Test-Path -LiteralPath $worker -PathType Leaf)) { throw 'Missing worker executable' }
+      - name: Record exact package and producer provenance
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $publishDir = Join-Path $env:RUNNER_TEMP 'mailer-feedback-publish'
+          $artifactDir = Join-Path $env:RUNNER_TEMP 'mailer-feedback-package'
+          New-Item -ItemType Directory -Path $artifactDir | Out-Null
+          $archive = Join-Path $artifactDir 'mailer-feedback-win-x64.zip'
+          [IO.Compression.ZipFile]::CreateFromDirectory($publishDir, $archive)
+          $manifest = [ordered]@{
+            repository = $env:GITHUB_REPOSITORY
+            ref = $env:GITHUB_REF
+            revision = $env:GITHUB_SHA
+            runId = $env:GITHUB_RUN_ID
+            runAttempt = $env:GITHUB_RUN_ATTEMPT
+            runtime = 'win-x64'
+            sdk = '11.0.101'
+            archive = [IO.Path]::GetFileName($archive)
+            archiveBytes = (Get-Item -LiteralPath $archive).Length
+            archiveSha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          }
+          $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $artifactDir 'manifest.json') -Encoding utf8
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: >-
+          github.ref == 'refs/heads/main' && github.ref_protected &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        with:
+          name: mailer-feedback-win-x64-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mailer-feedback-package/
+          if-no-files-found: error
+          compression-level: 0
