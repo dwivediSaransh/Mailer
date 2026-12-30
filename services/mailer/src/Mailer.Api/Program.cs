@@ -62,7 +62,8 @@ builder.Services.AddScoped<MessageIntakeService>(serviceProvider => new MessageI
     serviceProvider.GetRequiredService<RenderSnapshotService>(),
     IntakeLimits.Default,
     RecipientValidationMode.Local,
-    serviceProvider.GetService<IIntakeTransaction>()));
+    serviceProvider.GetService<IIntakeTransaction>(),
+    serviceProvider.GetService<IScopedSenderIdentityReader>()));
 builder.Services.AddScoped<BatchIntakeService>(serviceProvider => new BatchIntakeService(
     serviceProvider.GetRequiredService<MessageIntakeService>(),
     serviceProvider.GetRequiredService<IMessageStatusReader>(),
@@ -81,7 +82,7 @@ else
     builder.Services.AddScoped<IMessageStatusReader, UnconfiguredStatusReader>();
 }
 
-// Sender and template lookups still require an authorized host binding before intake can succeed.
+// Default lookup implementations fail closed when an authorized host binding is absent.
 builder.Services.AddScoped<EventQueryEndpoints.IEventQueryReader, UnconfiguredEventQueryReader>();
 builder.Services.AddScoped<IUsageQueryReader, UnconfiguredUsageQueryReader>();
 builder.Services.AddScoped<DomainEndpoints.IDomainChallengePort, UnconfiguredDomainChallengePort>();

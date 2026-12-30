@@ -164,6 +164,7 @@ public sealed class MessageIntakeService
     private static readonly string QuotaReservationPrefix = "intake:";
 
     private readonly ISenderIdentityLookup _senderLookup;
+    private readonly IScopedSenderIdentityReader? _scopedSenderReader;
     private readonly IIntakeStore _store;
     private readonly IIntakeQuota _quota;
     private readonly ITemplateVersionReader _templates;
@@ -187,8 +188,24 @@ public sealed class MessageIntakeService
         IntakeLimits limits,
         RecipientValidationMode recipientMode = RecipientValidationMode.Remote,
         IIntakeTransaction? transaction = null)
+        : this(senderLookup, store, quota, templates, renderer, limits, recipientMode, transaction, null)
+    {
+    }
+
+    /// <summary>Creates intake with a scoped sender reader when the host has configured one.</summary>
+    public MessageIntakeService(
+        ISenderIdentityLookup senderLookup,
+        IIntakeStore store,
+        IIntakeQuota quota,
+        ITemplateVersionReader templates,
+        RenderSnapshotService renderer,
+        IntakeLimits limits,
+        RecipientValidationMode recipientMode,
+        IIntakeTransaction? transaction,
+        IScopedSenderIdentityReader? scopedSenderReader)
     {
         _senderLookup = senderLookup ?? throw new ArgumentNullException(nameof(senderLookup));
+        _scopedSenderReader = scopedSenderReader;
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _quota = quota ?? throw new ArgumentNullException(nameof(quota));
         _templates = templates ?? throw new ArgumentNullException(nameof(templates));
@@ -261,10 +278,10 @@ public sealed class MessageIntakeService
         }
 
         // Sender authorization runs first: no render, reservation or commit for an unauthorized caller.
-        SenderAuthorizationResult authorization = SenderAuthorization.Authorize(
-            request.SenderIdentityId,
-            scope.Scope,
-            _senderLookup);
+        SenderAuthorizationResult authorization = _scopedSenderReader is null
+            ? SenderAuthorization.Authorize(request.SenderIdentityId, scope.Scope, _senderLookup)
+            : await SenderAuthorization.AuthorizeScopedAsync(
+                request.SenderIdentityId, scope.Scope, _scopedSenderReader, cancellationToken).ConfigureAwait(false);
 
         if (!authorization.IsAuthorized)
         {

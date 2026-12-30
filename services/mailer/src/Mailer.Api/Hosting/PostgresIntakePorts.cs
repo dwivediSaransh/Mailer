@@ -11,7 +11,7 @@ using Npgsql;
 namespace Mailer.Api.Hosting;
 
 internal sealed class PostgresIntakePorts(MailerDbContext context, int quotaLimit) :
-    IIntakeStore, IIntakeTransaction, IIntakeQuota, IMessageStatusReader
+    IIntakeStore, IIntakeTransaction, IIntakeQuota, IMessageStatusReader, IScopedSenderIdentityReader
 {
     private readonly IntakeStore _intake = new(context);
     private readonly QuotaReservationStore _quota = new(context);
@@ -31,6 +31,7 @@ internal sealed class PostgresIntakePorts(MailerDbContext context, int quotaLimi
         services.AddScoped<IIntakeTransaction>(provider => provider.GetRequiredService<PostgresIntakePorts>());
         services.AddScoped<IIntakeQuota>(provider => provider.GetRequiredService<PostgresIntakePorts>());
         services.AddScoped<IMessageStatusReader>(provider => provider.GetRequiredService<PostgresIntakePorts>());
+        services.AddScoped<IScopedSenderIdentityReader>(provider => provider.GetRequiredService<PostgresIntakePorts>());
     }
 
     private static NpgsqlConnectionStringBuilder RequireLocalConnection(string? value)
@@ -76,6 +77,25 @@ internal sealed class PostgresIntakePorts(MailerDbContext context, int quotaLimi
     public Task<QuotaReservationResult> ReserveAsync(Scope scope, string reservationKey, int units, DateTimeOffset now,
         CancellationToken cancellationToken = default) =>
         _quota.ReserveAsync(scope, reservationKey, units, quotaLimit, now, cancellationToken);
+
+    public async Task<SenderIdentity?> FindVerifiedAsync(
+        Scope scope, string senderIdentityId, CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParseExact(senderIdentityId, "D", out Guid id) || id == Guid.Empty)
+        {
+            return null;
+        }
+
+        string? method = await context.SenderIdentities.AsNoTracking()
+            .Where(sender => sender.Id == id && sender.TenantId == scope.Tenant && sender.AppId == scope.App &&
+                sender.StreamId == scope.Stream && sender.Verification == SenderVerificationStatus.Verified)
+            .Select(sender => sender.VerificationMethod)
+            .SingleOrDefaultAsync(cancellationToken);
+
+        return method is not null &&
+            SenderIdentity.TryCreate(scope, SenderVerificationStatus.Verified, method, out SenderIdentity identity)
+            ? identity : null;
+    }
 
     public async Task<MessageStatus?> ReadAsync(MessageStatusQuery query, CancellationToken cancellationToken = default)
     {

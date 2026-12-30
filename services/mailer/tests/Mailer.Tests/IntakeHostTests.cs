@@ -49,6 +49,7 @@ public sealed class IntakeHostTests : IAsyncLifetime
     private static readonly string ForeignApiKey = "mailer-foreign-test-" + new string('b', 21);
     private const string SeededSenderId = "11111111-1111-1111-1111-111111111111";
     private const string ForeignSenderId = "99999999-9999-9999-9999-999999999999";
+    private const string UnverifiedSenderId = "44444444-4444-4444-4444-444444444444";
     private const string SingleRecipientJson = """{"senderIdentityId":"11111111-1111-1111-1111-111111111111","recipients":[{"address":"ada@invalid.test"}],"templateId":"welcome","templateVersion":1,"variables":{"name":"Ada"}}""";
 
     private static readonly Guid CredentialId = Guid.Parse("22222222-2222-2222-2222-222222222222");
@@ -85,6 +86,14 @@ public sealed class IntakeHostTests : IAsyncLifetime
         // because a 429 path consumes a scoped budget, so reset them here.
         await _fixture.ExecuteAsync("TRUNCATE mailer_quota_reservations, mailer_quota_counters;");
         await _fixture.ResetAsync();
+        await _fixture.ExecuteAsync(
+            $"""
+            INSERT INTO mailer_sender_identities
+                (id, tenant_id, app_id, stream_id, verification_status, verification_method, created_at)
+            VALUES
+                ('{ForeignSenderId}', 'globex', 'billing', 'transactional', 1, 'dkim', now()),
+                ('{UnverifiedSenderId}', 'acme', 'billing', 'transactional', 0, 'manual', now());
+            """);
 
         _factory = CreateFactory();
         _client = _factory.CreateClient();
@@ -184,6 +193,30 @@ public sealed class IntakeHostTests : IAsyncLifetime
         Assert.Equal(0, await CountAsync("mailer_messages"));
         Assert.Equal(0, await CountAsync("mailer_idempotency"));
         Assert.Equal(0, await CountAsync("mailer_quota_reservations"));
+    }
+
+    [Theory]
+    [InlineData(ForeignSenderId)]
+    [InlineData(UnverifiedSenderId)]
+    [InlineData("55555555-5555-5555-5555-555555555555")]
+    [InlineData("not-a-sender-id")]
+    public async Task Host_Unresolved_Database_Senders_Are_Denied_Without_Fallback_Or_Writes(string senderId)
+    {
+        using var factory = CreateFactory().WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            services.AddSingleton<ISenderIdentityLookup, ThrowingSenderLookup>()));
+        using var client = factory.CreateClient();
+        using var response = await PostJson(client,
+            Content(SingleRecipientJson.Replace(SeededSenderId, senderId, StringComparison.Ordinal)),
+            "host-db-sender-denied");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        ProblemDto problem = await ReadBodyAsync<ProblemDto>(response);
+        Assert.Equal("urn:mailer:problem:unauthenticated", problem.Type);
+        Assert.Equal("sender identity is unknown.", problem.Detail);
+        Assert.Equal(0, await CountAsync("mailer_messages"));
+        Assert.Equal(0, await CountAsync("mailer_outbox"));
+        Assert.Equal(0, await CountAsync("mailer_quota_reservations"));
+        Assert.Equal(0, await CountAsync("mailer_quota_counters"));
     }
 
     [Fact]
@@ -313,9 +346,11 @@ public sealed class IntakeHostTests : IAsyncLifetime
                         new[] { TemplateVariableDefinition.Create("name", TemplateVariableType.String, true, 4096) }),
                     PublishTemplate(Scope, "welcome", 1, "Hello {{name}}"),
                     PublishTemplate(ForeignScope, "foreign-welcome", 1, "Hello {{name}}")));
-                services.AddSingleton<ISenderIdentityLookup>(new FakeSenderLookup(
-                    (SeededSenderId, SenderIdentity.Create(Scope, SenderVerificationStatus.Verified, "dkim")),
-                    (ForeignSenderId, SenderIdentity.Create(ForeignScope, SenderVerificationStatus.Verified, "dkim"))));
+                if (!postgresEnabled)
+                {
+                    services.AddSingleton<ISenderIdentityLookup>(new FakeSenderLookup(
+                        (SeededSenderId, SenderIdentity.Create(Scope, SenderVerificationStatus.Verified, "dkim"))));
+                }
             });
         });
 
@@ -470,6 +505,12 @@ public sealed class IntakeHostTests : IAsyncLifetime
     {
         public Task<IntakeResult> SubmitAsync(IntakeCommand command, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("Injected durable-store failure.");
+    }
+
+    private sealed class ThrowingSenderLookup : ISenderIdentityLookup
+    {
+        public bool TryGet(string? senderIdentityId, out SenderIdentity identity) =>
+            throw new InvalidOperationException("The enabled database intake path must not use the synchronous lookup.");
     }
 
     private sealed record ProblemDto(
