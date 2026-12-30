@@ -5736,5 +5736,28 @@
     "testCommand": "Build the local Angular portal and run the focused non-interactive view tests.",
     "lastParentUnit": false,
     "operatorOnly": false
+  },
+  "MLR-0284": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Api/Program.cs",
+      "services/mailer/src/Mailer.Api/Endpoints/PortalEndpoints.cs",
+      "services/mailer/src/Mailer.Api/Hosting/PostgresPortalEventQueryReader.cs",
+      "services/mailer/tests/Mailer.Tests/EventQueryTests.cs",
+      "services/mailer/tests/Mailer.Tests/PortalEndpointTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W5",
+    "roleId": "A01",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0284.md",
+    "testCommand": "Run EventQueryTests, PortalEndpointTests and ArchitectureDependencyTests with the isolated PostgreSQL fixture and build Mailer.sln.",
+    "lastParentUnit": false,
+    "operatorOnly": false
   }
 }
