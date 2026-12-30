@@ -6033,5 +6033,26 @@
     "testCommand": "Run EventQueryTests, PortalEndpointTests, and ArchitectureDependencyTests against isolated PostgreSQL; build Mailer.sln.",
     "lastParentUnit": false,
     "operatorOnly": false
+  },
+  "MLR-0298": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_PORTAL_FRONTEND",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "apps/mailer/src/app/app.routes.ts",
+      "apps/mailer/src/app/portal-api.service.ts",
+      "apps/mailer/src/app/app.component.spec.ts"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W5",
+    "roleId": "A10",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0298.md",
+    "testCommand": "Build the local Angular portal and run its full non-interactive test suite using the pinned local Node tool.",
+    "lastParentUnit": false,
+    "operatorOnly": false
   }
 }
