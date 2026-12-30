@@ -5694,5 +5694,25 @@
     "testCommand": "Run PortalEndpointTests and SuppressionQueryTests including PostgresSuppressionQueryTests; build Mailer.sln.",
     "lastParentUnit": false,
     "operatorOnly": false
+  },
+  "MLR-0282": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/tests/Mailer.Tests/Fixtures/PostgresFixture.cs",
+      "services/mailer/tests/Mailer.Tests/PostgresFixtureTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W5",
+    "roleId": "A08",
+    "estimatedMinutes": 25,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0282.md",
+    "testCommand": "Run PostgresFixtureTests on the isolated fixture and build Mailer.sln.",
+    "lastParentUnit": false,
+    "operatorOnly": false
   }
 }
