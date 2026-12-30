@@ -5846,5 +5846,25 @@
     "testCommand": "Run PortalEndpointTests, PortalSupportCaseStoreTests and ArchitectureDependencyTests; build Mailer.sln.",
     "lastParentUnit": false,
     "operatorOnly": false
+  },
+  "MLR-0289": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Persistence.PostgreSql/CustomerStore.cs",
+      "services/mailer/tests/Mailer.Tests/CustomerOnboardingTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W5",
+    "roleId": "A01",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0289.md",
+    "testCommand": "Run CustomerOnboardingTests and ArchitectureDependencyTests using the isolated fixture; build Mailer.sln.",
+    "lastParentUnit": false,
+    "operatorOnly": false
   }
 }
