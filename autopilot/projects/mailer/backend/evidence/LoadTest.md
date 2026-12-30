@@ -99,3 +99,15 @@ A disposable Release pilot paced requests on a dedicated Windows thread using a 
 | Burst | 50 | 500 | 500 | 0 | 0 | 37.39 ms |
 
 The pilot built with zero errors and one inherited Visual Studio LIB path warning and exited 0. All four persistence counts were 803 including three warmup requests. This exceeded the previous failing sustained interval of 25.63 seconds and exercised the entire burst. It qualifies the revised harness for exact-source smoke and full validation. The full 30-minute acceptance remains open until that run completes.
+
+### Exact-source full qualification after the sender timer correction
+
+The tracked harness at 3ba878f3dcb8a92b956d59a670f3507ad6ed2d9b, SHA-256 BE7197B2BAB609F4D6799B33E9EFB6FA76FDC8750D1E11F26BA17E2774FB0C71, passed the 10-second sustained and 3-second burst smoke. It accepted 100 and 150 requests with no misses and p95 of 103.16 ms and 83.82 ms. Each of the four persistence counts was 253 including warmups.
+
+The subsequent default full run started at 15:29:43 UTC on 30 December 2026. The Release build completed with one inherited Visual Studio LIB search-path warning and zero errors. The test exited 1 after 860.49 seconds of sustained measurement when one 100 ms request slot was missed.
+
+| Phase | Offered | Sent and accepted | Scheduler misses | Sender capacity misses | Unattempted after stop | Partial p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sustained | 18,000 | 8,603 | 1 | 0 | 9,396 | 267.00 ms |
+
+The longest gap was 205.37 ms and peak in flight was 14, below the limit of 32. The burst was skipped. Every submitted request received HTTP 202. Each of messages, recipients, outbox and quota reservations contained 8,606 rows including three warmups. Windows recorded no Kernel-Power event in the three minutes before the stop. The local fixture reported zero restarts and no OOM kill. The final CPU sample was 67.9%. This run establishes neither the cause of the scheduling gap nor the full 30-minute throughput result. Preserve the exact receipt under the local run checkpoint and qualify the sender/host before another full run.
