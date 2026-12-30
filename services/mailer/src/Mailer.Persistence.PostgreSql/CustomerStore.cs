@@ -36,6 +36,8 @@ public sealed record StoredCustomerOnboarding(
     string UpdatedBy,
     DateTimeOffset UpdatedAt);
 
+public sealed record PortalCustomerMembership(CustomerProjectRole Role, bool ExternalActivationEnabled);
+
 /// <summary>
 /// PostgreSQL-backed store for <see cref="CustomerProject"/>, <see cref="CustomerRole"/>, and
 /// <see cref="StoredCustomerOnboarding"/> over migration <c>015_customers.sql</c>.
@@ -47,6 +49,41 @@ public sealed class CustomerStore
     public CustomerStore(MailerDbContext context)
     {
         _context = context ?? throw new ArgumentNullException(nameof(context));
+    }
+
+    /// <summary>
+    /// Gets the current membership for one selected stream. An ambiguous assignment cannot authorize a read.
+    /// </summary>
+    public async Task<PortalCustomerMembership?> GetActivePortalMembershipAsync(
+        Scope scope, string memberId, CancellationToken cancellationToken = default)
+    {
+        if (scope == default || string.IsNullOrWhiteSpace(memberId) ||
+            memberId.Length > CustomerRole.MaxActorIdLength || memberId != memberId.Trim())
+            return null;
+
+        var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand("""
+            SELECT r.role, p.external_activation_enabled
+            FROM mailer_customer_projects AS p
+            JOIN mailer_customer_roles AS r
+              ON r.customer_project_id = p.id AND r.tenant_id = p.tenant_id AND r.project_id = p.project_id
+            JOIN mailer_streams AS s ON s.tenant_id = p.tenant_id AND s.app_id = p.project_id
+            WHERE p.tenant_id = @tenant AND p.project_id = @app AND s.stream_id = @stream
+              AND p.project_state = 'Active' AND r.member_id = @member AND r.status = 'Active'
+            LIMIT 2;
+            """, connection);
+        command.Parameters.AddWithValue("tenant", NpgsqlDbType.Text, scope.Tenant.Value);
+        command.Parameters.AddWithValue("app", NpgsqlDbType.Text, scope.App.Value);
+        command.Parameters.AddWithValue("stream", NpgsqlDbType.Text, scope.Stream.Value);
+        command.Parameters.AddWithValue("member", NpgsqlDbType.Text, memberId);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ||
+            !Enum.TryParse<CustomerProjectRole>(reader.GetString(0), out var role) || !Enum.IsDefined(role))
+            return null;
+
+        var membership = new PortalCustomerMembership(role, reader.GetBoolean(1));
+        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? null : membership;
     }
 
     /// <summary>

@@ -5,6 +5,7 @@ using Mailer.Domain.Customers;
 using Mailer.Domain.Tenancy;
 using Mailer.Persistence.PostgreSql;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using Xunit;
 
 namespace Mailer.Tests;
@@ -36,6 +37,70 @@ public sealed class CustomerOnboardingTests : IClassFixture<IntakeMigrationFixtu
     }
 
     public Task DisposeAsync() => Task.CompletedTask;
+
+    [Fact]
+    public async Task PortalMembershipReportsOnlyOneCurrentRoleForTheSelectedStream()
+    {
+        var active = CreateReadyState(out var challenge).Activate("ops-approver", BaseTime.AddMinutes(30));
+        var project = active.Project.InviteRole(Guid.NewGuid(), "pending-viewer", CustomerProjectRole.Viewer,
+            "ops-admin", BaseTime.AddMinutes(31));
+        await SaveVerificationAsync(challenge);
+        await using (var writes = _fixture.CreateContext())
+            await new CustomerStore(writes).SaveOnboardingAsync(project, ToRecord(active));
+
+        var readConnection = new NpgsqlConnectionStringBuilder(_fixture.ConnectionString)
+        {
+            Options = "-c default_transaction_read_only=on",
+        }.ConnectionString;
+        await using var reads = _fixture.CreateContext(readConnection);
+        var store = new CustomerStore(reads);
+        var stream = StreamId.Create("default");
+        var selected = Scope.Create(project.Tenant, project.Project, stream);
+        const string member = "usr-owner-01";
+        Assert.Equal(new PortalCustomerMembership(CustomerProjectRole.Owner, false),
+            await store.GetActivePortalMembershipAsync(selected, member));
+        Assert.Null(await store.GetActivePortalMembershipAsync(selected, "pending-viewer"));
+        Assert.Null(await store.GetActivePortalMembershipAsync(selected, "missing-member"));
+        Assert.Null(await store.GetActivePortalMembershipAsync(
+            Scope.Create(TenantId.Create("globex"), project.Project, stream), member));
+        Assert.Null(await store.GetActivePortalMembershipAsync(
+            Scope.Create(project.Tenant, AppId.Create("alerts"), stream), member));
+        Assert.Null(await store.GetActivePortalMembershipAsync(
+            Scope.Create(project.Tenant, project.Project, StreamId.Create("foreign-stream")), member));
+
+        await _fixture.ExecuteAsync("""
+            UPDATE mailer_customer_projects
+            SET external_activation_enabled = true, external_activation_approval_ref = 'fixture-approval',
+                external_activated_by = 'fixture-owner', external_activated_at = now();
+            """);
+        Assert.Equal(new PortalCustomerMembership(CustomerProjectRole.Owner, true),
+            await store.GetActivePortalMembershipAsync(selected, member));
+
+        await _fixture.ExecuteAsync("""
+            UPDATE mailer_customer_projects
+            SET project_state = 'Suspended', suspended_at = now(), external_activation_enabled = false,
+                external_activation_approval_ref = NULL, external_activated_by = NULL, external_activated_at = NULL;
+            """);
+        Assert.Null(await store.GetActivePortalMembershipAsync(selected, member));
+        await _fixture.ExecuteAsync("UPDATE mailer_customer_projects SET project_state = 'Inactive', suspended_at = NULL;");
+        Assert.Null(await store.GetActivePortalMembershipAsync(selected, member));
+        await _fixture.ExecuteAsync("UPDATE mailer_customer_projects SET project_state = 'Active';");
+
+        await _fixture.ExecuteAsync("""
+            INSERT INTO mailer_customer_roles
+                (id, customer_project_id, tenant_id, project_id, member_id, role, status, invited_by, invited_at, accepted_at)
+            SELECT '33000000-0000-4000-8000-000000000001', customer_project_id, tenant_id, project_id,
+                   member_id, 'Admin', status, invited_by, invited_at, accepted_at
+            FROM mailer_customer_roles WHERE member_id = 'usr-owner-01';
+            """);
+        Assert.Null(await store.GetActivePortalMembershipAsync(selected, member));
+        await _fixture.ExecuteAsync("""
+            DELETE FROM mailer_customer_roles WHERE id = '33000000-0000-4000-8000-000000000001';
+            UPDATE mailer_customer_roles SET status = 'Revoked', revoked_by = 'fixture-admin', revoked_at = now()
+            WHERE member_id = 'usr-owner-01';
+            """);
+        Assert.Null(await store.GetActivePortalMembershipAsync(selected, member));
+    }
 
     [Fact]
     public async Task AllSixGatesApproved_WithActiveOwner_AllowsLocalActivation_AndPersists()
