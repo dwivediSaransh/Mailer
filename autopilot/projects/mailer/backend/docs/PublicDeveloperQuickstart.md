@@ -35,7 +35,7 @@ $status = Invoke-RestMethod -Uri ([uri]::new($origin, "/v1/messages/$($message.m
 $status.recipients
 ~~~
 
-A `202` acknowledges committed intake and returns `messageId`, `status`, `recipientIds` and `acceptedAt`. The status route returns per-recipient facts under the same credential scope. Acceptance and delivery are separate. A simulation may produce local facts without contacting a provider.
+A `202` acknowledges committed intake and returns `messageId`, `status`, `recipientIds` and `acceptedAt`. The status route returns per-recipient facts scoped to the key's tenant and application. Stream is part of the intake grant. The current status lookup does not independently filter by stream within the application. Acceptance and delivery are separate. A simulation may produce local facts without contacting a provider.
 
 ## Use the typed .NET client
 
@@ -73,6 +73,7 @@ For a durable source application, use the [transactional outbox sample](../../..
 | `403` | Check that the sender and operation are permitted for that credential's scope. |
 | `404` on status | Check the message ID and owning scope. Foreign and missing messages have the same response. |
 | `409` | The key is already bound to another payload. Reconcile the original event and its stable payload. |
+| `422` | Check that the requested template version exists, is published and renders with the supplied variables. |
 | `429` | Honor `Retry-After` when present. Retain the same key and payload. |
 | `503` or request timeout | Apply bounded backoff and retry the same key and payload within the supported retry window. Preserve uncertain attempts for reconciliation. |
 
