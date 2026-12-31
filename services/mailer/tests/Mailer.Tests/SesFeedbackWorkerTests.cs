@@ -1448,15 +1448,25 @@ public sealed class SesFeedbackWorkerTests_Host
     [Fact]
     public async Task FeedbackWorkerHost_WindowsService_Propagates_Shutdown_Cancellation_Disposes_And_Never_Acknowledges_Uncommitted_Items()
     {
-        var shutdownCts = new CancellationTokenSource();
+        using var shutdownCts = new CancellationTokenSource();
+        var callbackCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var queue = new FakeHostQueue();
         var persistence = new FakeHostPersistence
         {
-            OnRecordCallback = (_, ct) =>
+            OnRecordCallback = async (_, ct) =>
             {
                 shutdownCts.Cancel();
-                ct.ThrowIfCancellationRequested();
-                return Task.FromResult(CallbackWriteStatus.Recorded);
+                try
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, ct).WaitAsync(TimeSpan.FromSeconds(5));
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    callbackCancelled.SetResult();
+                    throw;
+                }
+
+                throw new InvalidOperationException("The uncommitted fixture callback must be cancelled.");
             }
         };
 
@@ -1523,6 +1533,7 @@ public sealed class SesFeedbackWorkerTests_Host
         Assert.True(queue.PolicyVerified);
         Assert.True(queue.Disposed);
         Assert.True(persistence.Disposed);
+        Assert.True(callbackCancelled.Task.IsCompletedSuccessfully);
         Assert.Equal(0, queue.AckAttempts);
     }
 
