@@ -313,3 +313,131 @@ test("invalid local input fails before any network call", async () => {
   // The rejected submission never touched the transport.
   assert.equal(transport.calls.length, 0);
 });
+
+test("migration contract supports multi-recipient intake, expiresAt, and documented recipient statuses without provider leakage", async () => {
+  const transport = mockTransport((call) => {
+    if (call.init.method === "POST") {
+      return jsonResponse(202, {
+        messageId: MESSAGE_ID,
+        status: "queued",
+        recipientIds: [RECIPIENT_ID, "33333333-3333-3333-3333-333333333333"],
+        acceptedAt: "2026-12-31T12:00:00Z",
+      });
+    }
+    return jsonResponse(200, {
+      messageId: MESSAGE_ID,
+      recipients: [
+        { recipientId: RECIPIENT_ID, status: "accepted_by_transport", updatedAt: "2026-12-31T12:01:00Z" },
+        { recipientId: "33333333-3333-3333-3333-333333333333", status: "policy_blocked", updatedAt: "2026-12-31T12:01:05Z" },
+      ],
+    });
+  });
+
+  const client = new MailerClient(BASE_URL, API_KEY, { fetch: transport.fetch });
+  const request: MessageIntakeRequest = {
+    senderIdentityId: MESSAGE_ID,
+    recipients: [{ address: "ada@invalid.test" }, { address: "grace@invalid.test" }],
+    templateId: "order-confirmation",
+    templateVersion: 3,
+    variables: { orderNumber: "ORD-10042" },
+    expiresAt: "2026-12-31T23:59:59Z",
+    correlationId: "outbox-evt-0217",
+  };
+
+  const accepted = await client.submit(request, "outbox-evt-0217");
+  assert.equal(accepted.messageId, MESSAGE_ID);
+  assert.equal(accepted.recipientIds.length, 2);
+
+  const sentBody = JSON.parse(transport.calls[0]!.init.body ?? "{}") as Record<string, unknown>;
+  for (const forbidden of [
+    "tenantId",
+    "appId",
+    "streamId",
+    "provider",
+    "providerMessageId",
+    "routeId",
+    "from",
+    "html",
+    "text",
+    "attachments",
+    "cc",
+    "bcc",
+  ]) {
+    assert.equal(forbidden in sentBody, false, `unexpected migration field ${forbidden}`);
+  }
+
+  const status = await client.getStatus(MESSAGE_ID);
+  assert.deepEqual(
+    status.recipients.map((r) => r.status),
+    ["accepted_by_transport", "policy_blocked"],
+  );
+});
+
+test("migration error contract rejects 400/422 without retrying and allows safe 503 replay with the same key", async () => {
+  for (const nonRetryable of [
+    { status: 400, type: "urn:mailer:problem:invalid-request", detail: "Invalid recipient syntax." },
+    { status: 422, type: "urn:mailer:problem:template-invalid", detail: "The template version is not published." },
+  ]) {
+    const transport = mockTransport(() =>
+      jsonResponse(nonRetryable.status, problemBody(nonRetryable.status, nonRetryable.type, nonRetryable.detail)),
+    );
+    const client = new MailerClient(BASE_URL, API_KEY, { fetch: transport.fetch });
+
+    await assert.rejects(
+      client.submit(intakeRequest(), `idem-${nonRetryable.status}`),
+      (error: unknown) =>
+        error instanceof MailerApiError &&
+        error.kind === "api" &&
+        error.statusCode === nonRetryable.status &&
+        error.problemType === nonRetryable.type &&
+        !error.message.includes(API_KEY) &&
+        !error.message.includes("ada@invalid.test"),
+    );
+    assert.equal(transport.calls.length, 1);
+  }
+
+  let attempts = 0;
+  const retryTransport = mockTransport(() => {
+    attempts += 1;
+    if (attempts === 1) {
+      return jsonResponse(
+        503,
+        problemBody(503, "urn:mailer:problem:precommit-unavailable", "The intake did not complete."),
+        { "Retry-After": "2" },
+      );
+    }
+    return jsonResponse(202, acceptedBody);
+  });
+
+  const retryClient = new MailerClient(BASE_URL, API_KEY, { fetch: retryTransport.fetch });
+  await assert.rejects(
+    retryClient.submit(intakeRequest(), "idem-503-ts"),
+    (error: unknown) =>
+      error instanceof MailerApiError &&
+      error.kind === "api" &&
+      error.statusCode === 503 &&
+      error.retryAfterSeconds === 2,
+  );
+
+  const replay = await retryClient.submit(intakeRequest(), "idem-503-ts");
+  assert.equal(replay.messageId, MESSAGE_ID);
+  assert.deepEqual(
+    retryTransport.calls.map((c) => header(c, "idempotency-key")),
+    ["idem-503-ts", "idem-503-ts"],
+  );
+});
+
+test("network failure surfaces MailerApiError kind network without leaking credentials or body", async () => {
+  const transport = mockTransport(() => Promise.reject(new Error("ECONNREFUSED 127.0.0.1:5080")));
+  const client = new MailerClient(BASE_URL, API_KEY, { fetch: transport.fetch });
+
+  await assert.rejects(
+    client.submit(intakeRequest(), "idem-network"),
+    (error: unknown) =>
+      error instanceof MailerApiError &&
+      error.kind === "network" &&
+      error.statusCode === null &&
+      !error.message.includes(API_KEY) &&
+      !error.message.includes("ada@invalid.test"),
+  );
+});
