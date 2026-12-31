@@ -3,7 +3,7 @@
   "app": "mailer",
   "authorizedBy": "repository owner in this conversation",
   "authorization": "Update the Mailer stories so Gemini can complete local work in parallel while external dependencies are handled later.",
-  "recordedAtUtc": "2026-12-31T04:45:46.760239+00:00",
+  "recordedAtUtc": "2026-12-31T04:47:34.606349+00:00",
   "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
   "scope": "Use synthetic data and fake delivery, in-process or on the existing isolated loopback fixtures. Keep all implementations out of runtime registration and release/deployment wiring. Do not use real recipients or credentials, access provider accounts, write DNS, deploy, install external MTA services, or open public listeners/egress. Treat provider/staging measurements and owner decisions as pending evidence. Public documentation may be read for documented contracts.",
   "review": "Native source-bound planning review before admission and matching-commit independent implementation review before Done.",
@@ -25,44 +25,40 @@
       "previousDependencies": "MLR-0178"
     },
     "MLR-0182": {
-      "gate": "MAILER_LOCAL_OPTIONAL_20261231",
+      "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
       "dependencies": "MLR-0064",
       "exactFiles": [
-        "services/mailer/Mailer.sln",
-        "services/mailer/Directory.Packages.props",
-        "services/mailer/src/Mailer.Transport.SendGrid/Mailer.Transport.SendGrid.csproj",
-        "services/mailer/src/Mailer.Transport.SendGrid/SendGridRequestMapper.cs",
-        "services/mailer/tests/Mailer.Tests/Mailer.Tests.csproj",
+        "services/mailer/tests/Mailer.Tests/Fixtures/Incumbent/SendGridRequestMapper.cs",
         "services/mailer/tests/Mailer.Tests/IncumbentMapperTests.cs"
       ],
       "previousEntryGate": "MAILER_LOCAL_OPTIONAL_20261231",
       "previousDependencies": "MLR-0064"
     },
     "MLR-0183": {
-      "gate": "MAILER_LOCAL_OPTIONAL_20261231",
+      "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
       "dependencies": "MLR-0182",
       "exactFiles": [
-        "services/mailer/src/Mailer.Transport.SendGrid/SendGridEmailTransport.cs",
+        "services/mailer/tests/Mailer.Tests/Fixtures/Incumbent/SendGridEmailTransport.cs",
         "services/mailer/tests/Mailer.Tests/IncumbentAdapterTests.cs"
       ],
       "previousEntryGate": "MAILER_LOCAL_OPTIONAL_20261231",
       "previousDependencies": "MLR-0182"
     },
     "MLR-0184": {
-      "gate": "MAILER_LOCAL_OPTIONAL_20261231",
+      "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
       "dependencies": "MLR-0183; MLR-0117",
       "exactFiles": [
-        "services/mailer/src/Mailer.Transport.SendGrid/SendGridEventVerifier.cs",
+        "services/mailer/tests/Mailer.Tests/Fixtures/Incumbent/SendGridEventVerifier.cs",
         "services/mailer/tests/Mailer.Tests/IncumbentSignatureTests.cs"
       ],
       "previousEntryGate": "MAILER_LOCAL_OPTIONAL_20261231",
       "previousDependencies": "MLR-0183; MLR-0117"
     },
     "MLR-0185": {
-      "gate": "MAILER_LOCAL_OPTIONAL_20261231",
+      "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
       "dependencies": "MLR-0184",
       "exactFiles": [
-        "services/mailer/src/Mailer.Transport.SendGrid/SendGridEventNormalizer.cs",
+        "services/mailer/tests/Mailer.Tests/Fixtures/Incumbent/SendGridEventNormalizer.cs",
         "services/mailer/tests/Mailer.Tests/IncumbentEventTests.cs"
       ],
       "previousEntryGate": "MAILER_LOCAL_OPTIONAL_20261231",
@@ -137,10 +133,7 @@
       "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
       "dependencies": "MLR-0236",
       "exactFiles": [
-        "services/mailer/Mailer.sln",
-        "services/mailer/src/Mailer.Mta/Mailer.Mta.csproj",
-        "services/mailer/src/Mailer.Mta/PrivateSmtpSession.cs",
-        "services/mailer/tests/Mailer.Tests/Mailer.Tests.csproj",
+        "services/mailer/tests/Mailer.Tests/Fixtures/ProprietaryMta/PrivateSmtpSession.cs",
         "services/mailer/tests/Mailer.Tests/MtaProtocolTests.cs"
       ],
       "previousEntryGate": "G6_DECISION; EXTERNAL_ACTIVATION; PROPRIETARY_FEASIBILITY; G7A_SIGNOFF",
@@ -159,7 +152,7 @@
       "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
       "dependencies": "MLR-0238",
       "exactFiles": [
-        "services/mailer/src/Mailer.Mta/DurableSpool.cs",
+        "services/mailer/tests/Mailer.Tests/Fixtures/ProprietaryMta/DurableSpool.cs",
         "services/mailer/tests/Mailer.Tests/MtaSpoolTests.cs"
       ],
       "previousEntryGate": "G6_DECISION; EXTERNAL_ACTIVATION; PROPRIETARY_FEASIBILITY",
@@ -169,7 +162,7 @@
       "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
       "dependencies": "MLR-0239",
       "exactFiles": [
-        "services/mailer/src/Mailer.Mta/DeliveryScheduler.cs",
+        "services/mailer/tests/Mailer.Tests/Fixtures/ProprietaryMta/DeliveryScheduler.cs",
         "services/mailer/tests/Mailer.Tests/MtaSchedulerTests.cs"
       ],
       "previousEntryGate": "G6_DECISION; EXTERNAL_ACTIVATION; PROPRIETARY_FEASIBILITY",
@@ -179,10 +172,7 @@
       "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
       "dependencies": "MLR-0240; MLR-0060",
       "exactFiles": [
-        "services/mailer/Mailer.sln",
-        "services/mailer/src/Mailer.Transport.Mta/Mailer.Transport.Mta.csproj",
-        "services/mailer/src/Mailer.Transport.Mta/ProprietaryEmailTransport.cs",
-        "services/mailer/tests/Mailer.Tests/Mailer.Tests.csproj",
+        "services/mailer/tests/Mailer.Tests/Fixtures/ProprietaryMta/ProprietaryEmailTransport.cs",
         "services/mailer/tests/Mailer.Tests/ProprietaryAdapterTests.cs"
       ],
       "previousEntryGate": "G6_DECISION; EXTERNAL_ACTIVATION; PROPRIETARY_FEASIBILITY",
@@ -192,7 +182,7 @@
       "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
       "dependencies": "MLR-0241",
       "exactFiles": [
-        "services/mailer/src/Mailer.Transport.Mta/ProprietaryEventNormalizer.cs",
+        "services/mailer/tests/Mailer.Tests/Fixtures/ProprietaryMta/ProprietaryEventNormalizer.cs",
         "services/mailer/tests/Mailer.Tests/ProprietaryFeedbackTests.cs"
       ],
       "previousEntryGate": "G6_DECISION; EXTERNAL_ACTIVATION; PROPRIETARY_FEASIBILITY",
