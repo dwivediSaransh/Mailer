@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "authorizedBy": "repository owner in this conversation",
+  "authorization": "Approve local-only optional design and mock/fixture coding subset (MLR-0179, MLR-0182..0185, MLR-0192..0193) on feature/mailer-core.",
+  "recordedAtUtc": "2026-12-31T04:34:49.242087+00:00",
+  "gate": "MAILER_LOCAL_OPTIONAL_20261231",
+  "scope": "Local development on feature/mailer-core, synthetic data, fake/mock delivery and existing isolated fixtures. Independent matching-commit review required.",
+  "separateAuthorization": "Live sending, AWS provisioning, DNS changes, external app repos, dedicated SaaS load server, and production.",
+  "stories": {
+    "MLR-0179": {
+      "previousEntryGate": "INTERNAL_HARDENING_SCOPE",
+      "dependencies": "MLR-0178",
+      "exactFiles": [
+        "autopilot/projects/mailer/backend/operations/TransportCostModel.md"
+      ]
+    },
+    "MLR-0182": {
+      "previousEntryGate": "INTERNAL_HARDENING_SCOPE; OPTIONAL_03.05",
+      "dependencies": "MLR-0064",
+      "exactFiles": [
+        "services/mailer/Mailer.sln",
+        "services/mailer/Directory.Packages.props",
+        "services/mailer/src/Mailer.Transport.SendGrid/Mailer.Transport.SendGrid.csproj",
+        "services/mailer/src/Mailer.Transport.SendGrid/SendGridRequestMapper.cs",
+        "services/mailer/tests/Mailer.Tests/Mailer.Tests.csproj",
+        "services/mailer/tests/Mailer.Tests/IncumbentMapperTests.cs"
+      ]
+    },
+    "MLR-0183": {
+      "previousEntryGate": "INTERNAL_HARDENING_SCOPE; OPTIONAL_03.05",
+      "dependencies": "MLR-0182",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Transport.SendGrid/SendGridEmailTransport.cs",
+        "services/mailer/tests/Mailer.Tests/IncumbentAdapterTests.cs"
+      ]
+    },
+    "MLR-0184": {
+      "previousEntryGate": "INTERNAL_HARDENING_SCOPE; OPTIONAL_05.02",
+      "dependencies": "MLR-0183; MLR-0117",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Transport.SendGrid/SendGridEventVerifier.cs",
+        "services/mailer/tests/Mailer.Tests/IncumbentSignatureTests.cs"
+      ]
+    },
+    "MLR-0185": {
+      "previousEntryGate": "INTERNAL_HARDENING_SCOPE; OPTIONAL_05.02",
+      "dependencies": "MLR-0184",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Transport.SendGrid/SendGridEventNormalizer.cs",
+        "services/mailer/tests/Mailer.Tests/IncumbentEventTests.cs"
+      ]
+    },
+    "MLR-0192": {
+      "previousEntryGate": "INTERNAL_HARDENING_SCOPE; OPTIONAL_03.09",
+      "dependencies": "MLR-0064; MLR-0050; MLR-0158",
+      "exactFiles": [
+        "autopilot/projects/mailer/backend/architecture/PrivateSmtpSubmission.md"
+      ]
+    },
+    "MLR-0193": {
+      "previousEntryGate": "INTERNAL_HARDENING_SCOPE; OPTIONAL_03.09",
+      "dependencies": "MLR-0192",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Infrastructure/SmtpSubmissionHandler.cs",
+        "services/mailer/tests/Mailer.Tests/PrivateSmtpIngressTests.cs"
+      ]
+    }
+  }
+}

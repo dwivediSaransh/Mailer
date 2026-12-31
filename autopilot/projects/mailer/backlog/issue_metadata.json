@@ -3620,13 +3620,13 @@
   "MLR-0179": {
     "Issue Type": "Story",
     "kind": "Story",
-    "Entry Gate": "INTERNAL_HARDENING_SCOPE",
+    "Entry Gate": "MAILER_LOCAL_OPTIONAL_20261231",
     "requiresScopeSplit": false,
     "plannedFiles": [
       "autopilot/projects/mailer/backend/operations/TransportCostModel.md"
     ],
-    "executionQueue": "held",
-    "executionApproved": false,
+    "executionQueue": "backend",
+    "executionApproved": true,
     "parentV3": "12.12",
     "wave": "W4a",
     "roleId": "A06",
@@ -3634,7 +3634,7 @@
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0179.md",
     "testCommand": "Run git diff --check; inspect the exact artifact against listed inputs/criterion; record actual source/decision/evidence references. Independent reviewer verifies claims; no placeholder approval.",
     "lastParentUnit": true,
-    "operatorOnly": true
+    "operatorOnly": false
   },
   "MLR-0180": {
     "Issue Type": "Story",
@@ -3677,7 +3677,7 @@
   "MLR-0182": {
     "Issue Type": "Story",
     "kind": "Story",
-    "Entry Gate": "INTERNAL_HARDENING_SCOPE; OPTIONAL_03.05",
+    "Entry Gate": "MAILER_LOCAL_OPTIONAL_20261231",
     "requiresScopeSplit": false,
     "plannedFiles": [
       "services/mailer/Mailer.sln",
@@ -3687,8 +3687,8 @@
       "services/mailer/tests/Mailer.Tests/Mailer.Tests.csproj",
       "services/mailer/tests/Mailer.Tests/IncumbentMapperTests.cs"
     ],
-    "executionQueue": "held",
-    "executionApproved": false,
+    "executionQueue": "backend",
+    "executionApproved": true,
     "parentV3": "03.05",
     "wave": "W4b",
     "roleId": "A02",
@@ -3696,19 +3696,19 @@
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0182.md",
     "testCommand": "From services/mailer: dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~IncumbentMapperTests\" ; require at least one matching test and exit 0. Run dotnet build Mailer.sln for changed project refs.",
     "lastParentUnit": false,
-    "operatorOnly": true
+    "operatorOnly": false
   },
   "MLR-0183": {
     "Issue Type": "Story",
     "kind": "Story",
-    "Entry Gate": "INTERNAL_HARDENING_SCOPE; OPTIONAL_03.05",
+    "Entry Gate": "MAILER_LOCAL_OPTIONAL_20261231",
     "requiresScopeSplit": false,
     "plannedFiles": [
       "services/mailer/src/Mailer.Transport.SendGrid/SendGridEmailTransport.cs",
       "services/mailer/tests/Mailer.Tests/IncumbentAdapterTests.cs"
     ],
-    "executionQueue": "held",
-    "executionApproved": false,
+    "executionQueue": "backend",
+    "executionApproved": true,
     "parentV3": "03.05",
     "wave": "W4b",
     "roleId": "A02",
@@ -3716,19 +3716,19 @@
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0183.md",
     "testCommand": "From services/mailer: dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~IncumbentAdapterTests\" ; require at least one matching test and exit 0. Run dotnet build Mailer.sln for changed project refs.",
     "lastParentUnit": true,
-    "operatorOnly": true
+    "operatorOnly": false
   },
   "MLR-0184": {
     "Issue Type": "Story",
     "kind": "Story",
-    "Entry Gate": "INTERNAL_HARDENING_SCOPE; OPTIONAL_05.02",
+    "Entry Gate": "MAILER_LOCAL_OPTIONAL_20261231",
     "requiresScopeSplit": false,
     "plannedFiles": [
       "services/mailer/src/Mailer.Transport.SendGrid/SendGridEventVerifier.cs",
       "services/mailer/tests/Mailer.Tests/IncumbentSignatureTests.cs"
     ],
-    "executionQueue": "held",
-    "executionApproved": false,
+    "executionQueue": "backend",
+    "executionApproved": true,
     "parentV3": "05.02",
     "wave": "W4b",
     "roleId": "A02",
@@ -3736,19 +3736,19 @@
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0184.md",
     "testCommand": "From services/mailer: dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~IncumbentSignatureTests\" ; require at least one matching test and exit 0. Run dotnet build Mailer.sln for changed project refs.",
     "lastParentUnit": false,
-    "operatorOnly": true
+    "operatorOnly": false
   },
   "MLR-0185": {
     "Issue Type": "Story",
     "kind": "Story",
-    "Entry Gate": "INTERNAL_HARDENING_SCOPE; OPTIONAL_05.02",
+    "Entry Gate": "MAILER_LOCAL_OPTIONAL_20261231",
     "requiresScopeSplit": false,
     "plannedFiles": [
       "services/mailer/src/Mailer.Transport.SendGrid/SendGridEventNormalizer.cs",
       "services/mailer/tests/Mailer.Tests/IncumbentEventTests.cs"
     ],
-    "executionQueue": "held",
-    "executionApproved": false,
+    "executionQueue": "backend",
+    "executionApproved": true,
     "parentV3": "05.02",
     "wave": "W4b",
     "roleId": "A02",
@@ -3756,7 +3756,7 @@
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0185.md",
     "testCommand": "From services/mailer: dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~IncumbentEventTests\" ; require at least one matching test and exit 0. Run dotnet build Mailer.sln for changed project refs.",
     "lastParentUnit": true,
-    "operatorOnly": true
+    "operatorOnly": false
   },
   "MLR-0186": {
     "Issue Type": "Story",
@@ -3879,13 +3879,13 @@
   "MLR-0192": {
     "Issue Type": "Story",
     "kind": "Story",
-    "Entry Gate": "INTERNAL_HARDENING_SCOPE; OPTIONAL_03.09",
+    "Entry Gate": "MAILER_LOCAL_OPTIONAL_20261231",
     "requiresScopeSplit": false,
     "plannedFiles": [
       "autopilot/projects/mailer/backend/architecture/PrivateSmtpSubmission.md"
     ],
-    "executionQueue": "held",
-    "executionApproved": false,
+    "executionQueue": "backend",
+    "executionApproved": true,
     "parentV3": "03.09",
     "wave": "W4b",
     "roleId": "A02",
@@ -3893,19 +3893,19 @@
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0192.md",
     "testCommand": "Run git diff --check; inspect the exact artifact against listed inputs/criterion; record actual source/decision/evidence references. Independent reviewer verifies claims; no placeholder approval.",
     "lastParentUnit": false,
-    "operatorOnly": true
+    "operatorOnly": false
   },
   "MLR-0193": {
     "Issue Type": "Story",
     "kind": "Story",
-    "Entry Gate": "INTERNAL_HARDENING_SCOPE; OPTIONAL_03.09",
+    "Entry Gate": "MAILER_LOCAL_OPTIONAL_20261231",
     "requiresScopeSplit": false,
     "plannedFiles": [
       "services/mailer/src/Mailer.Infrastructure/SmtpSubmissionHandler.cs",
       "services/mailer/tests/Mailer.Tests/PrivateSmtpIngressTests.cs"
     ],
-    "executionQueue": "held",
-    "executionApproved": false,
+    "executionQueue": "backend",
+    "executionApproved": true,
     "parentV3": "03.09",
     "wave": "W4b",
     "roleId": "A02",
@@ -3913,7 +3913,7 @@
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0193.md",
     "testCommand": "From services/mailer: dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~PrivateSmtpIngressTests\" ; require at least one matching test and exit 0. Run dotnet build Mailer.sln for changed project refs.",
     "lastParentUnit": true,
-    "operatorOnly": true
+    "operatorOnly": false
   },
   "MLR-0194": {
     "Issue Type": "Story",
