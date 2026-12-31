@@ -3,7 +3,7 @@
   "app": "mailer",
   "authorizedBy": "repository owner in this conversation",
   "authorization": "Update the Mailer stories so Gemini can complete local work in parallel while external dependencies are handled later.",
-  "recordedAtUtc": "2026-12-31T04:47:34.606349+00:00",
+  "recordedAtUtc": "2026-12-31T04:48:02.007553+00:00",
   "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
   "scope": "Use synthetic data and fake delivery, in-process or on the existing isolated loopback fixtures. Keep all implementations out of runtime registration and release/deployment wiring. Do not use real recipients or credentials, access provider accounts, write DNS, deploy, install external MTA services, or open public listeners/egress. Treat provider/staging measurements and owner decisions as pending evidence. Public documentation may be read for documented contracts.",
   "review": "Native source-bound planning review before admission and matching-commit independent implementation review before Done.",
@@ -115,7 +115,8 @@
       "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
       "dependencies": "MLR-0216",
       "exactFiles": [
-        "services/mailer/tests/Mailer.Tests/MigrationSdkTests.cs"
+        "services/mailer/tests/Mailer.Tests/MigrationSdkTests.cs",
+        "services/mailer/clients/typescript/test/client.test.ts"
       ],
       "previousEntryGate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
       "previousDependencies": "MLR-0216"
