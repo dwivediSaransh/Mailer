@@ -1145,10 +1145,11 @@ public sealed class SesFeedbackWorkerTests : IClassFixture<IntakeMigrationFixtur
         public override DateTimeOffset GetUtcNow() => now;
     }
 
-    private sealed class InMemoryFeedbackQueue : ISesFeedbackQueue
+    private sealed class InMemoryFeedbackQueue : ISesFeedbackQueue, IDisposable
     {
         private readonly Queue<SesFeedbackQueueMessage> _messages = new();
         public bool PolicyVerified { get; private set; }
+        public bool Disposed { get; private set; }
         public int AckAttempts { get; private set; }
         public int FailAckAttemptsRemaining { get; set; }
         public List<string> AcknowledgedHandles { get; } = [];
@@ -1195,6 +1196,8 @@ public sealed class SesFeedbackWorkerTests : IClassFixture<IntakeMigrationFixtur
 
             AcknowledgedHandles.Add(receiptHandle);
         }
+
+        public void Dispose() => Disposed = true;
     }
 
     private sealed class FakeAmazonSqs(string queueArn, string policyJson) : AmazonSQSClient(
@@ -1214,6 +1217,385 @@ public sealed class SesFeedbackWorkerTests : IClassFixture<IntakeMigrationFixtur
                     ["Policy"] = policyJson
                 }
             });
+        }
+    }
+}
+
+public sealed class SesFeedbackWorkerTests_Host
+{
+    private static readonly DateTimeOffset BaseTime = new(2026, 12, 28, 12, 0, 0, TimeSpan.Zero);
+    private const string Region = "ap-south-1";
+    private const string AccountId = "123456789012";
+    private const string QueueUrl = $"https://sqs.{Region}.amazonaws.com/{AccountId}/visionscan-ses-feedback";
+    private const string TopicArn = $"arn:aws:sns:{Region}:{AccountId}:visionscan-ses-events";
+    private const string ConfigSet = "visionscan-transactional";
+    private const string TenantId = "acme";
+    private const string AppId = "billing";
+    private const string StreamId = "transactional";
+    private const string RouteVersionId = "route-ses-feedback-v1";
+    private const string HandoffNamespace = "mailer:handoff:ses";
+    private const string CallbackNamespace = "mailer:callback:ses";
+
+    [Fact]
+    public async Task FeedbackWorkerHost_WindowsService_DisabledStartup_Halts_Safely_Without_Creating_Queue_Or_Storage()
+    {
+        var queueFactoryCalls = 0;
+        var persistenceFactoryCalls = 0;
+        var stdout = new List<string>();
+        var stderr = new List<string>();
+
+        Dictionary<string, string?> env = CreateEnvironmentSettings(
+            runtimeMode: "Remote",
+            connectionString: "Host=db.example.invalid;Database=mailer;Username=mailer;SslMode=Require");
+        env["Mailer__Feedback__LiveProviderRouteEnabled"] = "false";
+
+        int exitCode = await FeedbackWorkerHost.RunAsync(
+            [FeedbackWorkerHost.WindowsServiceFlag],
+            _ =>
+            {
+                queueFactoryCalls++;
+                return new FakeHostQueue();
+            },
+            _ =>
+            {
+                persistenceFactoryCalls++;
+                return new FakeHostPersistence();
+            },
+            TimeProvider.System,
+            stdout.Add,
+            stderr.Add,
+            isWindowsPlatform: () => true,
+            isWindowsServiceProcess: () => false,
+            contentRootPath: Path.GetTempPath(),
+            environmentVariables: env);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(stderr);
+        Assert.Equal(0, queueFactoryCalls);
+        Assert.Equal(0, persistenceFactoryCalls);
+        Assert.Contains(
+            stdout,
+            line => line.Contains("live provider route is disabled at release. Halting safely before creating AWS clients.", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task FeedbackWorkerHost_WindowsService_InvalidSettings_Or_UnsupportedPlatform_FailsClosed()
+    {
+        var queueFactoryCalls = 0;
+        var persistenceFactoryCalls = 0;
+
+        Dictionary<string, string?> validEnv = CreateEnvironmentSettings(
+            runtimeMode: "Remote",
+            connectionString: "Host=db.example.invalid;Database=mailer;Username=mailer;SslMode=Require");
+        validEnv["Mailer__Feedback__LiveProviderRouteEnabled"] = "true";
+
+        var unsupportedStderr = new List<string>();
+        int unsupportedExit = await FeedbackWorkerHost.RunAsync(
+            [FeedbackWorkerHost.WindowsServiceFlag],
+            _ =>
+            {
+                queueFactoryCalls++;
+                return new FakeHostQueue();
+            },
+            _ =>
+            {
+                persistenceFactoryCalls++;
+                return new FakeHostPersistence();
+            },
+            TimeProvider.System,
+            _ => { },
+            unsupportedStderr.Add,
+            isWindowsPlatform: () => false,
+            isWindowsServiceProcess: () => false,
+            contentRootPath: Path.GetTempPath(),
+            environmentVariables: validEnv);
+
+        Assert.Equal(2, unsupportedExit);
+        Assert.Contains(unsupportedStderr, msg => msg.Contains("only supported on Windows", StringComparison.Ordinal));
+        Assert.Equal(0, queueFactoryCalls);
+        Assert.Equal(0, persistenceFactoryCalls);
+
+        Dictionary<string, string?> localEnabledEnv = CreateEnvironmentSettings(
+            runtimeMode: "Local",
+            connectionString: "Host=127.0.0.1;Database=mailer;Username=mailer;SslMode=Disable");
+        localEnabledEnv["Mailer__Feedback__LiveProviderRouteEnabled"] = "true";
+
+        var localStderr = new List<string>();
+        int localExit = await FeedbackWorkerHost.RunAsync(
+            [FeedbackWorkerHost.WindowsServiceFlag],
+            _ =>
+            {
+                queueFactoryCalls++;
+                return new FakeHostQueue();
+            },
+            _ =>
+            {
+                persistenceFactoryCalls++;
+                return new FakeHostPersistence();
+            },
+            TimeProvider.System,
+            _ => { },
+            localStderr.Add,
+            isWindowsPlatform: () => true,
+            isWindowsServiceProcess: () => false,
+            contentRootPath: Path.GetTempPath(),
+            environmentVariables: localEnabledEnv);
+
+        Assert.Equal(2, localExit);
+        Assert.Contains(localStderr, msg => msg.Contains("requires RuntimeMode=Remote", StringComparison.Ordinal));
+        Assert.Equal(0, queueFactoryCalls);
+        Assert.Equal(0, persistenceFactoryCalls);
+
+        Dictionary<string, string?> invalidBoolEnv = CreateEnvironmentSettings(
+            runtimeMode: "Local",
+            connectionString: "Host=127.0.0.1;Database=mailer;Username=mailer;SslMode=Disable");
+        invalidBoolEnv["Mailer__Feedback__WindowsService"] = "not-a-bool";
+
+        var invalidBoolStderr = new List<string>();
+        int invalidBoolExit = await FeedbackWorkerHost.RunAsync(
+            [],
+            _ =>
+            {
+                queueFactoryCalls++;
+                return new FakeHostQueue();
+            },
+            _ =>
+            {
+                persistenceFactoryCalls++;
+                return new FakeHostPersistence();
+            },
+            TimeProvider.System,
+            _ => { },
+            invalidBoolStderr.Add,
+            isWindowsPlatform: () => true,
+            isWindowsServiceProcess: () => false,
+            contentRootPath: Path.GetTempPath(),
+            environmentVariables: invalidBoolEnv);
+
+        Assert.Equal(2, invalidBoolExit);
+        Assert.Contains(invalidBoolStderr, msg => msg.Contains("must be a boolean", StringComparison.Ordinal));
+        Assert.Equal(0, queueFactoryCalls);
+        Assert.Equal(0, persistenceFactoryCalls);
+    }
+
+    [Fact]
+    public async Task FeedbackWorkerHost_WindowsService_Uses_Deterministic_Configuration_Root()
+    {
+        string configRoot = Path.Combine(Path.GetTempPath(), $"mailer-service-root-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(configRoot);
+        try
+        {
+            string appSettingsJson = JsonSerializer.Serialize(new
+            {
+                Mailer = new
+                {
+                    Feedback = new
+                    {
+                        WindowsService = true,
+                        RuntimeMode = "Local",
+                        LiveProviderRouteEnabled = false,
+                        Region = Region,
+                        QueueUrl = QueueUrl,
+                        TopicArn = TopicArn,
+                        ConfigurationSet = ConfigSet,
+                        TenantId = TenantId,
+                        AppId = AppId,
+                        StreamId = StreamId,
+                        RouteVersionId = RouteVersionId,
+                        HandoffNamespace = HandoffNamespace,
+                        CallbackNamespace = CallbackNamespace,
+                        ConnectionString = "Host=127.0.0.1;Database=mailer;Username=mailer;SslMode=Disable"
+                    }
+                }
+            });
+            await File.WriteAllTextAsync(Path.Combine(configRoot, "appsettings.json"), appSettingsJson);
+
+            var stdout = new List<string>();
+            var stderr = new List<string>();
+            int exitCode = await FeedbackWorkerHost.RunAsync(
+                [],
+                _ => throw new InvalidOperationException("Queue must not be created when disabled."),
+                _ => throw new InvalidOperationException("Persistence must not be created when disabled."),
+                TimeProvider.System,
+                stdout.Add,
+                stderr.Add,
+                isWindowsPlatform: () => true,
+                isWindowsServiceProcess: () => false,
+                contentRootPath: configRoot,
+                environmentVariables: new Dictionary<string, string?>(StringComparer.Ordinal));
+
+            Assert.Equal(0, exitCode);
+            Assert.Empty(stderr);
+            Assert.Contains(
+                stdout,
+                line => line.Contains("live provider route is disabled at release. Halting safely before creating AWS clients.", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(configRoot))
+            {
+                Directory.Delete(configRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task FeedbackWorkerHost_WindowsService_Propagates_Shutdown_Cancellation_Disposes_And_Never_Acknowledges_Uncommitted_Items()
+    {
+        var shutdownCts = new CancellationTokenSource();
+        var queue = new FakeHostQueue();
+        var persistence = new FakeHostPersistence
+        {
+            OnRecordCallback = (_, ct) =>
+            {
+                shutdownCts.Cancel();
+                ct.ThrowIfCancellationRequested();
+                return Task.FromResult(CallbackWriteStatus.Recorded);
+            }
+        };
+
+        Guid messageId = Guid.NewGuid();
+        Guid recipientId = Guid.NewGuid();
+        Guid attemptId = Guid.NewGuid();
+        string innerJson = JsonSerializer.Serialize(new
+        {
+            eventType = "Delivery",
+            mail = new
+            {
+                timestamp = BaseTime.ToString("O"),
+                messageId = $"ses-msg-{attemptId:N}",
+                destination = new[] { "recipient@example.invalid" },
+                tags = new Dictionary<string, string[]>
+                {
+                    [SesSnsNotificationReader.ConfigurationSetTagKey] = [ConfigSet],
+                    [SesEventNormalizer.TenantTagKey] = [TenantId],
+                    [SesEventNormalizer.MessageTagKey] = [messageId.ToString("D")],
+                    [SesEventNormalizer.RecipientTagKey] = [recipientId.ToString("D")],
+                    [SesEventNormalizer.AttemptTagKey] = [attemptId.ToString("D")],
+                    [SesEventNormalizer.RouteVersionTagKey] = [RouteVersionId],
+                }
+            },
+            delivery = new
+            {
+                timestamp = BaseTime.AddSeconds(5).ToString("O"),
+                recipients = new[] { "recipient@example.invalid" }
+            }
+        });
+        string envelope = JsonSerializer.Serialize(new
+        {
+            Type = "Notification",
+            MessageId = "sns-host-cancel-1",
+            TopicArn = TopicArn,
+            Timestamp = BaseTime.ToString("O"),
+            Message = innerJson
+        });
+        queue.Enqueue(new SesFeedbackQueueMessage("msg-host-cancel-1", "rh-host-cancel-1", envelope, 1));
+
+        Dictionary<string, string?> env = CreateEnvironmentSettings(
+            runtimeMode: "Remote",
+            connectionString: "Host=db.example.invalid;Database=mailer;Username=mailer;SslMode=Require");
+        env["Mailer__Feedback__LiveProviderRouteEnabled"] = "true";
+
+        var stdout = new List<string>();
+        var stderr = new List<string>();
+
+        int exitCode = await FeedbackWorkerHost.RunAsync(
+            [FeedbackWorkerHost.WindowsServiceFlag],
+            _ => queue,
+            _ => persistence,
+            TimeProvider.System,
+            stdout.Add,
+            stderr.Add,
+            isWindowsPlatform: () => true,
+            isWindowsServiceProcess: () => false,
+            contentRootPath: Path.GetTempPath(),
+            environmentVariables: env,
+            cancellationToken: shutdownCts.Token);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(stderr);
+        Assert.True(queue.PolicyVerified);
+        Assert.True(queue.Disposed);
+        Assert.True(persistence.Disposed);
+        Assert.Equal(0, queue.AckAttempts);
+    }
+
+    private static Dictionary<string, string?> CreateEnvironmentSettings(string runtimeMode, string connectionString) =>
+        new(StringComparer.Ordinal)
+        {
+            ["Mailer__Feedback__RuntimeMode"] = runtimeMode,
+            ["Mailer__Feedback__Region"] = Region,
+            ["Mailer__Feedback__QueueUrl"] = QueueUrl,
+            ["Mailer__Feedback__TopicArn"] = TopicArn,
+            ["Mailer__Feedback__ConfigurationSet"] = ConfigSet,
+            ["Mailer__Feedback__TenantId"] = TenantId,
+            ["Mailer__Feedback__AppId"] = AppId,
+            ["Mailer__Feedback__StreamId"] = StreamId,
+            ["Mailer__Feedback__RouteVersionId"] = RouteVersionId,
+            ["Mailer__Feedback__HandoffNamespace"] = HandoffNamespace,
+            ["Mailer__Feedback__CallbackNamespace"] = CallbackNamespace,
+            ["Mailer__Feedback__ConnectionString"] = connectionString
+        };
+
+    private sealed class FakeHostQueue : ISesFeedbackQueue, IDisposable
+    {
+        private readonly Queue<SesFeedbackQueueMessage> _messages = new();
+        public bool PolicyVerified { get; private set; }
+        public bool Disposed { get; private set; }
+        public int AckAttempts { get; private set; }
+
+        public void Enqueue(SesFeedbackQueueMessage message) => _messages.Enqueue(message);
+
+        public Task VerifyExclusiveSnsPolicyAsync(CancellationToken cancellationToken)
+        {
+            PolicyVerified = true;
+            return Task.CompletedTask;
+        }
+
+        public Task<IReadOnlyList<SesFeedbackQueueMessage>> ReceiveAsync(CancellationToken cancellationToken)
+        {
+            var batch = new List<SesFeedbackQueueMessage>();
+            while (_messages.Count > 0)
+            {
+                batch.Add(_messages.Dequeue());
+            }
+
+            return Task.FromResult<IReadOnlyList<SesFeedbackQueueMessage>>(batch);
+        }
+
+        public Task AcknowledgeAsync(string receiptHandle, CancellationToken cancellationToken)
+        {
+            AckAttempts++;
+            return Task.CompletedTask;
+        }
+
+        public void Dispose() => Disposed = true;
+    }
+
+    private sealed class FakeHostPersistence : ISesFeedbackPersistence
+    {
+        public bool Disposed { get; private set; }
+        public Func<DeliveryEvent, CancellationToken, Task<CallbackWriteStatus>>? OnRecordCallback { get; set; }
+
+        public Task<CallbackWriteStatus> RecordCallbackAsync(DeliveryEvent callback, CancellationToken cancellationToken) =>
+            OnRecordCallback is not null
+                ? OnRecordCallback(callback, cancellationToken)
+                : Task.FromResult(CallbackWriteStatus.Recorded);
+
+        public Task<bool> HasAuthoritativeHandoffAsync(
+            string tenantId,
+            Guid messageId,
+            Guid recipientId,
+            Guid attemptId,
+            string routeVersionId,
+            string handoffNamespace,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(false);
+
+        public ValueTask DisposeAsync()
+        {
+            Disposed = true;
+            return ValueTask.CompletedTask;
         }
     }
 }
