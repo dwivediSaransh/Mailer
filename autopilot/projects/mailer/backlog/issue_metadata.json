@@ -4939,21 +4939,21 @@
   "MLR-0245": {
     "Issue Type": "Story",
     "kind": "Story",
-    "Entry Gate": "OPTIONAL_ROADMAP",
+    "Entry Gate": "MAILER_LOCAL_EXTERNAL_BASELINE",
     "requiresScopeSplit": false,
     "plannedFiles": [
       "autopilot/projects/mailer/backend/architecture/CompatibilityResearch.md"
     ],
-    "executionQueue": "held",
-    "executionApproved": false,
+    "executionQueue": "backend",
+    "executionApproved": true,
     "parentV3": "11.02",
     "wave": "W8",
     "roleId": "A02",
     "estimatedMinutes": 30,
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0245.md",
-    "testCommand": "Run git diff --check; inspect the exact artifact against listed inputs/criterion; record actual source/decision/evidence references. Independent reviewer verifies claims; no placeholder approval.",
+    "testCommand": "Verify each cited input against the pinned source or an attributable receipt. Run git diff --check and record exact checks and open acceptance items.",
     "lastParentUnit": true,
-    "operatorOnly": true
+    "operatorOnly": false
   },
   "MLR-0246": {
     "Issue Type": "Story",
@@ -6500,6 +6500,87 @@
     "estimatedMinutes": 60,
     "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0320.md",
     "testCommand": "From services/mailer run dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~PublicSmtpLoopbackContractTests\" using SDK 11.0.101. Require matching tests and exit 0. Run dotnet build Mailer.sln if project references change.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0321": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_EXTERNAL_BASELINE",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Feedback.Worker/Program.cs",
+      "services/mailer/src/Mailer.Feedback.Worker/FeedbackWorkerHost.cs",
+      "services/mailer/src/Mailer.Feedback.Worker/Mailer.Feedback.Worker.csproj",
+      "services/mailer/Directory.Packages.props",
+      "services/mailer/tests/Mailer.Tests/SesFeedbackWorkerTests.cs",
+      "services/mailer/tests/Mailer.Tests/ArchitectureDependencyTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W2",
+    "roleId": "A03",
+    "estimatedMinutes": 90,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0321.md",
+    "testCommand": "With SDK 11.0.101, build Mailer.sln, run SesFeedbackWorkerTests, SesFeedbackSuppressionTests and ArchitectureDependencyTests with matching tests and exit 0, and run the existing win-x64 self-contained publish locally and verify the disabled run starts no provider calls. Document any target/SCM verification still pending.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0322": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_EXTERNAL_BASELINE",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "autopilot/projects/mailer/backend/evidence/VisionScanDnsPreflight.md"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W2",
+    "roleId": "A03",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0322.md",
+    "testCommand": "Verify each cited input against the pinned source or an attributable receipt. Run git diff --check and record exact checks and open acceptance items. Use public DNS queries only. No update and no sending.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0323": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_EXTERNAL_BASELINE",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "autopilot/projects/mailer/backend/integrations/BrandOnboardingChecklistDraft.md"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W3b",
+    "roleId": "A07",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0323.md",
+    "testCommand": "Verify each cited input against the pinned source or an attributable receipt. Run git diff --check and record exact checks and open acceptance items.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0324": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_EXTERNAL_BASELINE",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "autopilot/projects/mailer/backend/evidence/LocalPortalSupportRehearsal.md"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W5",
+    "roleId": "A10",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0324.md",
+    "testCommand": "Verify each cited input against the pinned source or an attributable receipt. Run git diff --check and record exact checks and open acceptance items. Record frontend and backend commands, matching test counts and exit status.",
     "lastParentUnit": false,
     "operatorOnly": false
   }

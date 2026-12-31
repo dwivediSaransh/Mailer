@@ -1,7 +1,7 @@
 # Epic backlog manifest
 
 Canonical source: `MASTER_ISSUES.csv`
-Story membership SHA-256: `16baeef2a332b7f95f80c61956ecaf52619973f62fba8143cc1d011d06397b8b`
+Story membership SHA-256: `47394e1cd02b952d82338fd496389e6ba814b00363e4e09d614dcde1f25ad897`
 
 | Epic | Source | Total | Done | Done Candidate | Remaining |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -10,15 +10,15 @@ Story membership SHA-256: `16baeef2a332b7f95f80c61956ecaf52619973f62fba8143cc1d0
 | 02 Tenancy & core | Master CSV (`02-tenancy-core`) | 36 | 36 | 0 | 0 |
 | 03 Dispatch | Master CSV (`03-dispatch`) | 27 | 23 | 0 | 4 |
 | 04 Deliverability & DNS | Master CSV (`04-deliverability-dns`) | 2 | 2 | 0 | 0 |
-| 04 Provider readiness | Master CSV (`04-provider-readiness`) | 14 | 8 | 0 | 6 |
+| 04 Provider readiness | Master CSV (`04-provider-readiness`) | 16 | 8 | 0 | 8 |
 | 05 Feedback & trust | Master CSV (`05-feedback-trust`) | 28 | 26 | 0 | 2 |
 | 06 Content & SDK | Master CSV (`06-content-sdk`) | 18 | 17 | 0 | 1 |
 | 07 Operations | Master CSV (`07-operations`) | 19 | 18 | 0 | 1 |
 | 08 Test gate | Master CSV (`08-test-gate`) | 16 | 14 | 0 | 2 |
 | 09 Brand pilot | Master CSV (`09-brand-pilot`) | 15 | 1 | 0 | 14 |
-| 10 SaaS gated beta | Master CSV (`10-saas-gated-beta`) | 45 | 36 | 0 | 9 |
+| 10 SaaS gated beta | Master CSV (`10-saas-gated-beta`) | 46 | 36 | 0 | 10 |
 | 11 Later options | Master CSV (`11-later-options`) | 6 | 0 | 0 | 6 |
 | 12 Transport independence | Master CSV (`12-transport-independence`) | 6 | 6 | 0 | 0 |
-| 12 Transport portability | Master CSV (`12-transport-portability`) | 33 | 29 | 0 | 4 |
+| 12 Transport portability | Master CSV (`12-transport-portability`) | 34 | 29 | 0 | 5 |
 | 13 Self-hosted transport | Master CSV (`13-self-hosted-transport`) | 21 | 0 | 0 | 21 |
 | 14 Proprietary MTA feasibility | Master CSV (`14-proprietary-mta-feasibility`) | 10 | 0 | 0 | 10 |
