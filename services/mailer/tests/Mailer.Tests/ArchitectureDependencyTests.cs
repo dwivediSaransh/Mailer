@@ -70,6 +70,17 @@ public sealed class ArchitectureDependencyTests
                         }
         };
 
+    private static readonly IReadOnlyDictionary<string, IReadOnlySet<string>> ExpectedHostPackages =
+        new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal)
+        {
+            ["Mailer.Api"] = new HashSet<string>(StringComparer.Ordinal),
+            ["Mailer.Worker"] = new HashSet<string>(StringComparer.Ordinal),
+            ["Mailer.Feedback.Worker"] = new HashSet<string>(StringComparer.Ordinal)
+            {
+                "Microsoft.Extensions.Hosting.WindowsServices"
+            }
+        };
+
     [Fact]
     public void Core_projects_reference_only_core_projects()
     {
@@ -110,13 +121,21 @@ public sealed class ArchitectureDependencyTests
             Assert.Equal(expected!.OrderBy(name => name, StringComparer.Ordinal), project.PackageReferences.OrderBy(name => name, StringComparer.Ordinal));
         }
 
+        foreach (ProjectSnapshot project in projects.Where(candidate => HostProjectIds.Contains(candidate.Id, StringComparer.Ordinal)))
+        {
+            Assert.True(
+                ExpectedHostPackages.TryGetValue(project.Id, out IReadOnlySet<string>? expected),
+                $"No expected host package inventory is declared for host {project.Id}.");
+
+            Assert.Equal(expected!.OrderBy(name => name, StringComparer.Ordinal), project.PackageReferences.OrderBy(name => name, StringComparer.Ordinal));
+        }
+
         foreach (ProjectSnapshot project in projects.Where(candidate =>
                      CoreProjectIds.Contains(candidate.Id, StringComparer.Ordinal)
-                     || ApplicationProjectIds.Contains(candidate.Id, StringComparer.Ordinal)
-                     || HostProjectIds.Contains(candidate.Id, StringComparer.Ordinal)))
+                     || ApplicationProjectIds.Contains(candidate.Id, StringComparer.Ordinal)))
         {
             Assert.True(project.PackageReferences.Count == 0,
-                $"{project.Id} is not an adapter/infra project and must not declare vendor packages.");
+                $"{project.Id} is not an adapter/infra or approved host project and must not declare vendor packages.");
         }
 
         Assert.True(byId.Count > 0);
@@ -194,6 +213,36 @@ public sealed class ArchitectureDependencyTests
 
             Violation violation = Assert.Single(violations, candidate => candidate.Rule == Rule.ReferenceOutsideBoundary && candidate.Project == "Mailer.Infrastructure");
             Assert.Equal("Mailer.Api", violation.Detail);
+        }
+        finally
+        {
+            TryDeleteDirectory(fixtureDirectory);
+        }
+    }
+
+    [Fact]
+    public void An_unexpected_host_package_is_rejected()
+    {
+        string fixtureDirectory = CreateFixtureDirectory();
+        try
+        {
+            string fixturePath = Path.Combine(fixtureDirectory, "Mailer.Feedback.Worker.csproj");
+            File.WriteAllText(fixturePath, """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net11.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" />
+                    <PackageReference Include="AWSSDK.SQS" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            List<Violation> violations = Validate([LoadSnapshot(fixturePath), .. LoadSolutionProjects().Where(project => project.Id != "Mailer.Feedback.Worker")]);
+
+            Violation violation = Assert.Single(violations, candidate => candidate.Rule == Rule.UnknownVendorPackage && candidate.Project == "Mailer.Feedback.Worker");
+            Assert.Equal("AWSSDK.SQS", violation.Detail);
         }
         finally
         {
@@ -333,6 +382,25 @@ public sealed class ArchitectureDependencyTests
             if (adapter)
             {
                 if (!ExpectedVendorPackages.TryGetValue(project.Id, out IReadOnlySet<string>? expected))
+                {
+                    violations.Add(new Violation(Rule.UnknownAdapter, project.Id, string.Empty));
+                }
+                else
+                {
+                    foreach (string package in project.PackageReferences.Except(expected, StringComparer.Ordinal))
+                    {
+                        violations.Add(new Violation(Rule.UnknownVendorPackage, project.Id, package));
+                    }
+
+                    foreach (string package in expected.Except(project.PackageReferences, StringComparer.Ordinal))
+                    {
+                        violations.Add(new Violation(Rule.MissingVendorPackage, project.Id, package));
+                    }
+                }
+            }
+            else if (HostProjectIds.Contains(project.Id, StringComparer.Ordinal))
+            {
+                if (!ExpectedHostPackages.TryGetValue(project.Id, out IReadOnlySet<string>? expected))
                 {
                     violations.Add(new Violation(Rule.UnknownAdapter, project.Id, string.Empty));
                 }
