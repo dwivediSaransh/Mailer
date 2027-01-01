@@ -58,6 +58,13 @@
         "services/mailer/src/Mailer.Infrastructure/SmtpSubmissionHandler.cs",
         "services/mailer/tests/Mailer.Tests/PrivateSmtpIngressTests.cs"
       ]
+    },
+    "MLR-0179": {
+      "previousEntryGate": "INTERNAL_HARDENING_SCOPE",
+      "dependencies": "MLR-0178",
+      "exactFiles": [
+        "autopilot/projects/mailer/backend/operations/TransportCostModel.md"
+      ]
     }
   },
   "reconciliation": "Public excerpt of the prior local decision. Only the completed scopes included in this reconciliation are listed."
