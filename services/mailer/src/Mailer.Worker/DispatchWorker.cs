@@ -66,7 +66,8 @@ public interface IAttemptSnapshotStore
 public sealed record DispatchWorkItem(
     Guid AttemptId,
     string LeaseOwner,
-    TimeSpan LeaseDuration);
+    TimeSpan LeaseDuration,
+    DateTimeOffset? AbsoluteLeaseDeadline = null);
 
 /// <summary>
 /// The terminal state a dispatch pass reached. Every state except <see cref="NotLeased"/>,
@@ -228,10 +229,35 @@ public sealed class DispatchWorker
             return Rejected(item, "The lease duration must be positive; nothing was claimed, read or written.");
         }
 
+        if (item.AbsoluteLeaseDeadline is { } explicitDeadline && explicitDeadline == default)
+        {
+            return Rejected(item, "The absolute lease deadline cannot be default; nothing was claimed, read or written.");
+        }
+
         DateTimeOffset now = _clock.GetUtcNow();
+        TimeSpan effectiveLeaseDuration = item.LeaseDuration;
+        if (item.AbsoluteLeaseDeadline is { } absoluteDeadline)
+        {
+            TimeSpan remaining = absoluteDeadline - now;
+            if (remaining <= TimeSpan.Zero)
+            {
+                return new DispatchWorkerResult(
+                    DispatchWorkerStatus.NotLeased,
+                    item.AttemptId,
+                    null,
+                    null,
+                    "The absolute broker lease deadline has already elapsed; nothing was claimed, handed off or written.",
+                    0);
+            }
+
+            if (remaining < effectiveLeaseDuration)
+            {
+                effectiveLeaseDuration = remaining;
+            }
+        }
 
         var claim = await _leases
-            .ClaimAsync(item.AttemptId, item.LeaseOwner, item.LeaseDuration, now, cancellationToken)
+            .ClaimAsync(item.AttemptId, item.LeaseOwner, effectiveLeaseDuration, now, cancellationToken)
             .ConfigureAwait(false);
 
         if (!claim.IsTaken || claim.Lease is null)
@@ -292,15 +318,22 @@ public sealed class DispatchWorker
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            DateTimeOffset effectiveDeadline = EarliestDeadline(
+                lease.LeaseExpiresAt,
+                snapshot.ExpiresAt,
+                snapshot.RetryExpiresAt,
+                admission.LeaseExpiresAt,
+                item.AbsoluteLeaseDeadline);
+
             DateTimeOffset beforeReserveNow = _clock.GetUtcNow();
-            if (beforeReserveNow >= lease.LeaseExpiresAt)
+            if (beforeReserveNow >= effectiveDeadline)
             {
                 return new DispatchWorkerResult(
                     DispatchWorkerStatus.Denied,
                     item.AttemptId,
                     lease.Fence,
                     lease.LeaseOwner,
-                    "The attempt lease expired before the durable submit fence could be reserved; nothing was sent.",
+                    "The dispatch deadline or attempt eligibility expired before the durable submit fence could be reserved; nothing was sent.",
                     0);
             }
 
@@ -322,14 +355,14 @@ public sealed class DispatchWorker
             cancellationToken.ThrowIfCancellationRequested();
 
             DateTimeOffset afterReserveNow = _clock.GetUtcNow();
-            if (afterReserveNow >= lease.LeaseExpiresAt)
+            if (afterReserveNow >= effectiveDeadline)
             {
                 return new DispatchWorkerResult(
                     DispatchWorkerStatus.Denied,
                     item.AttemptId,
                     lease.Fence,
                     lease.LeaseOwner,
-                    "The attempt lease expired during submit-fence acknowledgement; transport was not started.",
+                    "The dispatch deadline or attempt eligibility expired during submit-fence acknowledgement; transport was not started.",
                     0);
             }
         }
@@ -467,6 +500,37 @@ public sealed class DispatchWorker
 
     private static DispatchWorkerResult Rejected(DispatchWorkItem item, string reason) =>
         new(DispatchWorkerStatus.Rejected, item.AttemptId, null, null, reason, 0);
+
+    private static DateTimeOffset EarliestDeadline(
+        DateTimeOffset leaseExpiresAt,
+        DateTimeOffset payloadExpiresAt,
+        DateTimeOffset retryExpiresAt,
+        DateTimeOffset? admissionExpiresAt,
+        DateTimeOffset? absoluteDeadline)
+    {
+        DateTimeOffset earliest = leaseExpiresAt;
+        if (payloadExpiresAt < earliest)
+        {
+            earliest = payloadExpiresAt;
+        }
+
+        if (retryExpiresAt < earliest)
+        {
+            earliest = retryExpiresAt;
+        }
+
+        if (admissionExpiresAt is { } admission && admission < earliest)
+        {
+            earliest = admission;
+        }
+
+        if (absoluteDeadline is { } broker && broker < earliest)
+        {
+            earliest = broker;
+        }
+
+        return earliest;
+    }
 
     private static TransportSubmission BuildSubmission(AttemptSnapshot snapshot, Guid attemptId) =>
         new()
