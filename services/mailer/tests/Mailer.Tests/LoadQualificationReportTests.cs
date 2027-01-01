@@ -99,19 +99,30 @@ public sealed class LoadQualificationReportTests : IDisposable
     }
 
     [Theory]
-    [InlineData("sustained", 0.0)]
-    [InlineData("sustained", 99.9)]
-    [InlineData("burst", 0.0)]
-    [InlineData("burst", 19.9)]
-    public async Task Validator_RejectsImpossibleLongestSchedulingGap(string phaseName, double gap)
+    [InlineData("sustained", 0.0, 1)]
+    [InlineData("sustained", 99.9, 1)]
+    [InlineData("sustained", 100.0, 0)]
+    [InlineData("sustained", 199.999, 0)]
+    [InlineData("sustained", 200.0, 1)]
+    [InlineData("sustained", 200.001, 1)]
+    [InlineData("burst", 0.0, 1)]
+    [InlineData("burst", 19.9, 1)]
+    [InlineData("burst", 20.0, 0)]
+    [InlineData("burst", 39.999, 0)]
+    [InlineData("burst", 40.0, 1)]
+    [InlineData("burst", 40.001, 1)]
+    public async Task Validator_ChecksLongestSchedulingGapAgainstZeroMissSlotBounds(
+        string phaseName, double gap, int expectedExitCode)
     {
         var report = CreateValidReport();
         ((Dictionary<string, object?>)report[phaseName]!)["LongestSchedulingGapMilliseconds"] = gap;
 
-        var (exitCode, _, stderr) = await InvokeValidatorAsync(report, processExitCode: 0);
+        var (exitCode, stdout, stderr) = await InvokeValidatorAsync(report, processExitCode: 0);
 
-        Assert.Equal(1, exitCode);
-        Assert.Contains("LongestSchedulingGapMilliseconds", stderr, StringComparison.Ordinal);
+        Assert.True(exitCode == expectedExitCode,
+            $"Expected exit code {expectedExitCode}, got {exitCode}.\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+        if (expectedExitCode != 0)
+            Assert.Contains("LongestSchedulingGapMilliseconds", stderr, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -340,7 +351,7 @@ public sealed class LoadQualificationReportTests : IDisposable
             ["ObservedPerSecond"] = Math.Round(sent / (double)seconds, 2),
             ["ElapsedSeconds"] = seconds - 0.02,
             ["P95Milliseconds"] = p95,
-            ["LongestSchedulingGapMilliseconds"] = 102.5,
+            ["LongestSchedulingGapMilliseconds"] = 1000d / rate + 2.5,
             ["Interrupted"] = false,
             ["Failures"] = new Dictionary<string, int>(),
             ["Passed"] = true
