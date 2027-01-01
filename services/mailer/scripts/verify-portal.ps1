@@ -76,6 +76,31 @@ if ([string]::IsNullOrWhiteSpace($TestResultPath)) {
     $TestResultPath = Join-Path ([IO.Path]::GetTempPath()) ('mailer-portal-test-results-{0}.json' -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 }
 
+# Resolve all caller-visible paths in the invocation's filesystem location
+# before Invoke-PortalCommand temporarily changes into apps/mailer. Using
+# PowerShell's provider resolver (rather than .NET's process cwd) also handles
+# a caller's relative path consistently in Windows PowerShell and pwsh.
+function Resolve-AbsoluteFileSystemPath {
+    param([string]$InputPath)
+    $provider = $null
+    $drive = $null
+    $resolved = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
+        $InputPath, [ref]$provider, [ref]$drive)
+    if ($null -eq $provider -or $provider.Name -ne 'FileSystem') {
+        throw 'Expected a filesystem path.'
+    }
+    return [IO.Path]::GetFullPath($resolved)
+}
+
+try {
+    $RepoRoot = Resolve-AbsoluteFileSystemPath $RepoRoot
+    $LogPath = Resolve-AbsoluteFileSystemPath $LogPath
+    $TestResultPath = Resolve-AbsoluteFileSystemPath $TestResultPath
+} catch {
+    [Console]::Error.WriteLine('Invalid portal verifier path: ' + $_.Exception.Message)
+    exit 1
+}
+
 function Write-Log {
     param([string]$Message, [string]$Level = 'INFO')
     $line = '{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Level, $Message
