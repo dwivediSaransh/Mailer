@@ -157,22 +157,22 @@ test('rejects missing, invented, fractional, skipped and incomplete test counts'
 });
 
 function quote(value) { return "'" + value.replace(/'/g, "''") + "'"; }
-function invokePortal(f, reportPath, buildCode, testCode) {
+function invokePortal(f, reportPath, buildCode, testCode, options = {}) {
     const script = path.join(__dirname, '..', 'verify-portal.ps1');
     const buildScript = path.join(f.root, 'build-fixture.cjs');
     const testScript = path.join(f.root, 'test-fixture.cjs');
     fs.writeFileSync(buildScript, buildCode);
     fs.writeFileSync(testScript, testCode);
     const command = [
-        '& ' + quote(script), '-RepoRoot ' + quote(f.root),
-        '-NodePath ' + quote(process.execPath), '-LogPath ' + quote(path.join(f.root, 'verify.log')),
-        '-TestResultPath ' + quote(reportPath),
+        '& ' + quote(script), '-RepoRoot ' + quote(options.repoRoot ?? f.root),
+        '-NodePath ' + quote(process.execPath), '-LogPath ' + quote(options.logPath ?? path.join(f.root, 'verify.log')),
+        '-TestResultPath ' + quote(options.reportPath ?? reportPath),
         '-BuildCommand @(' + [process.execPath, buildScript].map(quote).join(',') + ')',
         '-TestCommand @(' + [process.execPath, testScript].map(quote).join(',') + ')'
     ].join(' ');
     const pwsh = process.platform === 'win32' ? 'powershell.exe' : 'pwsh';
     const result = spawnSync(pwsh, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-        '-Command', command], { encoding: 'utf8', timeout: 40_000 });
+        '-Command', command], { encoding: 'utf8', timeout: 40_000, cwd: options.cwd ?? f.root });
     assert.ifError(result.error);
     return result;
 }
@@ -204,4 +204,30 @@ test('PowerShell gate runs valid synthetic commands, removes only stale fixed di
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.equal(fs.existsSync(stale), false);
     assert.equal(fs.readFileSync(f.sentinel, 'utf8'), 'source must survive');
+});
+
+test('PowerShell anchors relative repo, report and log paths to caller cwd before entering portal', t => {
+    const f = fixture(t);
+    const cwd = path.dirname(f.root);
+    const relativeRoot = path.relative(cwd, f.root);
+    const reportPath = path.join(f.root, 'relative-result.json');
+    const logPath = path.join(f.root, 'relative-verify.log');
+    const buildCode = 'const fs=require("node:fs");fs.mkdirSync("dist/mailer-portal",{recursive:true});' +
+        'fs.writeFileSync("dist/mailer-portal/index.html","index");' +
+        'fs.writeFileSync("dist/mailer-portal/main.js","bundle");';
+    // The test fixture writes precisely to the path the caller specified,
+    // relative to the invocation's cwd, not apps/mailer.
+    const reportCode = 'require("node:fs").writeFileSync(' + JSON.stringify(reportPath) +
+        ',' + JSON.stringify(JSON.stringify(validReport())) + ');';
+    const result = invokePortal(f, reportPath, buildCode, reportCode, {
+        cwd,
+        repoRoot: relativeRoot,
+        logPath: path.join(relativeRoot, 'relative-verify.log'),
+        reportPath: path.join(relativeRoot, 'relative-result.json')
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(fs.existsSync(reportPath), true);
+    assert.equal(fs.existsSync(logPath), true);
+    assert.equal(fs.existsSync(path.join(f.portal, 'relative-result.json')), false);
+    assert.equal(fs.existsSync(path.join(f.portal, 'relative-verify.log')), false);
 });
