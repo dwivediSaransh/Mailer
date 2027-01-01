@@ -96,21 +96,25 @@ public sealed class DispatchWorkerTests
 
         public AttemptOutcomeWriteStatus Status { get; set; } = AttemptOutcomeWriteStatus.Recorded;
 
+        public Func<AttemptOutcomeWriteRequest, PersistedAttemptEvidence?>? EvidenceFactory { get; set; }
+
         public Task<AttemptOutcomeWriteResult> RecordOutcomeAsync(
             AttemptOutcomeWriteRequest request,
             CancellationToken cancellationToken = default)
         {
             Writes.Add(request);
-            PersistedAttemptEvidence? evidence = Status is AttemptOutcomeWriteStatus.Recorded or AttemptOutcomeWriteStatus.AlreadyRecorded
-                ? new PersistedAttemptEvidence(
-                    request.AttemptId,
-                    request.Outcome,
-                    request.Fence,
-                    request.LeaseOwner,
-                    Now,
-                    Now.AddSeconds(30),
-                    Now)
-                : null;
+            PersistedAttemptEvidence? evidence = EvidenceFactory is not null
+                ? EvidenceFactory(request)
+                : Status is AttemptOutcomeWriteStatus.Recorded or AttemptOutcomeWriteStatus.AlreadyRecorded
+                    ? new PersistedAttemptEvidence(
+                        request.AttemptId,
+                        request.Outcome,
+                        request.Fence,
+                        request.LeaseOwner,
+                        Now,
+                        Now.AddSeconds(30),
+                        Now)
+                    : null;
 
             return Task.FromResult(new AttemptOutcomeWriteResult(
                 Status,
@@ -256,6 +260,7 @@ public sealed class DispatchWorkerTests
         Assert.Equal("worker-1", outcomes.Writes[0].LeaseOwner);
         Assert.Equal(AttemptTransitionKind.PersistAccepted, result.Transition);
         Assert.NotNull(result.Evidence);
+        Assert.Equal("receipt-1", result.NewlyRecordedTransportReceiptId);
     }
 
     [Fact]
@@ -279,6 +284,7 @@ public sealed class DispatchWorkerTests
         Assert.Equal(AttemptTransitionKind.PersistUnknown, result.Transition);
         Assert.False(result.ReauthorizationAllowed);
         Assert.Null(result.Retry);
+        Assert.Null(result.NewlyRecordedTransportReceiptId);
     }
 
     [Fact]
@@ -301,6 +307,7 @@ public sealed class DispatchWorkerTests
         Assert.Equal(AttemptTransitionKind.DoNotRetry, result.Transition);
         Assert.Null(result.Retry);
         Assert.False(result.ReauthorizationAllowed);
+        Assert.Null(result.NewlyRecordedTransportReceiptId);
     }
 
     [Fact]
@@ -317,6 +324,7 @@ public sealed class DispatchWorkerTests
         Assert.Single(outcomes.Writes);
         Assert.Equal(PersistedAttemptOutcome.Unknown, outcomes.Writes[0].Outcome);
         Assert.Equal(AttemptTransitionKind.PersistUnknown, result.Transition);
+        Assert.Null(result.NewlyRecordedTransportReceiptId);
     }
 
     [Fact]
@@ -393,5 +401,108 @@ public sealed class DispatchWorkerTests
         Assert.Empty(transport.Submissions);
         Assert.Empty(outcomes.Writes);
         Assert.Contains("lease_stale", result.Reason, StringComparison.Ordinal);
+        Assert.Null(result.NewlyRecordedTransportReceiptId);
+    }
+
+    [Fact]
+    public async Task Already_recorded_accepted_preserves_terminal_status_without_surfacing_receipt()
+    {
+        var (worker, _, _, outcomes, transport, _, _) = Build();
+        outcomes.Status = AttemptOutcomeWriteStatus.AlreadyRecorded;
+
+        DispatchWorkerResult result = await worker.RunOnceAsync(
+            new DispatchWorkItem(AttemptId, "worker-1", TimeSpan.FromMinutes(5)));
+
+        Assert.Equal(DispatchWorkerStatus.Accepted, result.Status);
+        Assert.True(result.Terminal);
+        Assert.Equal(1, result.TransportCalls);
+        Assert.Single(transport.Submissions);
+        Assert.Single(outcomes.Writes);
+        Assert.NotNull(result.Evidence);
+        Assert.Null(result.NewlyRecordedTransportReceiptId);
+    }
+
+    [Fact]
+    public async Task Already_recorded_unknown_preserves_quarantine_without_surfacing_receipt()
+    {
+        var (worker, _, _, outcomes, transport, _, _) = Build();
+        outcomes.Status = AttemptOutcomeWriteStatus.AlreadyRecorded;
+        outcomes.EvidenceFactory = request => new PersistedAttemptEvidence(
+            request.AttemptId,
+            PersistedAttemptOutcome.Unknown,
+            request.Fence,
+            request.LeaseOwner,
+            Now,
+            Now.AddSeconds(30),
+            Now);
+
+        DispatchWorkerResult result = await worker.RunOnceAsync(
+            new DispatchWorkItem(AttemptId, "worker-1", TimeSpan.FromMinutes(5)));
+
+        Assert.Equal(DispatchWorkerStatus.Unknown, result.Status);
+        Assert.True(result.Terminal);
+        Assert.Equal(1, result.TransportCalls);
+        Assert.Single(transport.Submissions);
+        Assert.Single(outcomes.Writes);
+        Assert.Null(result.NewlyRecordedTransportReceiptId);
+    }
+
+    [Theory]
+    [InlineData(AttemptOutcomeWriteStatus.LeaseLost)]
+    [InlineData(AttemptOutcomeWriteStatus.Rejected)]
+    public async Task Write_failure_or_lease_loss_does_not_surface_receipt_or_retry(AttemptOutcomeWriteStatus status)
+    {
+        var (worker, _, _, outcomes, transport, _, _) = Build();
+        outcomes.Status = status;
+
+        DispatchWorkerResult result = await worker.RunOnceAsync(
+            new DispatchWorkItem(AttemptId, "worker-1", TimeSpan.FromMinutes(5)));
+
+        Assert.Equal(DispatchWorkerStatus.OutcomeNotPersisted, result.Status);
+        Assert.False(result.Terminal);
+        Assert.False(result.ReauthorizationAllowed);
+        Assert.Equal(1, result.TransportCalls);
+        Assert.Single(transport.Submissions);
+        Assert.Single(outcomes.Writes);
+        Assert.Null(result.Evidence);
+        Assert.Null(result.NewlyRecordedTransportReceiptId);
+    }
+
+    [Fact]
+    public async Task Evidence_fence_or_attempt_id_mismatch_does_not_surface_receipt()
+    {
+        var (workerByFence, _, _, outcomesByFence, transportByFence, _, _) = Build();
+        outcomesByFence.EvidenceFactory = request => new PersistedAttemptEvidence(
+            request.AttemptId,
+            PersistedAttemptOutcome.AcceptedByTransport,
+            request.Fence + 1,
+            request.LeaseOwner,
+            Now,
+            Now.AddSeconds(30),
+            Now);
+
+        DispatchWorkerResult fenceMismatch = await workerByFence.RunOnceAsync(
+            new DispatchWorkItem(AttemptId, "worker-1", TimeSpan.FromMinutes(5)));
+
+        Assert.Equal(1, fenceMismatch.TransportCalls);
+        Assert.Single(transportByFence.Submissions);
+        Assert.Null(fenceMismatch.NewlyRecordedTransportReceiptId);
+
+        var (workerById, _, _, outcomesById, transportById, _, _) = Build();
+        outcomesById.EvidenceFactory = request => new PersistedAttemptEvidence(
+            Guid.NewGuid(),
+            PersistedAttemptOutcome.AcceptedByTransport,
+            request.Fence,
+            request.LeaseOwner,
+            Now,
+            Now.AddSeconds(30),
+            Now);
+
+        DispatchWorkerResult idMismatch = await workerById.RunOnceAsync(
+            new DispatchWorkItem(AttemptId, "worker-1", TimeSpan.FromMinutes(5)));
+
+        Assert.Equal(1, idMismatch.TransportCalls);
+        Assert.Single(transportById.Submissions);
+        Assert.Null(idMismatch.NewlyRecordedTransportReceiptId);
     }
 }
