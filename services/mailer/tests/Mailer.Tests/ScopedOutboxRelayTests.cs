@@ -4,6 +4,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Transactions;
 using Mailer.Application.Routing;
 using Mailer.Application.Templates;
 using Mailer.Contracts;
@@ -50,6 +51,20 @@ public sealed class ScopedOutboxRelayTests(IntakeMigrationFixture fixture)
             {
                 await fixture.ExecuteAsync(fixture.ReadMigration(migration));
             }
+        }
+
+        if (!await fixture.ScalarAsync<bool>("""
+            SELECT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_attribute a
+                JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+                WHERE c.oid = to_regclass('mailer_attempt_leases')
+                  AND a.attname = 'submit_fenced_at'
+                  AND NOT a.attisdropped
+            )
+            """))
+        {
+            await fixture.ExecuteAsync(fixture.ReadMigration("026_attempt_submit_fence.sql"));
         }
 
         await fixture.ResetAsync();
@@ -650,6 +665,202 @@ public sealed class ScopedOutboxRelayTests(IntakeMigrationFixture fixture)
         Assert.Equal(0L, await fixture.ScalarAsync<long>("SELECT count(*) FROM mailer_delivery_events"));
     }
 
+    [Fact]
+    public async Task GuardedWorkerCommitsSubmitFenceBeforeTransportAndRecordsAcceptedOnce()
+    {
+        var setup = await SeedSnapshotAsync();
+        Guid id = Guid.ParseExact(setup.Lease.AttemptId, "N");
+        var clock = new DispatchClock(Now);
+        var contexts = new ContextFactory(fixture);
+        var snapshots = MakeSnapshotStore(setup, setup.Lease, Scope, setup.Headers, clock);
+        await using var routeCtx = fixture.CreateContext();
+        var route = Assert.IsType<RouteVersion>(await new RouteVersionStore(routeCtx).FindUsableAsync(Scope, SenderId, Route));
+
+        bool sawMarkerInSeparateContext = false;
+        var transport = new CallbackTransport(async _ =>
+        {
+            await using var separate = fixture.CreateContext();
+            var lease = await new AttemptLeaseStore(separate).GetLeaseAsync(id);
+            sawMarkerInSeparateContext = lease is { IsSubmitFenced: true, IsTerminal: false, Fence: 1, LeaseOwner: "guarded-worker" };
+            return CreateTransportResult(SubmissionOutcome.AcceptedByTransport);
+        });
+
+        var fence = new PostgresAttemptSubmitFence(contexts, clock);
+        var admission = new FixedAdmissionStore(true, "guarded-worker", 1, Now + Lease);
+        var worker = fence.CreateGuardedWorker(snapshots, admission, transport, route, "fixture-handoff", "fixture-feedback",
+            new RoutePauseService(clock), new RouteHealthService(clock));
+
+        var work = new DispatchWorkItem(id, "guarded-worker", Lease);
+        var result = await worker.RunOnceAsync(work);
+
+        Assert.Equal(DispatchWorkerStatus.Accepted, result.Status);
+        Assert.Equal(1, result.TransportCalls);
+        Assert.True(sawMarkerInSeparateContext);
+        Assert.Equal(CreateTransportResult(SubmissionOutcome.AcceptedByTransport).TransportReceiptId, result.NewlyRecordedTransportReceiptId);
+        Assert.Equal(1L, await fixture.ScalarAsync<long>($"SELECT count(*) FROM mailer_delivery_events WHERE event_type = {(int)DeliveryEventType.AcceptedByTransport}"));
+
+        var second = await worker.RunOnceAsync(work);
+        Assert.Equal(DispatchWorkerStatus.NotLeased, second.Status);
+        Assert.Equal(1, transport.Calls);
+    }
+
+    [Fact]
+    public async Task SubmitFenceRefusesStaleOwnersWrongFenceAmbientTxAndDeniedOrExpiredAck()
+    {
+        var setup = await SeedSnapshotAsync();
+        Guid id = Guid.ParseExact(setup.Lease.AttemptId, "N");
+        await using var context = fixture.CreateContext();
+        var leases = new AttemptLeaseStore(context);
+        var claim = await leases.ClaimAsync(id, "worker-a", Lease, Now);
+        Assert.True(claim.IsClaimed);
+
+        Assert.Equal(AttemptSubmitReservationStatus.LeaseLost,
+            (await leases.ReserveForSubmitAsync(id, "worker-b", 1, Now.AddSeconds(1))).Status);
+        Assert.Equal(AttemptSubmitReservationStatus.LeaseLost,
+            (await leases.ReserveForSubmitAsync(id, "worker-a", 2, Now.AddSeconds(1))).Status);
+        Assert.Equal(AttemptSubmitReservationStatus.LeaseLost,
+            (await leases.ReserveForSubmitAsync(id, "worker-a", 1, Now + Lease)).Status);
+
+        using (var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            Assert.Equal(AttemptSubmitReservationStatus.Rejected,
+                (await leases.ReserveForSubmitAsync(id, "worker-a", 1, Now.AddSeconds(1))).Status);
+            scope.Complete();
+        }
+
+        await using (var efTx = await context.Database.BeginTransactionAsync())
+        {
+            Assert.Equal(AttemptSubmitReservationStatus.Rejected,
+                (await leases.ReserveForSubmitAsync(id, "worker-a", 1, Now.AddSeconds(1))).Status);
+            await efTx.RollbackAsync();
+        }
+
+        var reserved = await leases.ReserveForSubmitAsync(id, "worker-a", 1, Now.AddSeconds(1));
+        Assert.True(reserved.IsReserved);
+        Assert.Equal(AttemptSubmitReservationStatus.AlreadyReserved,
+            (await leases.ReserveForSubmitAsync(id, "worker-a", 1, Now.AddSeconds(2))).Status);
+
+        // Denied admission or lease expiry during reservation acknowledgement must not start transport.
+        var setup2 = await SeedSnapshotAsync(seedRoute: false);
+        Guid id2 = Guid.ParseExact(setup2.Lease.AttemptId, "N");
+        var contexts = new ContextFactory(fixture);
+        var transport = new CallbackTransport(_ => Task.FromResult(CreateTransportResult(SubmissionOutcome.AcceptedByTransport)));
+        var deniedClock = new DispatchClock(Now);
+        var deniedWorker = new DispatchWorker(
+            new PostgresAttemptSubmitFence(contexts, deniedClock).CreateLeaseStore(),
+            MakeSnapshotStore(setup2, setup2.Lease, Scope, setup2.Headers, deniedClock),
+            new FixedAdmissionStore(false, "worker-c", 1, Now + Lease),
+            transport,
+            new RecordingDispatchPorts(),
+            new RoutePauseService(deniedClock),
+            new RouteHealthService(deniedClock),
+            deniedClock,
+            new PostgresAttemptSubmitFence(contexts, deniedClock));
+
+        var deniedResult = await deniedWorker.RunOnceAsync(new DispatchWorkItem(id2, "worker-c", Lease));
+        Assert.Equal(DispatchWorkerStatus.Denied, deniedResult.Status);
+        Assert.Equal(0, transport.Calls);
+        Assert.False(Assert.IsType<AttemptLease>(await leases.GetLeaseAsync(id2)).IsSubmitFenced);
+
+        // Lease expiry right after reservation commits prevents transport.
+        DateTimeOffset expiringNow = Now;
+        var expiringClock = new DelegateClock(() => expiringNow);
+        var setup3 = await SeedSnapshotAsync(seedRoute: false);
+        Guid id3 = Guid.ParseExact(setup3.Lease.AttemptId, "N");
+        var realFence = new PostgresAttemptSubmitFence(contexts, expiringClock);
+        var advancingFence = new PostReserveActionFence(realFence, () => expiringNow = Now + Lease);
+        var expiringWorker = new DispatchWorker(
+            realFence.CreateLeaseStore(),
+            MakeSnapshotStore(setup3, setup3.Lease, Scope, setup3.Headers, new DispatchClock(Now)),
+            new FixedAdmissionStore(true, "worker-d", 1, Now + Lease),
+            transport,
+            new RecordingDispatchPorts(),
+            new RoutePauseService(expiringClock),
+            new RouteHealthService(expiringClock),
+            expiringClock,
+            advancingFence);
+
+        var expiredAckResult = await expiringWorker.RunOnceAsync(new DispatchWorkItem(id3, "worker-d", Lease));
+        Assert.Equal(DispatchWorkerStatus.Denied, expiredAckResult.Status);
+        Assert.Equal(0, transport.Calls);
+        Assert.True(Assert.IsType<AttemptLease>(await leases.GetLeaseAsync(id3)).IsSubmitFenced);
+    }
+
+    [Fact]
+    public async Task SettlementFailurePreservesMarkerAndRecoveryRecordsUnknownWithoutSecondSend()
+    {
+        var setup = await SeedSnapshotAsync();
+        Guid id = Guid.ParseExact(setup.Lease.AttemptId, "N");
+        var contexts = new ContextFactory(fixture);
+        await using var routeCtx = fixture.CreateContext();
+        var route = Assert.IsType<RouteVersion>(await new RouteVersionStore(routeCtx).FindUsableAsync(Scope, SenderId, Route));
+
+        var sendClock = new DispatchClock(Now);
+        var transport = new CallbackTransport(_ => Task.FromResult(CreateTransportResult(SubmissionOutcome.AcceptedByTransport)));
+        var worker = new PostgresAttemptSubmitFence(contexts, sendClock).CreateGuardedWorker(
+            MakeSnapshotStore(setup, setup.Lease, Scope, setup.Headers, sendClock),
+            new FixedAdmissionStore(true, "worker-1", 1, Now + Lease),
+            transport,
+            route,
+            "fixture-handoff",
+            "fixture-feedback",
+            new RoutePauseService(sendClock),
+            new RouteHealthService(sendClock));
+
+        await fixture.ExecuteAsync("ALTER TABLE mailer_delivery_events ADD CONSTRAINT fixture_no_handoff CHECK (provenance_class <> 0)");
+        try
+        {
+            await Assert.ThrowsAsync<Npgsql.PostgresException>(() =>
+                worker.RunOnceAsync(new DispatchWorkItem(id, "worker-1", Lease)));
+        }
+        finally
+        {
+            await fixture.ExecuteAsync("ALTER TABLE mailer_delivery_events DROP CONSTRAINT fixture_no_handoff");
+        }
+
+        Assert.Equal(1, transport.Calls);
+        await using var checkCtx = fixture.CreateContext();
+        var leases = new AttemptLeaseStore(checkCtx);
+        var afterFailure = Assert.IsType<AttemptLease>(await leases.GetLeaseAsync(id));
+        Assert.True(afterFailure.IsSubmitFenced);
+        Assert.False(afterFailure.IsTerminal);
+
+        // Ordinary takeover refuses an expired marked row.
+        DateTimeOffset afterExpiry = Now + Lease + TimeSpan.FromSeconds(1);
+        Assert.Equal(AttemptLeaseStatus.NotAvailable,
+            (await leases.ClaimAsync(id, "worker-2", Lease, afterExpiry)).Status);
+
+        // Interrupted recovery can be retried with a fresh recovery claim, never with a send claim.
+        var interruptedRecovery = await leases.ClaimForRecoveryAsync(id, "mailer-recovery-1", TimeSpan.FromSeconds(10), afterExpiry);
+        Assert.True(interruptedRecovery.IsClaimed);
+        Assert.Equal(2, interruptedRecovery.Lease!.Fence);
+        Assert.True(interruptedRecovery.Lease.IsSubmitFenced);
+
+        DateTimeOffset retryRecoveryAt = afterExpiry.AddSeconds(11);
+        Assert.Equal(AttemptLeaseStatus.NotAvailable,
+            (await leases.ClaimAsync(id, "worker-3", Lease, retryRecoveryAt)).Status);
+
+        // Recover even when render payload is unreadable/deleted, before snapshot load or send eligibility.
+        await fixture.ExecuteAsync("DELETE FROM mailer_rendered_payloads;");
+
+        var recoveryFence = new PostgresAttemptSubmitFence(contexts, new DispatchClock(retryRecoveryAt));
+        var recovered = await recoveryFence.RecoverExpiredMarkedAttemptAsync(
+            id, "mailer-recovery-2", Lease, route, "fixture-handoff", "fixture-feedback");
+
+        Assert.True(recovered.Recovered);
+        Assert.Equal(3, recovered.Fence);
+        Assert.Equal("mailer-recovery-2", recovered.LeaseOwner);
+        Assert.Equal(Dispatch.AttemptOutcomeWriteStatus.Recorded, recovered.WriteStatus);
+        Assert.Equal(1, transport.Calls);
+
+        var finalLease = Assert.IsType<AttemptLease>(await leases.GetLeaseAsync(id));
+        Assert.True(finalLease.IsTerminal);
+        Assert.True(finalLease.IsSubmitFenced);
+        Assert.Equal(3, finalLease.Fence);
+        Assert.Equal("mailer-recovery-2", finalLease.LeaseOwner);
+        Assert.Equal(1L, await fixture.ScalarAsync<long>($"SELECT count(*) FROM mailer_delivery_events WHERE event_type = {(int)DeliveryEventType.Unknown}"));
+    }
+
     private static AttemptHandoffStore HandoffStore(MailerDbContext context, RouteVersion route, TimeProvider clock) =>
         new(context, route, "fixture-handoff", "fixture-feedback", clock);
 
@@ -666,7 +877,7 @@ public sealed class ScopedOutboxRelayTests(IntakeMigrationFixture fixture)
         TransportReceiptId = outcome == SubmissionOutcome.AcceptedByTransport ? "fixture-receipt" : null,
     };
 
-    private async Task<SnapshotFixture> SeedSnapshotAsync(bool pin = true, bool protect = true, int maxPayloadBytes = 8192)
+    private async Task<SnapshotFixture> SeedSnapshotAsync(bool pin = true, bool protect = true, int maxPayloadBytes = 8192, bool seedRoute = true)
     {
         var provider = new EphemeralDataProtectionProvider();
         var rendered = CreateRenderedSnapshot(Scope);
@@ -676,7 +887,10 @@ public sealed class ScopedOutboxRelayTests(IntakeMigrationFixture fixture)
             await SeedProtectedPayloadAsync(Scope, entry.MessageId, rendered, provider, Scope, Now.AddMinutes(-2));
         }
 
-        await SeedRouteAsync(maxPayloadBytes: maxPayloadBytes);
+        if (seedRoute)
+        {
+            await SeedRouteAsync(maxPayloadBytes: maxPayloadBytes);
+        }
         var queue = new RecordingQueue(_ => Task.FromResult(DispatchEnqueueStatus.Enqueued));
         if (pin)
         {
@@ -958,6 +1172,45 @@ public sealed class ScopedOutboxRelayTests(IntakeMigrationFixture fixture)
                 onUnprotect();
                 return inner.Unprotect(protectedData);
             }
+        }
+    }
+
+    private sealed class CallbackTransport(Func<TransportSubmission, Task<SubmissionResult>> handler) : IEmailTransport
+    {
+        public int Calls { get; private set; }
+
+        public async Task<SubmissionResult> SubmitAsync(TransportSubmission request, CancellationToken cancellationToken)
+        {
+            Calls++;
+            return await handler(request).ConfigureAwait(false);
+        }
+    }
+
+    private sealed class FixedAdmissionStore(bool allowed, string owner, long fence, DateTimeOffset expiresAt)
+        : Dispatch.IDispatchAdmissionStore
+    {
+        public Task<Dispatch.AdmissionSnapshot> ReadSnapshotAsync(Dispatch.AdmissionRequest request, DateTimeOffset now,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new Dispatch.AdmissionSnapshot(allowed, owner, fence, expiresAt, false, []));
+    }
+
+    private sealed class DelegateClock(Func<DateTimeOffset> getNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => getNow();
+    }
+
+    private sealed class PostReserveActionFence(IAttemptSubmitFence inner, Action onReserved) : IAttemptSubmitFence
+    {
+        public async Task<AttemptSubmitFenceResult> ReserveForSubmitAsync(
+            Guid attemptId, string leaseOwner, long fence, DateTimeOffset now, CancellationToken cancellationToken = default)
+        {
+            var result = await inner.ReserveForSubmitAsync(attemptId, leaseOwner, fence, now, cancellationToken);
+            if (result.IsReserved)
+            {
+                onReserved();
+            }
+
+            return result;
         }
     }
 }
