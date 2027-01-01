@@ -167,3 +167,59 @@ jobs:
           path: ${{ runner.temp }}/mailer-feedback-package/
           if-no-files-found: error
           compression-level: 0
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: '24.15.0'
+          package-manager-cache: false
+      - name: Test release package verification
+        shell: pwsh
+        run: ./scripts/tests/package-mailer-release.tests.ps1
+      - name: Test and build the portal with locked dependencies
+        working-directory: apps/mailer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $portal = Join-Path $env:RUNNER_TEMP 'mailer-portal-publish'
+          npm ci --no-audit --no-fund
+          npm test
+          npm run build -- --configuration production --output-path $portal
+      - name: Build and verify the Mailer runtime bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Checkout SHA mismatch' }
+          if ((dotnet --version) -cne '11.0.101') { throw 'Unexpected .NET SDK' }
+          $api = Join-Path $env:RUNNER_TEMP 'mailer-api-publish'
+          $outbound = Join-Path $env:RUNNER_TEMP 'mailer-outbound-publish'
+          $feedback = Join-Path $env:RUNNER_TEMP 'mailer-feedback-publish'
+          dotnet publish src/Mailer.Api/Mailer.Api.csproj --configuration Release --runtime win-x64 `
+            --self-contained true --output $api -p:ContinuousIntegrationBuild=true
+          dotnet publish src/Mailer.Worker/Mailer.Worker.csproj --configuration Release --runtime win-x64 `
+            --self-contained true --output $outbound -p:ContinuousIntegrationBuild=true
+          foreach ($folder in @($api, $outbound, $feedback)) {
+            $development = Join-Path $folder 'appsettings.Development.json'
+            if (Test-Path -LiteralPath $development -PathType Leaf) {
+              Remove-Item -LiteralPath $development
+            }
+          }
+          $manifest = @{
+            OutputPath = Join-Path $env:RUNNER_TEMP 'mailer-windows-release'
+            Revision = $env:GITHUB_SHA
+            SourceRef = $env:GITHUB_REF
+            RunId = $env:GITHUB_RUN_ID
+            RunAttempt = $env:GITHUB_RUN_ATTEMPT
+          }
+          $portal = Join-Path $env:RUNNER_TEMP 'mailer-portal-publish/browser'
+          ./scripts/package-mailer-release.ps1 @manifest -ApiPath $api -OutboundPath $outbound `
+            -FeedbackPath $feedback -PortalPath $portal
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: >-
+          github.ref == 'refs/heads/main' && github.ref_protected &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        with:
+          name: mailer-windows-release-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mailer-windows-release/
+          if-no-files-found: error
+          compression-level: 0
