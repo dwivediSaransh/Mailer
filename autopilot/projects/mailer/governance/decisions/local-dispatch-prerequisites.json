@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "gate": "MAILER_LOCAL_DISPATCH_PREREQUISITES",
+  "recordedAtUtc": "2027-01-01T08:18:41.242861+00:00",
+  "authorization": "Owner request to finish MLR-0121, check feature implementation and continue the existing Gemini scheduler under standing local coding authorization.",
+  "scope": "Use the existing checkout and isolated fixtures. No provider calls, DNS changes, live delivery, shared database changes, service installation, publication or deployment. The linked story retains its full approval and actual release evidence requirements. Use focused tests only. No stress, benchmark or sustained load run.",
+  "stories": {
+    "MLR-0328": {
+      "parent": "MLR-0121",
+      "title": "Make the frozen intake render envelope readable by dispatch",
+      "deps": [
+        "MLR-0311"
+      ],
+      "files": [
+        "services/mailer/src/Mailer.Application/Templates/RenderSnapshotEnvelope.cs",
+        "services/mailer/src/Mailer.Api/Hosting/PostgresIntakeSnapshotWriter.cs",
+        "services/mailer/tests/Mailer.Tests/RenderSnapshotEnvelopeTests.cs"
+      ],
+      "work": "Extract the existing version 1 frozen-render JSON serialization into a shared Application codec and add bounded deserialization as the first step toward a dispatch-side reader. Preserve the exact v1 field names and meanings, writer wire format, protection purpose, provider boundary, transaction, cleanup and existing protected rows. Retain size and hash verification for plain and HTML parts, validate the version and required fields, reject malformed or inconsistent payloads, and never log payload content. Keep encryption and decryption outside the codec and make no network call, runtime dispatch change, or new dependency.",
+      "checks": "Run RenderSnapshotEnvelopeTests with the pinned SDK. Prove known v1 envelopes written in the old format are readable, new output retains the existing wire contract, and tampered hashes, malformed input, oversized payloads and unknown versions are rejected. Verify with focused render tests and a solution build."
+    },
+    "MLR-0329": {
+      "parent": "MLR-0121",
+      "title": "Carry the newly recorded transport receipt through dispatch completion",
+      "deps": [
+        "MLR-0082",
+        "MLR-0096"
+      ],
+      "files": [
+        "services/mailer/src/Mailer.Application/Dispatch/AttemptOutcomeService.cs",
+        "services/mailer/src/Mailer.Worker/DispatchWorker.cs",
+        "services/mailer/tests/Mailer.Tests/AttemptOutcomeTests.cs",
+        "services/mailer/tests/Mailer.Tests/DispatchWorkerTests.cs"
+      ],
+      "work": "Expose the opaque accepted transport receipt to the dispatch composition only when the current submission has actually produced a new matching durable Accepted outcome. Reuse the typed write status and durable attempt ID and fence. A replay, AlreadyRecorded result, fence loss, Unknown, contradictory evidence or failed persistence must not surface the current observation as a newly accepted receipt. Preserve existing terminal status, ambiguity quarantine and no-resend semantics. Add no persistence field, provider calls, SDK change, logging or acceptance that the receipt is already durably correlated. This enables later outbound-to-feedback handoff composition.",
+      "checks": "Run the in-memory DispatchWorkerTests and focused pure receipt cases with SDK 11.0.101. Cover new accepted evidence, existing accepted and unknown evidence, fence or ID mismatch, write failure, ambiguous outcome and no second handoff. Build Mailer.sln."
+    }
+  }
+}

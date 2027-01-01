@@ -7,7 +7,103 @@
   "authorization": "Move the 52 remaining backlog stories to To Do and use completed external dependencies as the baseline for Gemini.",
   "statusSemantics": "To Do schedules work. Native admission also requires approved exact scope, a source-bound planning review, Done prerequisites, open entry gates and an available reservation.",
   "scope": "Use the existing local workflow, synthetic data and isolated fixtures. Keep independent matching-commit review. No provider or account mutations, DNS writes, production configuration, credentials, production data, publishing, migration on a shared host or live email. Read only already authorized evidence and public documentation or DNS. Keep unresolved release and owner decisions explicit.",
+  "baseline": {
+    "canonicalCommitAtCapture": "aea47e7d4cf61d1c19a15423ba895d247711638d",
+    "acceptedSesProductionAccess": {
+      "story": "MLR-0115",
+      "region": "ap-south-1",
+      "recordedAccountQuota": "50,000 per 24 hours and 14 per second",
+      "evidence": "autopilot/projects/mailer/backend/evidence/SesAccessGranted.md"
+    },
+    "acceptedVisionScanImport": {
+      "story": "MLR-0120",
+      "sendingIdentity": "mail.visionscan.tech",
+      "configurationSet": "visionscan-transactional",
+      "evidence": "autopilot/projects/mailer/backend/evidence/SesIdentityProvisioning.md"
+    },
+    "recordedMailboxSimulatorScope": "Manual Coefficiant inbox bounce/complaint evidence from MLR-0115; SES-to-Mailer event consumption is still separate.",
+    "2026-12-31ReadOnlyDns": {
+      "bounce.mail.visionscan.tech MX": "10 feedback-smtp.ap-south-1.amazonses.com",
+      "bounce.mail.visionscan.tech TXT": "v=spf1 include:amazonses.com ~all",
+      "_dmarc.mail.visionscan.tech TXT": "v=DMARC1; p=none",
+      "visionscan.tech MX": "1 smtp.google.com",
+      "boundary": "Resolver observations only. Received-header alignment remains open."
+    },
+    "2026-12-31ReadOnlyTarget": "Pinned Coefficiant service query found PostgreSQL 16 running and no Mailer feedback service. Existing DBA catalog readback found no mailer schema in the three non-template databases.",
+    "localEvidence": [
+      "MLR-0171 bounded smoke",
+      "MLR-0172 local fault tests",
+      "MLR-0208 portal implementation",
+      "MLR-0267/0268 worker and suppression",
+      "MLR-0271 restricted PostgreSQL role"
+    ],
+    "stillRequired": "Actual tenant/app/stream and immutable route binding, qualified SES feedback destination and consumer, received-header and controlled-send evidence, and each app, beta, lab or dedicated-host requirement."
+  },
+  "movedFromBacklog": [
+    "MLR-0121",
+    "MLR-0122",
+    "MLR-0123",
+    "MLR-0124",
+    "MLR-0125",
+    "MLR-0126",
+    "MLR-0137",
+    "MLR-0138",
+    "MLR-0139",
+    "MLR-0140",
+    "MLR-0141",
+    "MLR-0142",
+    "MLR-0143",
+    "MLR-0144",
+    "MLR-0145",
+    "MLR-0146",
+    "MLR-0147",
+    "MLR-0175",
+    "MLR-0176",
+    "MLR-0177",
+    "MLR-0180",
+    "MLR-0181",
+    "MLR-0187",
+    "MLR-0190",
+    "MLR-0191",
+    "MLR-0209",
+    "MLR-0210",
+    "MLR-0213",
+    "MLR-0218",
+    "MLR-0219",
+    "MLR-0220",
+    "MLR-0221",
+    "MLR-0222",
+    "MLR-0223",
+    "MLR-0224",
+    "MLR-0225",
+    "MLR-0226",
+    "MLR-0227",
+    "MLR-0228",
+    "MLR-0229",
+    "MLR-0230",
+    "MLR-0231",
+    "MLR-0232",
+    "MLR-0233",
+    "MLR-0234",
+    "MLR-0235",
+    "MLR-0243",
+    "MLR-0244",
+    "MLR-0245",
+    "MLR-0246",
+    "MLR-0247",
+    "MLR-0302"
+  ],
   "localScopes": {
+    "MLR-0245": {
+      "prepares": "MLR-0245",
+      "exactFiles": [
+        "autopilot/projects/mailer/backend/architecture/CompatibilityResearch.md"
+      ],
+      "dependencies": [
+        "MLR-0216",
+        "MLR-0094"
+      ]
+    },
     "MLR-0321": {
       "prepares": "MLR-0121",
       "exactFiles": [
@@ -22,16 +118,6 @@
         "MLR-0267",
         "MLR-0268",
         "MLR-0271"
-      ]
-    },
-    "MLR-0245": {
-      "prepares": "MLR-0245",
-      "exactFiles": [
-        "autopilot/projects/mailer/backend/architecture/CompatibilityResearch.md"
-      ],
-      "dependencies": [
-        "MLR-0216",
-        "MLR-0094"
       ]
     },
     "MLR-0322": {
@@ -69,6 +155,5 @@
         "MLR-0208"
       ]
     }
-  },
-  "reconciliation": "Public excerpt of the prior local decision. Only the completed scopes included in this reconciliation are listed."
+  }
 }

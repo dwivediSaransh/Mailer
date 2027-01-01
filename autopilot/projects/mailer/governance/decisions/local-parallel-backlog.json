@@ -15,6 +15,15 @@
     "provider": "AWS, live sends, DNS, pilot and dedicated load gates remain in force."
   },
   "stories": {
+    "MLR-0179": {
+      "gate": "MAILER_LOCAL_OPTIONAL_20261231",
+      "dependencies": "MLR-0178",
+      "exactFiles": [
+        "autopilot/projects/mailer/backend/operations/TransportCostModel.md"
+      ],
+      "previousEntryGate": "MAILER_LOCAL_OPTIONAL_20261231",
+      "previousDependencies": "MLR-0178"
+    },
     "MLR-0182": {
       "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
       "dependencies": "MLR-0064",
@@ -180,23 +189,6 @@
       "previousEntryGate": "G6_DECISION; EXTERNAL_ACTIVATION; PROPRIETARY_FEASIBILITY",
       "previousDependencies": "MLR-0241"
     },
-    "MLR-0320": {
-      "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
-      "dependencies": "MLR-0212; MLR-0099",
-      "exactFiles": [
-        "services/mailer/tests/Mailer.Tests/PublicSmtpLoopbackContractTests.cs"
-      ],
-      "prepares": "MLR-0213"
-    },
-    "MLR-0179": {
-      "gate": "MAILER_LOCAL_OPTIONAL_20261231",
-      "dependencies": "MLR-0178",
-      "exactFiles": [
-        "autopilot/projects/mailer/backend/operations/TransportCostModel.md"
-      ],
-      "previousEntryGate": "MAILER_LOCAL_OPTIONAL_20261231",
-      "previousDependencies": "MLR-0178"
-    },
     "MLR-0312": {
       "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
       "dependencies": "MLR-0178",
@@ -260,7 +252,14 @@
         "services/mailer/tests/Mailer.Tests/LocalMtaQueueRecoveryTests.cs"
       ],
       "prepares": "MLR-0231"
+    },
+    "MLR-0320": {
+      "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+      "dependencies": "MLR-0212; MLR-0099",
+      "exactFiles": [
+        "services/mailer/tests/Mailer.Tests/PublicSmtpLoopbackContractTests.cs"
+      ],
+      "prepares": "MLR-0213"
     }
-  },
-  "reconciliation": "Public excerpt of the prior local decision. Only the completed scopes included in this reconciliation are listed."
+  }
 }

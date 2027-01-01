@@ -8,6 +8,13 @@
   "scope": "Local development on feature/mailer-core, synthetic data, fake/mock delivery and existing isolated fixtures. Independent matching-commit review required.",
   "separateAuthorization": "Live sending, AWS provisioning, DNS changes, external app repos, dedicated SaaS load server, and production.",
   "stories": {
+    "MLR-0179": {
+      "previousEntryGate": "INTERNAL_HARDENING_SCOPE",
+      "dependencies": "MLR-0178",
+      "exactFiles": [
+        "autopilot/projects/mailer/backend/operations/TransportCostModel.md"
+      ]
+    },
     "MLR-0182": {
       "previousEntryGate": "INTERNAL_HARDENING_SCOPE; OPTIONAL_03.05",
       "dependencies": "MLR-0064",
@@ -58,14 +65,6 @@
         "services/mailer/src/Mailer.Infrastructure/SmtpSubmissionHandler.cs",
         "services/mailer/tests/Mailer.Tests/PrivateSmtpIngressTests.cs"
       ]
-    },
-    "MLR-0179": {
-      "previousEntryGate": "INTERNAL_HARDENING_SCOPE",
-      "dependencies": "MLR-0178",
-      "exactFiles": [
-        "autopilot/projects/mailer/backend/operations/TransportCostModel.md"
-      ]
     }
-  },
-  "reconciliation": "Public excerpt of the prior local decision. Only the completed scopes included in this reconciliation are listed."
+  }
 }

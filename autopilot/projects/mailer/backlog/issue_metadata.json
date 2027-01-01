@@ -3620,13 +3620,13 @@
   "MLR-0179": {
     "Issue Type": "Story",
     "kind": "Story",
-    "Entry Gate": "INTERNAL_HARDENING_SCOPE",
+    "Entry Gate": "MAILER_LOCAL_OPTIONAL_20261231",
     "requiresScopeSplit": false,
     "plannedFiles": [
       "autopilot/projects/mailer/backend/operations/TransportCostModel.md"
     ],
-    "executionQueue": "held",
-    "executionApproved": false,
+    "executionQueue": "backend",
+    "executionApproved": true,
     "parentV3": "12.12",
     "wave": "W4a",
     "roleId": "A06",
@@ -3634,7 +3634,7 @@
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0179.md",
     "testCommand": "Run git diff --check; inspect the exact artifact against listed inputs/criterion; record actual source/decision/evidence references. Independent reviewer verifies claims; no placeholder approval.",
     "lastParentUnit": true,
-    "operatorOnly": true
+    "operatorOnly": false
   },
   "MLR-0180": {
     "Issue Type": "Story",
@@ -4901,7 +4901,7 @@
   "MLR-0243": {
     "Issue Type": "Story",
     "kind": "Story",
-    "Entry Gate": "G6_DECISION; EXTERNAL_ACTIVATION; PROPRIETARY_FEASIBILITY; MTA_CERTIFICATION",
+    "Entry Gate": "G6_DECISION; EXTERNAL_ACTIVATION; PROPRIETARY_FEASIBILITY; MTA_CERTIFICATION; G7A_SIGNOFF",
     "requiresScopeSplit": false,
     "plannedFiles": [
       "autopilot/projects/mailer/backend/evidence/G7Certification.md"
@@ -4939,21 +4939,21 @@
   "MLR-0245": {
     "Issue Type": "Story",
     "kind": "Story",
-    "Entry Gate": "OPTIONAL_ROADMAP",
+    "Entry Gate": "MAILER_LOCAL_EXTERNAL_BASELINE",
     "requiresScopeSplit": false,
     "plannedFiles": [
       "autopilot/projects/mailer/backend/architecture/CompatibilityResearch.md"
     ],
-    "executionQueue": "held",
-    "executionApproved": false,
+    "executionQueue": "backend",
+    "executionApproved": true,
     "parentV3": "11.02",
     "wave": "W8",
     "roleId": "A02",
     "estimatedMinutes": 30,
     "brief": "autopilot/projects/mailer/agent-packages/gated/mlr-0245.md",
-    "testCommand": "Run git diff --check; inspect the exact artifact against listed inputs/criterion; record actual source/decision/evidence references. Independent reviewer verifies claims; no placeholder approval.",
+    "testCommand": "Verify each cited input against the pinned source or an attributable receipt. Run git diff --check and record exact checks and open acceptance items.",
     "lastParentUnit": true,
-    "operatorOnly": true
+    "operatorOnly": false
   },
   "MLR-0246": {
     "Issue Type": "Story",
@@ -5402,44 +5402,6 @@
     "estimatedMinutes": 60,
     "testCommand": "From services/mailer run dotnet build Mailer.sln and dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~SesFeedbackSuppressionTests|FullyQualifiedName~LocalCanaryRollbackTests|FullyQualifiedName~LocalCallbackRestartTests\"."
   },
-  "MLR-0269": {
-    "Issue Type": "Story",
-    "kind": "Story",
-    "parentV3": "",
-    "lastParentUnit": false,
-    "Entry Gate": "LOCAL_MAILER_TOOLCHAIN_RECONCILIATION",
-    "executionQueue": "backend",
-    "executionApproved": true,
-    "operatorOnly": false,
-    "requiresScopeSplit": false,
-    "plannedFiles": [
-      ".github/workflows/standalone-ci.yml",
-      "services/mailer/Directory.Build.props",
-      "services/mailer/Directory.Packages.props",
-      "services/mailer/scripts/assert-local-safety.ps1",
-      "services/mailer/src/Mailer.Api/Mailer.Api.csproj",
-      "services/mailer/src/Mailer.Application/Mailer.Application.csproj",
-      "services/mailer/src/Mailer.Clients.DotNet/Mailer.Clients.DotNet.csproj",
-      "services/mailer/src/Mailer.Contracts/Mailer.Contracts.csproj",
-      "services/mailer/src/Mailer.Domain/Mailer.Domain.csproj",
-      "services/mailer/src/Mailer.Feedback.Worker/Dockerfile",
-      "services/mailer/src/Mailer.Feedback.Worker/Mailer.Feedback.Worker.csproj",
-      "services/mailer/src/Mailer.Infrastructure/Mailer.Infrastructure.csproj",
-      "services/mailer/src/Mailer.Persistence.PostgreSql/Mailer.Persistence.PostgreSql.csproj",
-      "services/mailer/src/Mailer.Ports/Mailer.Ports.csproj",
-      "services/mailer/src/Mailer.Transport.Fake/Mailer.Transport.Fake.csproj",
-      "services/mailer/src/Mailer.Transport.Ses/Mailer.Transport.Ses.csproj",
-      "services/mailer/src/Mailer.Worker/Mailer.Worker.csproj",
-      "services/mailer/tests/Mailer.Tests/ArchitectureDependencyTests.cs",
-      "services/mailer/tests/Mailer.Tests/DotNetClientDiTests.cs",
-      "services/mailer/tests/Mailer.Tests/Mailer.Tests.csproj"
-    ],
-    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0269.md",
-    "roleId": "A03",
-    "wave": "W2",
-    "estimatedMinutes": 75,
-    "testCommand": "Build Mailer.sln and run all Mailer.Tests on the existing isolated loopback fixture."
-  },
   "MLR-0270": {
     "Issue Type": "Story",
     "kind": "Story",
@@ -5541,6 +5503,44 @@
     "wave": "W2",
     "estimatedMinutes": 75,
     "testCommand": "dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~KpiRollupTests\""
+  },
+  "MLR-0269": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "parentV3": "",
+    "lastParentUnit": false,
+    "Entry Gate": "LOCAL_MAILER_TOOLCHAIN_RECONCILIATION",
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "operatorOnly": false,
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      ".github/workflows/standalone-ci.yml",
+      "services/mailer/Directory.Build.props",
+      "services/mailer/Directory.Packages.props",
+      "services/mailer/scripts/assert-local-safety.ps1",
+      "services/mailer/src/Mailer.Api/Mailer.Api.csproj",
+      "services/mailer/src/Mailer.Application/Mailer.Application.csproj",
+      "services/mailer/src/Mailer.Clients.DotNet/Mailer.Clients.DotNet.csproj",
+      "services/mailer/src/Mailer.Contracts/Mailer.Contracts.csproj",
+      "services/mailer/src/Mailer.Domain/Mailer.Domain.csproj",
+      "services/mailer/src/Mailer.Feedback.Worker/Dockerfile",
+      "services/mailer/src/Mailer.Feedback.Worker/Mailer.Feedback.Worker.csproj",
+      "services/mailer/src/Mailer.Infrastructure/Mailer.Infrastructure.csproj",
+      "services/mailer/src/Mailer.Persistence.PostgreSql/Mailer.Persistence.PostgreSql.csproj",
+      "services/mailer/src/Mailer.Ports/Mailer.Ports.csproj",
+      "services/mailer/src/Mailer.Transport.Fake/Mailer.Transport.Fake.csproj",
+      "services/mailer/src/Mailer.Transport.Ses/Mailer.Transport.Ses.csproj",
+      "services/mailer/src/Mailer.Worker/Mailer.Worker.csproj",
+      "services/mailer/tests/Mailer.Tests/ArchitectureDependencyTests.cs",
+      "services/mailer/tests/Mailer.Tests/DotNetClientDiTests.cs",
+      "services/mailer/tests/Mailer.Tests/Mailer.Tests.csproj"
+    ],
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0269.md",
+    "roleId": "A03",
+    "wave": "W2",
+    "estimatedMinutes": 75,
+    "testCommand": "Build Mailer.sln and run all Mailer.Tests on the existing isolated loopback fixture."
   },
   "MLR-0275": {
     "Issue Type": "Story",
@@ -6332,6 +6332,158 @@
     "lastParentUnit": false,
     "operatorOnly": false
   },
+  "MLR-0312": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "autopilot/projects/mailer/backend/architecture/SelfHostCostScenarioDraft.md"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W6",
+    "roleId": "A00",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0312.md",
+    "testCommand": "Run git diff --check. Trace the proposed artifact to actual repository inputs and documented references. Name missing evidence and separate scenario assumptions from observations.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0313": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "autopilot/projects/mailer/backend/architecture/OpenSourceMtaFixtureComparison.md"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W6",
+    "roleId": "A02",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0313.md",
+    "testCommand": "Run git diff --check. Trace the proposed artifact to actual repository inputs and documented references. Name missing evidence and separate scenario assumptions from observations.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0314": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/tests/Mailer.Tests/PostalCandidateContractTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W6",
+    "roleId": "A02",
+    "estimatedMinutes": 60,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0314.md",
+    "testCommand": "From services/mailer run dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~PostalCandidateContractTests\" using SDK 11.0.101. Require matching tests and exit 0. Run dotnet build Mailer.sln if project references change.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0315": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/tests/Mailer.Tests/SmtpCandidateContractTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W6",
+    "roleId": "A02",
+    "estimatedMinutes": 60,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0315.md",
+    "testCommand": "From services/mailer run dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~SmtpCandidateContractTests\" using SDK 11.0.101. Require matching tests and exit 0. Run dotnet build Mailer.sln if project references change.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0316": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/tests/Mailer.Tests/MtaFeedbackContractFixtureTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W6",
+    "roleId": "A03",
+    "estimatedMinutes": 60,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0316.md",
+    "testCommand": "From services/mailer run dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~MtaFeedbackContractFixtureTests\" using SDK 11.0.101. Require matching tests and exit 0. Run dotnet build Mailer.sln if project references change.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0317": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/tests/Mailer.Tests/MtaSuppressionPolicyFixtureTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W6",
+    "roleId": "A03",
+    "estimatedMinutes": 60,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0317.md",
+    "testCommand": "From services/mailer run dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~MtaSuppressionPolicyFixtureTests\" using SDK 11.0.101. Require matching tests and exit 0. Run dotnet build Mailer.sln if project references change.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0318": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "autopilot/projects/mailer/backend/architecture/SelfHostLabQualificationDraft.md"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W6",
+    "roleId": "A06",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0318.md",
+    "testCommand": "Run git diff --check. Trace the proposed artifact to actual repository inputs and documented references. Name missing evidence and separate scenario assumptions from observations.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0319": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/tests/Mailer.Tests/LocalMtaQueueRecoveryTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W6",
+    "roleId": "A06",
+    "estimatedMinutes": 60,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0319.md",
+    "testCommand": "From services/mailer run dotnet test tests/Mailer.Tests/Mailer.Tests.csproj --filter \"FullyQualifiedName~LocalMtaQueueRecoveryTests\" using SDK 11.0.101. Require matching tests and exit 0. Run dotnet build Mailer.sln if project references change.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
   "MLR-0320": {
     "Issue Type": "Story",
     "kind": "Story",
@@ -6372,6 +6524,206 @@
     "estimatedMinutes": 90,
     "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0321.md",
     "testCommand": "With SDK 11.0.101, build Mailer.sln, run SesFeedbackWorkerTests, SesFeedbackSuppressionTests and ArchitectureDependencyTests with matching tests and exit 0, and run the existing win-x64 self-contained publish locally and verify the disabled run starts no provider calls. Document any target/SCM verification still pending.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0322": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_EXTERNAL_BASELINE",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "autopilot/projects/mailer/backend/evidence/VisionScanDnsPreflight.md"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W2",
+    "roleId": "A03",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0322.md",
+    "testCommand": "Verify each cited input against the pinned source or an attributable receipt. Run git diff --check and record exact checks and open acceptance items. Use public DNS queries only. No update and no sending.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0323": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_EXTERNAL_BASELINE",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "autopilot/projects/mailer/backend/integrations/BrandOnboardingChecklistDraft.md"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W3b",
+    "roleId": "A07",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0323.md",
+    "testCommand": "Verify each cited input against the pinned source or an attributable receipt. Run git diff --check and record exact checks and open acceptance items.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0324": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_EXTERNAL_BASELINE",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "autopilot/projects/mailer/backend/evidence/LocalPortalSupportRehearsal.md"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W5",
+    "roleId": "A10",
+    "estimatedMinutes": 30,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0324.md",
+    "testCommand": "Verify each cited input against the pinned source or an attributable receipt. Run git diff --check and record exact checks and open acceptance items. Record frontend and backend commands, matching test counts and exit status.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0325": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_RELEASE_PREREQUISITES",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/scripts/verify-portal.ps1"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W5",
+    "roleId": "A10",
+    "estimatedMinutes": 60,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0325.md",
+    "testCommand": "Demonstrate nonzero with installed Node v24.14.0 and with a zero-exit command emitting no results. Run the real locked portal build and suite with a supported Node binary and capture the version, artifact and test counts.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0326": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_RELEASE_PREREQUISITES",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Feedback.Worker/FeedbackWorkerHost.cs",
+      "services/mailer/tests/Mailer.Tests/SesFeedbackWorkerTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W2",
+    "roleId": "A03",
+    "estimatedMinutes": 60,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0326.md",
+    "testCommand": "With SDK 11.0.101 run SesFeedbackWorkerTests and cover enabled Remote, invalid input, live-enabled Local, duplicate flags and proof of no client creation or host startup.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0327": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_RELEASE_PREREQUISITES",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/scripts/verify-load-qualification-report.ps1",
+      "services/mailer/tests/Mailer.Tests/LoadQualificationReportTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "SaaS readiness",
+    "roleId": "A08",
+    "estimatedMinutes": 60,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0327.md",
+    "testCommand": "Run focused SDK 11.0.101 tests invoking the actual validator against sample evidence with threshold boundaries, short smoke, interrupted or absent burst, bad exit status and persistence mismatch. Sample reports are never release evidence.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0328": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_DISPATCH_PREREQUISITES",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Application/Templates/RenderSnapshotEnvelope.cs",
+      "services/mailer/src/Mailer.Api/Hosting/PostgresIntakeSnapshotWriter.cs",
+      "services/mailer/tests/Mailer.Tests/RenderSnapshotEnvelopeTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W2",
+    "roleId": "A03",
+    "estimatedMinutes": 60,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0328.md",
+    "testCommand": "Run RenderSnapshotEnvelopeTests with the pinned SDK. Prove known v1 envelopes written in the old format are readable, new output retains the existing wire contract, and tampered hashes, malformed input, oversized payloads and unknown versions are rejected. Verify with focused render tests and a solution build.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0329": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_DISPATCH_PREREQUISITES",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Application/Dispatch/AttemptOutcomeService.cs",
+      "services/mailer/src/Mailer.Worker/DispatchWorker.cs",
+      "services/mailer/tests/Mailer.Tests/AttemptOutcomeTests.cs",
+      "services/mailer/tests/Mailer.Tests/DispatchWorkerTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W2",
+    "roleId": "A03",
+    "estimatedMinutes": 60,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0329.md",
+    "testCommand": "Run the in-memory DispatchWorkerTests and focused pure receipt cases with SDK 11.0.101. Cover new accepted evidence, existing accepted and unknown evidence, fence or ID mismatch, write failure, ambiguous outcome and no second handoff. Build Mailer.sln.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0330": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_SNAPSHOT_READER_BASELINE",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Worker/Mailer.Worker.csproj",
+      "services/mailer/src/Mailer.Worker/Hosting/ProtectedRenderSnapshotReader.cs",
+      "services/mailer/tests/Mailer.Tests/ProtectedRenderSnapshotReaderTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W2",
+    "roleId": "A03",
+    "estimatedMinutes": 60,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0330.md",
+    "testCommand": "Use SDK 11.0.101, the existing isolated fixtures and an ephemeral dedicated protector. Prove matching writer-format bytes from the existing scoped store can be read and that foreign tenant, app, stream and message, wrong provider/reference, tampered or oversized payloads, missing or retention-removed rows, malformed protected JSON and cancellation are handled. Run ProtectedRenderSnapshotReaderTests and RenderSnapshotEnvelopeTests and build Mailer.sln.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0331": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Persistence.PostgreSql/OutboxRouteStore.cs",
+      "services/mailer/tests/Mailer.Tests/OutboxRouteStoreTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W2",
+    "roleId": "A03",
+    "estimatedMinutes": 45,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0331.md",
+    "testCommand": "Use the existing isolated OutboxRouteStoreTests PostgreSQL fixture. Verify exact persisted inputs, including the original content hash, and rejection of absent pins, foreign tenant, app and stream, mismatched route and expired rows. Verify that supplying an alternate route cannot return the pinned inputs, reads leave the pin and outbox state untouched, and cancellation propagates. Run all OutboxRouteStoreTests and ScopedOutboxRelayTests and build Mailer.sln on SDK 11.0.101.",
     "lastParentUnit": false,
     "operatorOnly": false
   }
