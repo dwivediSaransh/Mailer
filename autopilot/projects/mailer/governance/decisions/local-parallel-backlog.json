@@ -1,0 +1,193 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "authorizedBy": "repository owner in this conversation",
+  "authorization": "Update the Mailer stories so Gemini can complete local work in parallel while external dependencies are handled later.",
+  "recordedAtUtc": "2026-12-31T04:48:02.007553+00:00",
+  "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+  "scope": "Use synthetic data and fake delivery, in-process or on the existing isolated loopback fixtures. Keep all implementations out of runtime registration and release/deployment wiring. Do not use real recipients or credentials, access provider accounts, write DNS, deploy, install external MTA services, or open public listeners/egress. Treat provider/staging measurements and owner decisions as pending evidence. Public documentation may be read for documented contracts.",
+  "review": "Native source-bound planning review before admission and matching-commit independent implementation review before Done.",
+  "externalAcceptance": {
+    "smtpStaging": "MLR-0213 still requires MLR-0210 and actual approved staging.",
+    "paidBeta": "MLR-0218 retains legal, portal/support and SMTP staging requirements.",
+    "selfHost": "MLR-0219 through MLR-0235 retain cost evidence, lab selection, external conformance, canary and sponsor approvals. SELECT_POSTAL and SELECT_SMTP stay pending.",
+    "proprietary": "MLR-0235 retains the real feasibility decision. MLR-0243 and MLR-0244 retain G7A, certification, actual approved seed/operations evidence, and pilot approval.",
+    "provider": "AWS, live sends, DNS, pilot and dedicated load gates remain in force."
+  },
+  "stories": {
+    "MLR-0182": {
+      "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+      "dependencies": "MLR-0064",
+      "exactFiles": [
+        "services/mailer/tests/Mailer.Tests/Fixtures/Incumbent/SendGridRequestMapper.cs",
+        "services/mailer/tests/Mailer.Tests/IncumbentMapperTests.cs"
+      ],
+      "previousEntryGate": "MAILER_LOCAL_OPTIONAL_20261231",
+      "previousDependencies": "MLR-0064"
+    },
+    "MLR-0183": {
+      "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+      "dependencies": "MLR-0182",
+      "exactFiles": [
+        "services/mailer/tests/Mailer.Tests/Fixtures/Incumbent/SendGridEmailTransport.cs",
+        "services/mailer/tests/Mailer.Tests/IncumbentAdapterTests.cs"
+      ],
+      "previousEntryGate": "MAILER_LOCAL_OPTIONAL_20261231",
+      "previousDependencies": "MLR-0182"
+    },
+    "MLR-0184": {
+      "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+      "dependencies": "MLR-0183; MLR-0117",
+      "exactFiles": [
+        "services/mailer/tests/Mailer.Tests/Fixtures/Incumbent/SendGridEventVerifier.cs",
+        "services/mailer/tests/Mailer.Tests/IncumbentSignatureTests.cs"
+      ],
+      "previousEntryGate": "MAILER_LOCAL_OPTIONAL_20261231",
+      "previousDependencies": "MLR-0183; MLR-0117"
+    },
+    "MLR-0185": {
+      "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+      "dependencies": "MLR-0184",
+      "exactFiles": [
+        "services/mailer/tests/Mailer.Tests/Fixtures/Incumbent/SendGridEventNormalizer.cs",
+        "services/mailer/tests/Mailer.Tests/IncumbentEventTests.cs"
+      ],
+      "previousEntryGate": "MAILER_LOCAL_OPTIONAL_20261231",
+      "previousDependencies": "MLR-0184"
+    },
+    "MLR-0192": {
+      "gate": "MAILER_LOCAL_OPTIONAL_20261231",
+      "dependencies": "MLR-0064; MLR-0050; MLR-0158",
+      "exactFiles": [
+        "autopilot/projects/mailer/backend/architecture/PrivateSmtpSubmission.md"
+      ],
+      "previousEntryGate": "MAILER_LOCAL_OPTIONAL_20261231",
+      "previousDependencies": "MLR-0064; MLR-0050; MLR-0158"
+    },
+    "MLR-0193": {
+      "gate": "MAILER_LOCAL_OPTIONAL_20261231",
+      "dependencies": "MLR-0192",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Infrastructure/SmtpSubmissionHandler.cs",
+        "services/mailer/tests/Mailer.Tests/PrivateSmtpIngressTests.cs"
+      ],
+      "previousEntryGate": "MAILER_LOCAL_OPTIONAL_20261231",
+      "previousDependencies": "MLR-0192"
+    },
+    "MLR-0211": {
+      "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+      "dependencies": "MLR-0197; MLR-0064; MLR-0050; MLR-0158",
+      "exactFiles": [
+        "autopilot/projects/mailer/backend/architecture/PublicSmtpSubmission.md"
+      ],
+      "previousEntryGate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+      "previousDependencies": "MLR-0197; MLR-0064; MLR-0050; MLR-0158; MLR-0210"
+    },
+    "MLR-0212": {
+      "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+      "dependencies": "MLR-0211; MLR-0193",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Infrastructure/PublicSmtpSubmissionHandler.cs",
+        "services/mailer/tests/Mailer.Tests/PublicSmtpSubmissionTests.cs"
+      ],
+      "previousEntryGate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+      "previousDependencies": "MLR-0211"
+    },
+    "MLR-0216": {
+      "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+      "dependencies": "MLR-0199; MLR-0100",
+      "exactFiles": [
+        "autopilot/projects/mailer/backend/docs/ProviderMigrationGuide.md"
+      ],
+      "previousEntryGate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+      "previousDependencies": "MLR-0199; MLR-0213"
+    },
+    "MLR-0217": {
+      "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+      "dependencies": "MLR-0216",
+      "exactFiles": [
+        "services/mailer/tests/Mailer.Tests/MigrationSdkTests.cs",
+        "services/mailer/clients/typescript/test/client.test.ts"
+      ],
+      "previousEntryGate": "G4_SIGNOFF; EXTERNAL_BETA_SCOPE",
+      "previousDependencies": "MLR-0216"
+    },
+    "MLR-0236": {
+      "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+      "dependencies": "MLR-0100; MLR-0064",
+      "exactFiles": [
+        "autopilot/projects/mailer/backend/architecture/ProprietaryMtaProtocol.md"
+      ],
+      "previousEntryGate": "G6_DECISION; EXTERNAL_ACTIVATION; PROPRIETARY_FEASIBILITY; G7A_SIGNOFF",
+      "previousDependencies": "MLR-0235; MLR-0100"
+    },
+    "MLR-0237": {
+      "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+      "dependencies": "MLR-0236",
+      "exactFiles": [
+        "services/mailer/tests/Mailer.Tests/Fixtures/ProprietaryMta/PrivateSmtpSession.cs",
+        "services/mailer/tests/Mailer.Tests/MtaProtocolTests.cs"
+      ],
+      "previousEntryGate": "G6_DECISION; EXTERNAL_ACTIVATION; PROPRIETARY_FEASIBILITY; G7A_SIGNOFF",
+      "previousDependencies": "MLR-0236"
+    },
+    "MLR-0238": {
+      "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+      "dependencies": "MLR-0237",
+      "exactFiles": [
+        "autopilot/projects/mailer/backend/architecture/ProprietarySpoolDesign.md"
+      ],
+      "previousEntryGate": "G6_DECISION; EXTERNAL_ACTIVATION; PROPRIETARY_FEASIBILITY",
+      "previousDependencies": "MLR-0237"
+    },
+    "MLR-0239": {
+      "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+      "dependencies": "MLR-0238",
+      "exactFiles": [
+        "services/mailer/tests/Mailer.Tests/Fixtures/ProprietaryMta/DurableSpool.cs",
+        "services/mailer/tests/Mailer.Tests/MtaSpoolTests.cs"
+      ],
+      "previousEntryGate": "G6_DECISION; EXTERNAL_ACTIVATION; PROPRIETARY_FEASIBILITY",
+      "previousDependencies": "MLR-0238"
+    },
+    "MLR-0240": {
+      "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+      "dependencies": "MLR-0239",
+      "exactFiles": [
+        "services/mailer/tests/Mailer.Tests/Fixtures/ProprietaryMta/DeliveryScheduler.cs",
+        "services/mailer/tests/Mailer.Tests/MtaSchedulerTests.cs"
+      ],
+      "previousEntryGate": "G6_DECISION; EXTERNAL_ACTIVATION; PROPRIETARY_FEASIBILITY",
+      "previousDependencies": "MLR-0239"
+    },
+    "MLR-0241": {
+      "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+      "dependencies": "MLR-0240; MLR-0060",
+      "exactFiles": [
+        "services/mailer/tests/Mailer.Tests/Fixtures/ProprietaryMta/ProprietaryEmailTransport.cs",
+        "services/mailer/tests/Mailer.Tests/ProprietaryAdapterTests.cs"
+      ],
+      "previousEntryGate": "G6_DECISION; EXTERNAL_ACTIVATION; PROPRIETARY_FEASIBILITY",
+      "previousDependencies": "MLR-0240; MLR-0060"
+    },
+    "MLR-0242": {
+      "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+      "dependencies": "MLR-0241",
+      "exactFiles": [
+        "services/mailer/tests/Mailer.Tests/Fixtures/ProprietaryMta/ProprietaryEventNormalizer.cs",
+        "services/mailer/tests/Mailer.Tests/ProprietaryFeedbackTests.cs"
+      ],
+      "previousEntryGate": "G6_DECISION; EXTERNAL_ACTIVATION; PROPRIETARY_FEASIBILITY",
+      "previousDependencies": "MLR-0241"
+    },
+    "MLR-0320": {
+      "gate": "MAILER_LOCAL_PARALLEL_BACKLOG",
+      "dependencies": "MLR-0212; MLR-0099",
+      "exactFiles": [
+        "services/mailer/tests/Mailer.Tests/PublicSmtpLoopbackContractTests.cs"
+      ],
+      "prepares": "MLR-0213"
+    }
+  },
+  "reconciliation": "Public excerpt of the prior local decision. Only the completed scopes included in this reconciliation are listed."
+}
