@@ -22,6 +22,7 @@ public static class FeedbackWorkerHost
 {
     public const string ServiceName = "Mailer.Feedback.Worker";
     public const string WindowsServiceFlag = "--windows-service";
+    public const string ValidateConfigOnlyFlag = "--validate-config-only";
     public const string WindowsServiceSettingKey = "Mailer:Feedback:WindowsService";
 
     public static Task<int> RunAsync(
@@ -63,10 +64,11 @@ public static class FeedbackWorkerHost
         ArgumentNullException.ThrowIfNull(isWindowsServiceProcess);
 
         bool? cliServiceMode;
+        bool validateConfigOnly;
         string[] hostArgs;
         try
         {
-            (cliServiceMode, hostArgs) = ParseServiceModeArgument(args);
+            (cliServiceMode, validateConfigOnly, hostArgs) = ParseCliArguments(args);
         }
         catch (ArgumentException ex)
         {
@@ -148,6 +150,15 @@ public static class FeedbackWorkerHost
         {
             writeError("Mailer.Feedback.Worker requires RuntimeMode=Remote when LiveProviderRouteEnabled=true.");
             return 2;
+        }
+
+        if (validateConfigOnly)
+        {
+            writeOut(
+                $"Mailer.Feedback.Worker validated configuration for {options.Region} ({options.TenantId}/{options.AppId}/{options.StreamId}) " +
+                $"in {options.RuntimeMode} mode; exiting before constructing SQS, database, or Generic Host instances ({ValidateConfigOnlyFlag}). " +
+                "Successful validation does not imply live connectivity.");
+            return 0;
         }
 
         if (serviceModeRequested)
@@ -257,9 +268,10 @@ public static class FeedbackWorkerHost
         return values;
     }
 
-    private static (bool? ServiceMode, string[] FilteredArgs) ParseServiceModeArgument(string[] args)
+    private static (bool? ServiceMode, bool ValidateConfigOnly, string[] FilteredArgs) ParseCliArguments(string[] args)
     {
         bool? serviceMode = null;
+        bool validateConfigOnly = false;
         var filtered = new List<string>(args.Length);
 
         foreach (string arg in args)
@@ -282,10 +294,26 @@ public static class FeedbackWorkerHost
                 continue;
             }
 
+            if (string.Equals(arg, ValidateConfigOnlyFlag, StringComparison.OrdinalIgnoreCase))
+            {
+                if (validateConfigOnly)
+                {
+                    throw new ArgumentException($"{ValidateConfigOnlyFlag} cannot be specified more than once.");
+                }
+
+                validateConfigOnly = true;
+                continue;
+            }
+
+            if (arg.StartsWith(ValidateConfigOnlyFlag + "=", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException($"{ValidateConfigOnlyFlag} does not accept a value.");
+            }
+
             filtered.Add(arg);
         }
 
-        return (serviceMode, filtered.ToArray());
+        return (serviceMode, validateConfigOnly, filtered.ToArray());
     }
 
     private static bool ParseOptionalBool(IReadOnlyDictionary<string, string?> settings, string key)

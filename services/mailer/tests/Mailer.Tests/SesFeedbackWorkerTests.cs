@@ -1520,6 +1520,248 @@ public sealed class SesFeedbackWorkerTests_Host
         Assert.Equal(0, queue.AckAttempts);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FeedbackWorkerHost_ValidateConfigOnly_EnabledRemote_ValidatesAndExitsWithoutCreatingClientsOrGenericHost(bool windowsServiceMode)
+    {
+        var queueFactoryCalls = 0;
+        var persistenceFactoryCalls = 0;
+        var stdout = new List<string>();
+        var stderr = new List<string>();
+
+        const string secretPassword = "super-secret-db-password-mlr0326";
+        Dictionary<string, string?> env = CreateEnvironmentSettings(
+            runtimeMode: "Remote",
+            connectionString: $"Host=db.example.invalid;Database=mailer;Username=mailer;Password={secretPassword};SslMode=Require");
+        env["Mailer__Feedback__LiveProviderRouteEnabled"] = "true";
+
+        string[] args = windowsServiceMode
+            ? [FeedbackWorkerHost.ValidateConfigOnlyFlag, FeedbackWorkerHost.WindowsServiceFlag]
+            : [FeedbackWorkerHost.ValidateConfigOnlyFlag];
+
+        int exitCode = await FeedbackWorkerHost.RunAsync(
+            args,
+            _ =>
+            {
+                queueFactoryCalls++;
+                return new FakeHostQueue();
+            },
+            _ =>
+            {
+                persistenceFactoryCalls++;
+                return new FakeHostPersistence();
+            },
+            TimeProvider.System,
+            stdout.Add,
+            stderr.Add,
+            isWindowsPlatform: () => true,
+            isWindowsServiceProcess: () => false,
+            contentRootPath: Path.GetTempPath(),
+            environmentVariables: env,
+            cancellationToken: CancellationToken.None);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(stderr);
+        Assert.Equal(0, queueFactoryCalls);
+        Assert.Equal(0, persistenceFactoryCalls);
+        Assert.Contains(
+            stdout,
+            line => line.Contains("validated configuration", StringComparison.Ordinal) &&
+                    line.Contains("Successful validation does not imply live connectivity.", StringComparison.Ordinal));
+        Assert.DoesNotContain(stdout, line => line.Contains(secretPassword, StringComparison.Ordinal));
+        Assert.DoesNotContain(stdout, line => line.Contains("Host=db.example.invalid", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(FeedbackWorkerHost.ValidateConfigOnlyFlag, FeedbackWorkerHost.ValidateConfigOnlyFlag)]
+    [InlineData(FeedbackWorkerHost.ValidateConfigOnlyFlag, "--VALIDATE-CONFIG-ONLY")]
+    [InlineData("--validate-config-only=true", null)]
+    [InlineData("--validate-config-only=false", null)]
+    [InlineData("--validate-config-only=", null)]
+    public async Task FeedbackWorkerHost_ValidateConfigOnly_Rejects_Duplicate_And_Value_Forms_Before_Clients(string firstArg, string? secondArg)
+    {
+        string[] args = secondArg is null ? [firstArg] : [firstArg, secondArg];
+        var queueFactoryCalls = 0;
+        var persistenceFactoryCalls = 0;
+        var stdout = new List<string>();
+        var stderr = new List<string>();
+
+        Dictionary<string, string?> env = CreateEnvironmentSettings(
+            runtimeMode: "Remote",
+            connectionString: "Host=db.example.invalid;Database=mailer;Username=mailer;SslMode=Require");
+        env["Mailer__Feedback__LiveProviderRouteEnabled"] = "true";
+
+        int exitCode = await FeedbackWorkerHost.RunAsync(
+            args,
+            _ =>
+            {
+                queueFactoryCalls++;
+                return new FakeHostQueue();
+            },
+            _ =>
+            {
+                persistenceFactoryCalls++;
+                return new FakeHostPersistence();
+            },
+            TimeProvider.System,
+            stdout.Add,
+            stderr.Add,
+            isWindowsPlatform: () => true,
+            isWindowsServiceProcess: () => false,
+            contentRootPath: Path.GetTempPath(),
+            environmentVariables: env);
+
+        Assert.Equal(2, exitCode);
+        Assert.Empty(stdout);
+        Assert.NotEmpty(stderr);
+        Assert.Equal(0, queueFactoryCalls);
+        Assert.Equal(0, persistenceFactoryCalls);
+    }
+
+    [Fact]
+    public async Task FeedbackWorkerHost_ValidateConfigOnly_FailsClosed_On_InvalidInput_LiveEnabledLocal_And_UnsupportedPlatform()
+    {
+        var queueFactoryCalls = 0;
+        var persistenceFactoryCalls = 0;
+
+        Dictionary<string, string?> missingQueueEnv = CreateEnvironmentSettings(
+            runtimeMode: "Remote",
+            connectionString: "Host=db.example.invalid;Database=mailer;Username=mailer;SslMode=Require");
+        missingQueueEnv.Remove("Mailer__Feedback__QueueUrl");
+        missingQueueEnv["Mailer__Feedback__LiveProviderRouteEnabled"] = "true";
+
+        var invalidStderr = new List<string>();
+        int invalidExit = await FeedbackWorkerHost.RunAsync(
+            [FeedbackWorkerHost.ValidateConfigOnlyFlag],
+            _ =>
+            {
+                queueFactoryCalls++;
+                return new FakeHostQueue();
+            },
+            _ =>
+            {
+                persistenceFactoryCalls++;
+                return new FakeHostPersistence();
+            },
+            TimeProvider.System,
+            _ => { },
+            invalidStderr.Add,
+            isWindowsPlatform: () => true,
+            isWindowsServiceProcess: () => false,
+            contentRootPath: Path.GetTempPath(),
+            environmentVariables: missingQueueEnv);
+
+        Assert.Equal(2, invalidExit);
+        Assert.NotEmpty(invalidStderr);
+        Assert.Equal(0, queueFactoryCalls);
+        Assert.Equal(0, persistenceFactoryCalls);
+
+        Dictionary<string, string?> localEnabledEnv = CreateEnvironmentSettings(
+            runtimeMode: "Local",
+            connectionString: "Host=127.0.0.1;Database=mailer;Username=mailer;SslMode=Disable");
+        localEnabledEnv["Mailer__Feedback__LiveProviderRouteEnabled"] = "true";
+
+        var localStderr = new List<string>();
+        int localExit = await FeedbackWorkerHost.RunAsync(
+            [FeedbackWorkerHost.ValidateConfigOnlyFlag],
+            _ =>
+            {
+                queueFactoryCalls++;
+                return new FakeHostQueue();
+            },
+            _ =>
+            {
+                persistenceFactoryCalls++;
+                return new FakeHostPersistence();
+            },
+            TimeProvider.System,
+            _ => { },
+            localStderr.Add,
+            isWindowsPlatform: () => true,
+            isWindowsServiceProcess: () => false,
+            contentRootPath: Path.GetTempPath(),
+            environmentVariables: localEnabledEnv);
+
+        Assert.Equal(2, localExit);
+        Assert.Contains(localStderr, msg => msg.Contains("requires RuntimeMode=Remote", StringComparison.Ordinal));
+        Assert.Equal(0, queueFactoryCalls);
+        Assert.Equal(0, persistenceFactoryCalls);
+
+        Dictionary<string, string?> validRemoteEnv = CreateEnvironmentSettings(
+            runtimeMode: "Remote",
+            connectionString: "Host=db.example.invalid;Database=mailer;Username=mailer;SslMode=Require");
+        validRemoteEnv["Mailer__Feedback__LiveProviderRouteEnabled"] = "true";
+
+        var platformStderr = new List<string>();
+        int platformExit = await FeedbackWorkerHost.RunAsync(
+            [FeedbackWorkerHost.ValidateConfigOnlyFlag, FeedbackWorkerHost.WindowsServiceFlag],
+            _ =>
+            {
+                queueFactoryCalls++;
+                return new FakeHostQueue();
+            },
+            _ =>
+            {
+                persistenceFactoryCalls++;
+                return new FakeHostPersistence();
+            },
+            TimeProvider.System,
+            _ => { },
+            platformStderr.Add,
+            isWindowsPlatform: () => false,
+            isWindowsServiceProcess: () => false,
+            contentRootPath: Path.GetTempPath(),
+            environmentVariables: validRemoteEnv);
+
+        Assert.Equal(2, platformExit);
+        Assert.Contains(platformStderr, msg => msg.Contains("only supported on Windows", StringComparison.Ordinal));
+        Assert.Equal(0, queueFactoryCalls);
+        Assert.Equal(0, persistenceFactoryCalls);
+    }
+
+    [Fact]
+    public async Task FeedbackWorkerHost_ValidateConfigOnly_Preserves_DefaultOff_Safeguard()
+    {
+        var queueFactoryCalls = 0;
+        var persistenceFactoryCalls = 0;
+        var stdout = new List<string>();
+        var stderr = new List<string>();
+
+        Dictionary<string, string?> env = CreateEnvironmentSettings(
+            runtimeMode: "Remote",
+            connectionString: "Host=db.example.invalid;Database=mailer;Username=mailer;SslMode=Require");
+        env["Mailer__Feedback__LiveProviderRouteEnabled"] = "false";
+
+        int exitCode = await FeedbackWorkerHost.RunAsync(
+            [FeedbackWorkerHost.ValidateConfigOnlyFlag],
+            _ =>
+            {
+                queueFactoryCalls++;
+                return new FakeHostQueue();
+            },
+            _ =>
+            {
+                persistenceFactoryCalls++;
+                return new FakeHostPersistence();
+            },
+            TimeProvider.System,
+            stdout.Add,
+            stderr.Add,
+            isWindowsPlatform: () => true,
+            isWindowsServiceProcess: () => false,
+            contentRootPath: Path.GetTempPath(),
+            environmentVariables: env);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(stderr);
+        Assert.Equal(0, queueFactoryCalls);
+        Assert.Equal(0, persistenceFactoryCalls);
+        Assert.Contains(
+            stdout,
+            line => line.Contains("live provider route is disabled at release. Halting safely before creating AWS clients.", StringComparison.Ordinal));
+    }
+
     private static Dictionary<string, string?> CreateEnvironmentSettings(string runtimeMode, string connectionString) =>
         new(StringComparer.Ordinal)
         {
