@@ -7,6 +7,7 @@ using Mailer.Domain.Routing;
 using Mailer.Domain.Tenancy;
 using Mailer.Infrastructure;
 using Mailer.Ports;
+using Mailer.Transport.Fake;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Postgres = Mailer.Persistence.PostgreSql;
@@ -32,6 +33,7 @@ public sealed class ScopedOutboundDispatch
     private readonly PinnedDispatchPayloadReader _payloadReader;
     private readonly PostgresAttemptSubmitFence _submitFence;
     private readonly IDispatchAdmissionStore _admission;
+    private readonly Func<AttemptSnapshot, bool>? _snapshotGuard;
 
     public ScopedOutboundDispatch(
         IDbContextFactory<Postgres.MailerDbContext> contexts,
@@ -43,7 +45,8 @@ public sealed class ScopedOutboundDispatch
         RouteHealthService health,
         string handoffNamespace,
         string callbackNamespace,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null,
+        Func<AttemptSnapshot, bool>? snapshotGuard = null)
     {
         ArgumentNullException.ThrowIfNull(contexts);
         ArgumentNullException.ThrowIfNull(dataProtection);
@@ -81,6 +84,7 @@ public sealed class ScopedOutboundDispatch
         _handoffNamespace = handoffNamespace;
         _callbackNamespace = callbackNamespace;
         _clock = clock ?? TimeProvider.System;
+        _snapshotGuard = snapshotGuard;
 
         var renderReader = new ProtectedRenderSnapshotReader(contexts, dataProtection);
         _payloadReader = new PinnedDispatchPayloadReader(contexts, renderReader);
@@ -164,7 +168,9 @@ public sealed class ScopedOutboundDispatch
                 retryExpiresAt,
                 _clock),
             _scope,
-            _route);
+            _route,
+            _transport is FakeEmailTransport || string.Equals(_route.TransportKey, "fake", StringComparison.Ordinal),
+            _snapshotGuard);
 
         DispatchWorker worker = _submitFence.CreateGuardedWorker(
             snapshots,
@@ -208,13 +214,44 @@ public sealed class ScopedOutboundDispatch
         && string.Equals(candidate.InstanceId, trusted.InstanceId, StringComparison.Ordinal)
         && string.Equals(candidate.OptionsRef, trusted.OptionsRef, StringComparison.Ordinal)
         && string.Equals(candidate.SecretRef, trusted.SecretRef, StringComparison.Ordinal)
+        && candidate.Limits == trusted.Limits
         && candidate.IsEnabled == trusted.IsEnabled
         && candidate.Verification == trusted.Verification;
+
+    /// <summary>
+    /// Enforces the local fixture recipient restriction (.test or .invalid) before reservation.
+    /// </summary>
+    public static bool IsLocalFixtureRecipientAddress(string? address)
+    {
+        if (string.IsNullOrWhiteSpace(address))
+        {
+            return false;
+        }
+
+        string trimmed = address.Trim();
+        if (trimmed.Any(char.IsWhiteSpace) || trimmed.Any(char.IsControl)
+            || trimmed.Any(c => c is ',' or ';' or '<' or '>' or '"' or '\\'))
+        {
+            return false;
+        }
+
+        int at = trimmed.IndexOf('@');
+        if (at <= 0 || at != trimmed.LastIndexOf('@') || at == trimmed.Length - 1)
+        {
+            return false;
+        }
+
+        string domain = trimmed[(at + 1)..];
+        return domain.EndsWith(".invalid", StringComparison.OrdinalIgnoreCase)
+            || domain.EndsWith(".test", StringComparison.OrdinalIgnoreCase);
+    }
 
     private sealed class TrustedAttemptSnapshotStore(
         PinnedAttemptSnapshotStore inner,
         Scope trustedScope,
-        RouteVersion trustedRoute) : IAttemptSnapshotStore
+        RouteVersion trustedRoute,
+        bool enforceLocalFixtureRecipient,
+        Func<AttemptSnapshot, bool>? snapshotGuard) : IAttemptSnapshotStore
     {
         public async Task<AttemptSnapshot?> LoadAsync(Guid attemptId, CancellationToken cancellationToken = default)
         {
@@ -224,7 +261,20 @@ public sealed class ScopedOutboundDispatch
                 return null;
             }
 
-            if (snapshot.Scope != trustedScope || !RoutesMatch(snapshot.Route, trustedRoute))
+            if (snapshot.Scope != trustedScope
+                || !RoutesMatch(snapshot.Route, trustedRoute)
+                || !snapshot.Route.IsEnabled
+                || snapshot.Route.Verification != RouteVerificationState.Verified)
+            {
+                return null;
+            }
+
+            if (enforceLocalFixtureRecipient && !IsLocalFixtureRecipientAddress(snapshot.Recipient))
+            {
+                return null;
+            }
+
+            if (snapshotGuard is not null && !snapshotGuard(snapshot))
             {
                 return null;
             }
