@@ -189,7 +189,7 @@ function verifyReport(report) {
         for (const assertion of file.assertionResults) {
             requireCondition(record(assertion) && assertion.status === 'passed' &&
                 Array.isArray(assertion.failureMessages) && assertion.failureMessages.length === 0 &&
-                Array.isArray(assertion.ancestorTitles) && assertion.ancestorTitles.length > 0 &&
+                Array.isArray(assertion.ancestorTitles) &&
                 assertion.ancestorTitles.every(title => typeof title === 'string'),
                 'Invalid or nonpassing test assertion.');
             assertionCount += 1;
@@ -197,7 +197,9 @@ function verifyReport(report) {
                 prefixes.add(JSON.stringify(assertion.ancestorTitles.slice(0, depth)));
             }
         }
-        suiteCount += prefixes.size;
+        // Vitest's ancestorTitles describes nested describe suites only; the
+        // implicit file suite is counted separately even for direct tests.
+        suiteCount += 1 + prefixes.size;
     }
     requireCondition(assertionCount === report.numTotalTests,
         'Reported test total does not equal actual assertion count.');
