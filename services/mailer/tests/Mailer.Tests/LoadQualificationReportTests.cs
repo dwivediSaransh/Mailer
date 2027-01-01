@@ -52,6 +52,113 @@ public sealed class LoadQualificationReportTests : IDisposable
             $"Expected exit code {expectedExitCode}, got {exitCode}.\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
     }
 
+    [Theory]
+    [InlineData("sustained", 0.001, 1)]
+    [InlineData("burst", 0.001, 1)]
+    [InlineData("sustained", 1799.899, 1)]
+    [InlineData("sustained", 1799.9, 0)]
+    [InlineData("burst", 9.979, 1)]
+    [InlineData("burst", 9.98, 0)]
+    [InlineData("sustained", 1835.0, 0)]
+    [InlineData("sustained", 1835.001, 1)]
+    [InlineData("burst", 45.0, 0)]
+    [InlineData("burst", 45.001, 1)]
+    public async Task Validator_ChecksElapsedTimeAgainstLastScheduledSlotAndDrainBound(
+        string phaseName, double elapsedSeconds, int expectedExitCode)
+    {
+        var report = CreateValidReport();
+        ((Dictionary<string, object?>)report[phaseName]!)["ElapsedSeconds"] = elapsedSeconds;
+
+        var (exitCode, stdout, stderr) = await InvokeValidatorAsync(report, processExitCode: 0);
+
+        Assert.True(exitCode == expectedExitCode,
+            $"Expected exit code {expectedExitCode}, got {exitCode}.\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+        if (expectedExitCode != 0)
+            Assert.Contains("ElapsedSeconds", stderr, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("sustained", 0, 1)]
+    [InlineData("burst", 0, 1)]
+    [InlineData("sustained", 33, 1)]
+    [InlineData("burst", 33, 1)]
+    [InlineData("sustained", 1, 0)]
+    [InlineData("burst", 32, 0)]
+    public async Task Validator_ChecksPeakInFlightAgainstGeneratorCapacity(
+        string phaseName, int peakInFlight, int expectedExitCode)
+    {
+        var report = CreateValidReport();
+        ((Dictionary<string, object?>)report[phaseName]!)["PeakInFlight"] = peakInFlight;
+
+        var (exitCode, stdout, stderr) = await InvokeValidatorAsync(report, processExitCode: 0);
+
+        Assert.True(exitCode == expectedExitCode,
+            $"Expected exit code {expectedExitCode}, got {exitCode}.\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+        if (expectedExitCode != 0)
+            Assert.Contains("PeakInFlight", stderr, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("sustained", 0.0, 1)]
+    [InlineData("sustained", 99.9, 1)]
+    [InlineData("sustained", 100.0, 0)]
+    [InlineData("sustained", 199.999, 0)]
+    [InlineData("sustained", 200.0, 1)]
+    [InlineData("sustained", 200.001, 1)]
+    [InlineData("burst", 0.0, 1)]
+    [InlineData("burst", 19.9, 1)]
+    [InlineData("burst", 20.0, 0)]
+    [InlineData("burst", 39.999, 0)]
+    [InlineData("burst", 40.0, 1)]
+    [InlineData("burst", 40.001, 1)]
+    public async Task Validator_ChecksLongestSchedulingGapAgainstZeroMissSlotBounds(
+        string phaseName, double gap, int expectedExitCode)
+    {
+        var report = CreateValidReport();
+        ((Dictionary<string, object?>)report[phaseName]!)["LongestSchedulingGapMilliseconds"] = gap;
+
+        var (exitCode, stdout, stderr) = await InvokeValidatorAsync(report, processExitCode: 0);
+
+        Assert.True(exitCode == expectedExitCode,
+            $"Expected exit code {expectedExitCode}, got {exitCode}.\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+        if (expectedExitCode != 0)
+            Assert.Contains("LongestSchedulingGapMilliseconds", stderr, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("sustained", 10.001)]
+    [InlineData("sustained", 9.999)]
+    [InlineData("burst", 50.001)]
+    [InlineData("burst", 49.999)]
+    public async Task Validator_RejectsInexactObservedRate(string phaseName, double observedRate)
+    {
+        var report = CreateValidReport();
+        ((Dictionary<string, object?>)report[phaseName]!)["ObservedPerSecond"] = observedRate;
+
+        var (exitCode, _, stderr) = await InvokeValidatorAsync(report, processExitCode: 0);
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("ObservedPerSecond", stderr, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Sent")]
+    [InlineData("Accepted")]
+    [InlineData("Offered")]
+    public async Task Validator_RejectsInconsistentPhaseCountsDespitePassedFlags(string counter)
+    {
+        var report = CreateValidReport();
+        var phase = (Dictionary<string, object?>)report["burst"]!;
+        phase[counter] = 499;
+        // A rate consistent with the fabricated Sent count cannot waive the count gate.
+        phase["ObservedPerSecond"] = Math.Round((int)phase["Sent"]! / 10d, 2);
+
+        var (exitCode, _, stderr) = await InvokeValidatorAsync(report, processExitCode: 0);
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains(counter, stderr, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Validator_RejectsShortSmokeEvenWhenReportSaysPassed()
     {
@@ -244,7 +351,7 @@ public sealed class LoadQualificationReportTests : IDisposable
             ["ObservedPerSecond"] = Math.Round(sent / (double)seconds, 2),
             ["ElapsedSeconds"] = seconds - 0.02,
             ["P95Milliseconds"] = p95,
-            ["LongestSchedulingGapMilliseconds"] = 102.5,
+            ["LongestSchedulingGapMilliseconds"] = 1000d / rate + 2.5,
             ["Interrupted"] = false,
             ["Failures"] = new Dictionary<string, int>(),
             ["Passed"] = true

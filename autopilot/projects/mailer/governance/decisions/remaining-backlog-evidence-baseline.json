@@ -23,6 +23,51 @@
         "MLR-0268",
         "MLR-0271"
       ]
+    },
+    "MLR-0245": {
+      "prepares": "MLR-0245",
+      "exactFiles": [
+        "autopilot/projects/mailer/backend/architecture/CompatibilityResearch.md"
+      ],
+      "dependencies": [
+        "MLR-0216",
+        "MLR-0094"
+      ]
+    },
+    "MLR-0322": {
+      "prepares": "MLR-0122",
+      "exactFiles": [
+        "autopilot/projects/mailer/backend/evidence/VisionScanDnsPreflight.md"
+      ],
+      "dependencies": [
+        "MLR-0005",
+        "MLR-0115",
+        "MLR-0120"
+      ]
+    },
+    "MLR-0323": {
+      "prepares": "MLR-0141",
+      "exactFiles": [
+        "autopilot/projects/mailer/backend/integrations/BrandOnboardingChecklistDraft.md"
+      ],
+      "dependencies": [
+        "MLR-0094",
+        "MLR-0109",
+        "MLR-0120",
+        "MLR-0199"
+      ]
+    },
+    "MLR-0324": {
+      "prepares": "MLR-0209",
+      "exactFiles": [
+        "autopilot/projects/mailer/backend/evidence/LocalPortalSupportRehearsal.md"
+      ],
+      "dependencies": [
+        "MLR-0205",
+        "MLR-0206",
+        "MLR-0207",
+        "MLR-0208"
+      ]
     }
   },
   "reconciliation": "Public excerpt of the prior local decision. Only the completed scopes included in this reconciliation are listed."
