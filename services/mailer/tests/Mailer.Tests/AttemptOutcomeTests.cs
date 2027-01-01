@@ -181,6 +181,7 @@ public sealed class AttemptOutcomeTests : IClassFixture<AttemptLeaseFixture>, IA
         Assert.False(transition.Quarantined);
         Assert.False(transition.ReauthorizationAllowed);
         Assert.NotNull(transition.Evidence);
+        Assert.Equal("receipt-1", transition.NewlyRecordedTransportReceiptId);
         Assert.Equal(App.PersistedAttemptOutcome.AcceptedByTransport, transition.Evidence!.Outcome);
         Assert.Equal(claimed.Lease.Fence, transition.Evidence.Fence);
         Assert.Equal("worker-1", transition.Evidence.LeaseOwner);
@@ -240,6 +241,7 @@ public sealed class AttemptOutcomeTests : IClassFixture<AttemptLeaseFixture>, IA
         Assert.False(duplicate.ReauthorizationAllowed);
         Assert.NotNull(duplicate.Evidence);
         Assert.Equal(App.PersistedAttemptOutcome.Unknown, duplicate.Evidence!.Outcome);
+        Assert.Null(duplicate.NewlyRecordedTransportReceiptId);
         Assert.Contains("already terminal", duplicate.Reason, StringComparison.OrdinalIgnoreCase);
 
         Assert.Equal(1, await ScalarAsync(
@@ -475,5 +477,214 @@ public sealed class AttemptOutcomeTests : IClassFixture<AttemptLeaseFixture>, IA
                 Now,
                 (Persist.PersistedAttemptOutcome)99,
                 Accepted())));
+    }
+}
+
+/// <summary>
+/// Pure in-memory receipt propagation tests for <see cref="App.AttemptOutcomeService"/>.
+/// No database and no transport are used.
+/// </summary>
+public sealed class AttemptOutcomeReceiptTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 21, 9, 0, 0, TimeSpan.Zero);
+
+    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private sealed class StubOutcomeStore(App.AttemptOutcomeWriteResult result) : App.IAttemptOutcomeStore
+    {
+        public Task<App.AttemptOutcomeWriteResult> RecordOutcomeAsync(
+            App.AttemptOutcomeWriteRequest request,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(result);
+    }
+
+    private static SubmissionResult Accepted(string receipt = "receipt-new-1") => new()
+    {
+        Outcome = SubmissionOutcome.AcceptedByTransport,
+        TransportInstanceId = "transport-1",
+        TransportReceiptId = receipt,
+        PhaseEvidence = "handoff"
+    };
+
+    private static SubmissionResult Unknown() => new()
+    {
+        Outcome = SubmissionOutcome.Unknown,
+        TransportInstanceId = "transport-1",
+        PhaseEvidence = "timeout-after-submit"
+    };
+
+    private static App.AttemptOutcomeObservation Observation(
+        Guid attemptId,
+        long fence,
+        SubmissionResult result) =>
+        new(attemptId, fence, "worker-1", Now, 1, result, ResendAuthorized: false, Now.AddHours(1));
+
+    private static App.PersistedAttemptEvidence Evidence(
+        Guid attemptId,
+        long fence,
+        App.PersistedAttemptOutcome outcome) =>
+        new(attemptId, outcome, fence, "worker-1", Now, Now.AddSeconds(30), Now);
+
+    [Fact]
+    public async Task New_accepted_evidence_surfaces_the_opaque_receipt()
+    {
+        var attemptId = Guid.NewGuid();
+        var observation = Observation(attemptId, fence: 3, Accepted("opaque-receipt-123"));
+        var write = new App.AttemptOutcomeWriteResult(
+            App.AttemptOutcomeWriteStatus.Recorded,
+            attemptId,
+            null,
+            Evidence(attemptId, fence: 3, App.PersistedAttemptOutcome.AcceptedByTransport));
+
+        Assert.Equal(
+            "opaque-receipt-123",
+            App.AttemptOutcomeService.ResolveNewlyRecordedTransportReceiptId(observation, write));
+
+        var transition = await App.AttemptOutcomeService.ApplyAsync(
+            observation,
+            new StubOutcomeStore(write),
+            new FixedTimeProvider(Now),
+            new Random(1));
+
+        Assert.Equal(App.AttemptTransitionKind.PersistAccepted, transition.Kind);
+        Assert.Equal("opaque-receipt-123", transition.NewlyRecordedTransportReceiptId);
+    }
+
+    [Fact]
+    public async Task Already_recorded_accepted_and_unknown_do_not_surface_receipt()
+    {
+        var attemptId = Guid.NewGuid();
+        var observation = Observation(attemptId, fence: 2, Accepted("replay-receipt"));
+
+        var existingAccepted = new App.AttemptOutcomeWriteResult(
+            App.AttemptOutcomeWriteStatus.AlreadyRecorded,
+            attemptId,
+            "already terminal",
+            Evidence(attemptId, fence: 2, App.PersistedAttemptOutcome.AcceptedByTransport));
+
+        Assert.Null(App.AttemptOutcomeService.ResolveNewlyRecordedTransportReceiptId(observation, existingAccepted));
+
+        var acceptedTransition = await App.AttemptOutcomeService.ApplyAsync(
+            observation,
+            new StubOutcomeStore(existingAccepted),
+            new FixedTimeProvider(Now),
+            new Random(1));
+
+        Assert.Equal(App.AttemptTransitionKind.PersistAccepted, acceptedTransition.Kind);
+        Assert.Null(acceptedTransition.NewlyRecordedTransportReceiptId);
+
+        var existingUnknown = new App.AttemptOutcomeWriteResult(
+            App.AttemptOutcomeWriteStatus.AlreadyRecorded,
+            attemptId,
+            "already terminal",
+            Evidence(attemptId, fence: 2, App.PersistedAttemptOutcome.Unknown));
+
+        Assert.Null(App.AttemptOutcomeService.ResolveNewlyRecordedTransportReceiptId(observation, existingUnknown));
+
+        var unknownTransition = await App.AttemptOutcomeService.ApplyAsync(
+            observation,
+            new StubOutcomeStore(existingUnknown),
+            new FixedTimeProvider(Now),
+            new Random(1));
+
+        Assert.Equal(App.AttemptTransitionKind.PersistUnknown, unknownTransition.Kind);
+        Assert.Null(unknownTransition.NewlyRecordedTransportReceiptId);
+    }
+
+    [Fact]
+    public async Task Fence_or_attempt_id_mismatch_and_contradictory_outcome_do_not_surface_receipt()
+    {
+        var attemptId = Guid.NewGuid();
+        var otherAttemptId = Guid.NewGuid();
+        var observation = Observation(attemptId, fence: 4, Accepted("receipt-4"));
+
+        var fenceMismatch = new App.AttemptOutcomeWriteResult(
+            App.AttemptOutcomeWriteStatus.Recorded,
+            attemptId,
+            null,
+            Evidence(attemptId, fence: 5, App.PersistedAttemptOutcome.AcceptedByTransport));
+
+        Assert.Null(App.AttemptOutcomeService.ResolveNewlyRecordedTransportReceiptId(observation, fenceMismatch));
+
+        var resultIdMismatch = new App.AttemptOutcomeWriteResult(
+            App.AttemptOutcomeWriteStatus.Recorded,
+            otherAttemptId,
+            null,
+            Evidence(attemptId, fence: 4, App.PersistedAttemptOutcome.AcceptedByTransport));
+
+        Assert.Null(App.AttemptOutcomeService.ResolveNewlyRecordedTransportReceiptId(observation, resultIdMismatch));
+
+        var evidenceIdMismatch = new App.AttemptOutcomeWriteResult(
+            App.AttemptOutcomeWriteStatus.Recorded,
+            attemptId,
+            null,
+            Evidence(otherAttemptId, fence: 4, App.PersistedAttemptOutcome.AcceptedByTransport));
+
+        Assert.Null(App.AttemptOutcomeService.ResolveNewlyRecordedTransportReceiptId(observation, evidenceIdMismatch));
+
+        var contradictoryOutcome = new App.AttemptOutcomeWriteResult(
+            App.AttemptOutcomeWriteStatus.Recorded,
+            attemptId,
+            null,
+            Evidence(attemptId, fence: 4, App.PersistedAttemptOutcome.Unknown));
+
+        Assert.Null(App.AttemptOutcomeService.ResolveNewlyRecordedTransportReceiptId(observation, contradictoryOutcome));
+
+        var applied = await App.AttemptOutcomeService.ApplyAsync(
+            observation,
+            new StubOutcomeStore(contradictoryOutcome),
+            new FixedTimeProvider(Now),
+            new Random(1));
+
+        Assert.Equal(App.AttemptTransitionKind.PersistUnknown, applied.Kind);
+        Assert.Null(applied.NewlyRecordedTransportReceiptId);
+    }
+
+    [Theory]
+    [InlineData(App.AttemptOutcomeWriteStatus.LeaseLost)]
+    [InlineData(App.AttemptOutcomeWriteStatus.Rejected)]
+    [InlineData(App.AttemptOutcomeWriteStatus.Recorded)]
+    public async Task Write_failure_or_missing_evidence_does_not_surface_receipt(App.AttemptOutcomeWriteStatus status)
+    {
+        var attemptId = Guid.NewGuid();
+        var observation = Observation(attemptId, fence: 1, Accepted("receipt-fail"));
+        var write = new App.AttemptOutcomeWriteResult(status, attemptId, "write failed", Evidence: null);
+
+        Assert.Null(App.AttemptOutcomeService.ResolveNewlyRecordedTransportReceiptId(observation, write));
+
+        var transition = await App.AttemptOutcomeService.ApplyAsync(
+            observation,
+            new StubOutcomeStore(write),
+            new FixedTimeProvider(Now),
+            new Random(1));
+
+        Assert.Equal(App.AttemptTransitionKind.Rejected, transition.Kind);
+        Assert.Null(transition.NewlyRecordedTransportReceiptId);
+    }
+
+    [Fact]
+    public async Task Ambiguous_unknown_outcome_never_surfaces_receipt()
+    {
+        var attemptId = Guid.NewGuid();
+        var observation = Observation(attemptId, fence: 1, Unknown());
+        var write = new App.AttemptOutcomeWriteResult(
+            App.AttemptOutcomeWriteStatus.Recorded,
+            attemptId,
+            null,
+            Evidence(attemptId, fence: 1, App.PersistedAttemptOutcome.Unknown));
+
+        Assert.Null(App.AttemptOutcomeService.ResolveNewlyRecordedTransportReceiptId(observation, write));
+
+        var transition = await App.AttemptOutcomeService.ApplyAsync(
+            observation,
+            new StubOutcomeStore(write),
+            new FixedTimeProvider(Now),
+            new Random(1));
+
+        Assert.Equal(App.AttemptTransitionKind.PersistUnknown, transition.Kind);
+        Assert.Null(transition.NewlyRecordedTransportReceiptId);
     }
 }
