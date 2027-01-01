@@ -9,6 +9,16 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <Target Name="ExcludeAspNetCorePublicProgramGenerator" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <Analyzer Remove="@(Analyzer)" Condition="'%(Filename)' == 'Microsoft.AspNetCore.App.SourceGenerators'" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
     <ProjectReference Include="../Mailer.Application/Mailer.Application.csproj" />
     <ProjectReference Include="../Mailer.Contracts/Mailer.Contracts.csproj" />
     <ProjectReference Include="../Mailer.Persistence.PostgreSql/Mailer.Persistence.PostgreSql.csproj" />
