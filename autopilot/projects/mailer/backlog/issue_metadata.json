@@ -6726,5 +6726,46 @@
     "testCommand": "Use the existing isolated OutboxRouteStoreTests PostgreSQL fixture. Verify exact persisted inputs, including the original content hash, and rejection of absent pins, foreign tenant, app and stream, mismatched route and expired rows. Verify that supplying an alternate route cannot return the pinned inputs, reads leave the pin and outbox state untouched, and cancellation propagates. Run all OutboxRouteStoreTests and ScopedOutboxRelayTests and build Mailer.sln on SDK 11.0.101.",
     "lastParentUnit": false,
     "operatorOnly": false
+  },
+  "MLR-0332": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Worker/Hosting/PinnedDispatchPayloadReader.cs",
+      "services/mailer/tests/Mailer.Tests/ScopedOutboxRelayTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W2",
+    "roleId": "A03",
+    "estimatedMinutes": 60,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0332.md",
+    "testCommand": "Extend the existing ScopedOutboxRelayTests isolated PostgreSQL fixture and its recording queue. Seed writer-format ciphertext with an ephemeral dedicated protector. Prove that the relay-produced logical attempt and confirmed route yield the pinned sender, recipient, and original frozen message; a different broker ID cannot redirect lookup. Prove that a malformed or expired lease, a different tenant/application/stream, wrong route, missing pin, missing protected payload, and foreign-message ciphertext cannot yield a pair. Verify cancellation and no state changes or sends. Run ScopedOutboxRelayTests, ProtectedRenderSnapshotReaderTests and OutboxRouteStoreTests plus Mailer.sln build on SDK 11.0.101. Run diff and redacted staged secret scan, then require native independent exact-revision review.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0333": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Worker/Hosting/PinnedAttemptSnapshotStore.cs",
+      "services/mailer/src/Mailer.Worker/Mailer.Worker.csproj",
+      "services/mailer/tests/Mailer.Tests/ScopedOutboxRelayTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W2",
+    "roleId": "A03",
+    "estimatedMinutes": 60,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0333.md",
+    "testCommand": "Exercise the adapter in the existing scoped relay PostgreSQL fixture with the protected reader, persisted verified route and a fake IEmailTransport through DispatchWorker.RunOnceAsync. Assert one fake submission only after final admission, with the exact pinned recipient, rendered content, approved MIME From header, pinned SenderIdentityId, message identity and route; verify MIME bytes and SHA-256 are stable for identical immutable inputs. Cover wrong attempt, scope, sender, route/options reference, template/version/hash, missing or expired pin or render, unusable route, invalid header, oversized MIME and cancellation. Prove invalid binding never reaches the transport and leave queue acknowledgement untouched. Run ScopedOutboxRelayTests, ProtectedRenderSnapshotReaderTests, OutboxRouteStoreTests with the reviewed disposable PostgreSQL fixture, focused MimeComposer and DispatchWorker tests, ArchitectureDependencyTests, and Mailer.sln build on SDK 11.0.101. Run scoped diff check, redacted staged secret scan and native independent exact-revision review.",
+    "lastParentUnit": false,
+    "operatorOnly": false
   }
 }

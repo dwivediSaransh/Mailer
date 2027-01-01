@@ -1,7 +1,7 @@
 # Epic backlog manifest
 
 Canonical source: `MASTER_ISSUES.csv`
-Story membership SHA-256: `a4ee9073edf743f5e32a1ddffc550340df98aa311df16e0d2d62f704a9a613ce`
+Story membership SHA-256: `8327f29e97b9900234b2fcf7c883a9d4239957a6e81c354c0f1e48ccb89a79ee`
 
 | Epic | Source | Total | Done | Done Candidate | Remaining |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -10,7 +10,7 @@ Story membership SHA-256: `a4ee9073edf743f5e32a1ddffc550340df98aa311df16e0d2d62f
 | 02 Tenancy & core | Master CSV (`02-tenancy-core`) | 36 | 36 | 0 | 0 |
 | 03 Dispatch | Master CSV (`03-dispatch`) | 27 | 27 | 0 | 0 |
 | 04 Deliverability & DNS | Master CSV (`04-deliverability-dns`) | 2 | 2 | 0 | 0 |
-| 04 Provider readiness | Master CSV (`04-provider-readiness`) | 21 | 15 | 0 | 6 |
+| 04 Provider readiness | Master CSV (`04-provider-readiness`) | 23 | 17 | 0 | 6 |
 | 05 Feedback & trust | Master CSV (`05-feedback-trust`) | 28 | 28 | 0 | 0 |
 | 06 Content & SDK | Master CSV (`06-content-sdk`) | 18 | 17 | 0 | 1 |
 | 07 Operations | Master CSV (`07-operations`) | 19 | 18 | 0 | 1 |
