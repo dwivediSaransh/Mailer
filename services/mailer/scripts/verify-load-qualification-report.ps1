@@ -195,6 +195,11 @@ function Validate-Phase {
     # The generator accounts for each slot gap (including time to the first slot).
     # The largest of Offered gaps cannot be less than their minimum possible average.
     $minimumSchedulingGapMilliseconds = $lastSlotMilliseconds / [double]$expectedOffered
+    # Zero scheduler misses also prove each elapsed slot time e_i is in
+    # [i*interval, (i+1)*interval). Consecutive gaps must be strictly less
+    # than 2*interval (the first is less than one interval). The generator
+    # reports the unrounded maximum gap, so equality is not a passing case.
+    $exclusiveMaximumSchedulingGapMilliseconds = 2 * $slotIntervalMilliseconds
     $maximumInFlight = 32 # MeasurePhaseAsync's maxInFlight in local-load.ps1
     [long]$offered = 0
     if (-not (Try-GetExactInt64 -Value (Get-ObjectProperty -Object $Phase -Name 'Offered').Value -Result ([ref]$offered))) {
@@ -268,8 +273,8 @@ function Validate-Phase {
     [double]$maxGap = 0
     if (-not (Try-GetFiniteDouble -Value (Get-ObjectProperty -Object $Phase -Name 'LongestSchedulingGapMilliseconds').Value -Result ([ref]$maxGap))) {
         $MalformedErrors.Add("Phase '$ExpectedName' LongestSchedulingGapMilliseconds must be a finite number.")
-    } elseif ($maxGap -lt $minimumSchedulingGapMilliseconds -or $maxGap -gt 5000.0) {
-        $ValidationErrors.Add("Phase '$ExpectedName' LongestSchedulingGapMilliseconds must be in [$minimumSchedulingGapMilliseconds, 5000], got $maxGap.")
+    } elseif ($maxGap -lt $minimumSchedulingGapMilliseconds -or $maxGap -ge $exclusiveMaximumSchedulingGapMilliseconds -or $maxGap -gt 5000.0) {
+        $ValidationErrors.Add("Phase '$ExpectedName' LongestSchedulingGapMilliseconds must be in [$minimumSchedulingGapMilliseconds, $exclusiveMaximumSchedulingGapMilliseconds) and at most 5000, got $maxGap.")
     }
 
     [double]$elapsed = 0
