@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "gate": "MAILER_LOCAL_EXTERNAL_BASELINE",
+  "recordedAtUtc": "2026-12-31T04:58:04.885113+00:00",
+  "authorizedBy": "repository owner in this conversation",
+  "authorization": "Move the 52 remaining backlog stories to To Do and use completed external dependencies as the baseline for Gemini.",
+  "statusSemantics": "To Do schedules work. Native admission also requires approved exact scope, a source-bound planning review, Done prerequisites, open entry gates and an available reservation.",
+  "scope": "Use the existing local workflow, synthetic data and isolated fixtures. Keep independent matching-commit review. No provider or account mutations, DNS writes, production configuration, credentials, production data, publishing, migration on a shared host or live email. Read only already authorized evidence and public documentation or DNS. Keep unresolved release and owner decisions explicit.",
+  "localScopes": {
+    "MLR-0321": {
+      "prepares": "MLR-0121",
+      "exactFiles": [
+        "services/mailer/src/Mailer.Feedback.Worker/Program.cs",
+        "services/mailer/src/Mailer.Feedback.Worker/FeedbackWorkerHost.cs",
+        "services/mailer/src/Mailer.Feedback.Worker/Mailer.Feedback.Worker.csproj",
+        "services/mailer/Directory.Packages.props",
+        "services/mailer/tests/Mailer.Tests/SesFeedbackWorkerTests.cs",
+        "services/mailer/tests/Mailer.Tests/ArchitectureDependencyTests.cs"
+      ],
+      "dependencies": [
+        "MLR-0267",
+        "MLR-0268",
+        "MLR-0271"
+      ]
+    }
+  },
+  "reconciliation": "Public excerpt of the prior local decision. Only the completed scopes included in this reconciliation are listed."
+}
