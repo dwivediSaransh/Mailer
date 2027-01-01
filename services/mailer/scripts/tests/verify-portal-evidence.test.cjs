@@ -54,7 +54,7 @@ function fixture(t) {
 }
 
 function validReport() {
-    const assertion = { status: 'passed', failureMessages: [], ancestorTitles: ['file.spec.ts', 'nested'] };
+    const assertion = { status: 'passed', failureMessages: [], ancestorTitles: ['nested'] };
     return {
         success: true, numTotalTests: 2, numPassedTests: 2, numFailedTests: 0,
         numPendingTests: 0, numTodoTests: 0, numTotalTestSuites: 2,
@@ -133,6 +133,32 @@ test('refuses an existing report path rather than deleting it', t => {
 
 test('accepts actual nested-suite Vitest count semantics', () => {
     assert.doesNotThrow(() => verifyReport(validReport()));
+});
+
+test('reconciles the real Vitest file-root and describe-only ancestor report shape', () => {
+    const assertionCounts = [6, 3, 2, 2, 2, 4];
+    const report = validReport();
+    report.numTotalTests = report.numPassedTests = 19;
+    report.numTotalTestSuites = report.numPassedTestSuites = 12;
+    report.testResults = assertionCounts.map((assertionCount, index) => ({
+        name: 'fixture-' + index + '.spec.ts',
+        status: 'passed', message: '',
+        assertionResults: Array.from({ length: assertionCount }, () => ({
+            status: 'passed', failureMessages: [], ancestorTitles: ['describe ' + index]
+        }))
+    }));
+    assert.doesNotThrow(() => verifyReport(report));
+    report.numTotalTestSuites = report.numPassedTestSuites = 6;
+    assert.throws(() => verifyReport(report), /suite total/);
+});
+
+test('direct tests with no describe ancestor still require one file suite', () => {
+    const report = validReport();
+    report.numTotalTestSuites = report.numPassedTestSuites = 1;
+    for (const assertion of report.testResults[0].assertionResults) assertion.ancestorTitles = [];
+    assert.doesNotThrow(() => verifyReport(report));
+    report.numTotalTestSuites = report.numPassedTestSuites = 2;
+    assert.throws(() => verifyReport(report), /suite total/);
 });
 
 test('rejects missing, invented, fractional, skipped and incomplete test counts', () => {
