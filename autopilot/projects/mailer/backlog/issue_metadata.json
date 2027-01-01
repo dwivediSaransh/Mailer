@@ -6583,5 +6583,64 @@
     "testCommand": "Verify each cited input against the pinned source or an attributable receipt. Run git diff --check and record exact checks and open acceptance items. Record frontend and backend commands, matching test counts and exit status.",
     "lastParentUnit": false,
     "operatorOnly": false
+  },
+  "MLR-0325": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_RELEASE_PREREQUISITES",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/scripts/verify-portal.ps1"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W5",
+    "roleId": "A10",
+    "estimatedMinutes": 60,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0325.md",
+    "testCommand": "Demonstrate nonzero with installed Node v24.14.0 and with a zero-exit command emitting no results. Run the real locked portal build and suite with a supported Node binary and capture the version, artifact and test counts.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0326": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_RELEASE_PREREQUISITES",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Feedback.Worker/FeedbackWorkerHost.cs",
+      "services/mailer/tests/Mailer.Tests/SesFeedbackWorkerTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W2",
+    "roleId": "A03",
+    "estimatedMinutes": 60,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0326.md",
+    "testCommand": "With SDK 11.0.101 run SesFeedbackWorkerTests and cover enabled Remote, invalid input, live-enabled Local, duplicate flags and proof of no client creation or host startup.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0327": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_RELEASE_PREREQUISITES",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/scripts/verify-load-qualification-report.ps1",
+      "services/mailer/tests/Mailer.Tests/LoadQualificationReportTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "SaaS readiness",
+    "roleId": "A08",
+    "estimatedMinutes": 60,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0327.md",
+    "testCommand": "Run focused SDK 11.0.101 tests invoking the actual validator against sample evidence with threshold boundaries, short smoke, interrupted or absent burst, bad exit status and persistence mismatch. Sample reports are never release evidence.",
+    "lastParentUnit": false,
+    "operatorOnly": false
   }
 }
