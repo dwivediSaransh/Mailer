@@ -6685,5 +6685,26 @@
     "testCommand": "Run the in-memory DispatchWorkerTests and focused pure receipt cases with SDK 11.0.101. Cover new accepted evidence, existing accepted and unknown evidence, fence or ID mismatch, write failure, ambiguous outcome and no second handoff. Build Mailer.sln.",
     "lastParentUnit": false,
     "operatorOnly": false
+  },
+  "MLR-0330": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_LOCAL_SNAPSHOT_READER_BASELINE",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Worker/Mailer.Worker.csproj",
+      "services/mailer/src/Mailer.Worker/Hosting/ProtectedRenderSnapshotReader.cs",
+      "services/mailer/tests/Mailer.Tests/ProtectedRenderSnapshotReaderTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W2",
+    "roleId": "A03",
+    "estimatedMinutes": 60,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0330.md",
+    "testCommand": "Use SDK 11.0.101, the existing isolated fixtures and an ephemeral dedicated protector. Prove matching writer-format bytes from the existing scoped store can be read and that foreign tenant, app, stream and message, wrong provider/reference, tampered or oversized payloads, missing or retention-removed rows, malformed protected JSON and cancellation are handled. Run ProtectedRenderSnapshotReaderTests and RenderSnapshotEnvelopeTests and build Mailer.sln.",
+    "lastParentUnit": false,
+    "operatorOnly": false
   }
 }
