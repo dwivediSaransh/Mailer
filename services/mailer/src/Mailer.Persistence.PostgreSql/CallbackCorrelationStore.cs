@@ -30,6 +30,11 @@ public sealed class CallbackCorrelationStore(
     public Task<CallbackWriteStatus> RecordHandoffAsync(DeliveryEvent handoff, CancellationToken cancellationToken = default) =>
         AppendAsync(handoff, isCallback: false, suppressionReason: null, cancellationToken);
 
+    internal Task<CallbackWriteStatus> MatchOrRecordHandoffInTransactionAsync(
+        DeliveryEvent handoff, bool replayOnly, CancellationToken cancellationToken) =>
+        AppendAsync(handoff, isCallback: false, suppressionReason: null, cancellationToken,
+            useExistingTransaction: true, replayOnly: replayOnly);
+
     public Task<CallbackWriteStatus> RecordCallbackAsync(DeliveryEvent callback, CancellationToken cancellationToken = default) =>
         AppendAsync(callback, isCallback: true, suppressionReason: null, cancellationToken);
 
@@ -43,7 +48,9 @@ public sealed class CallbackCorrelationStore(
         DeliveryEvent input,
         bool isCallback,
         SuppressionReason? suppressionReason,
-        CancellationToken token)
+        CancellationToken token,
+        bool useExistingTransaction = false,
+        bool replayOnly = false)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(context);
@@ -78,7 +85,10 @@ public sealed class CallbackCorrelationStore(
         try { DeliveryEventInvariants.Validate(fact); }
         catch (ArgumentException) { return CallbackWriteStatus.Rejected; }
 
-        await using var transaction = await context.Database.BeginTransactionAsync(token).ConfigureAwait(false);
+        await using var ownedTransaction = useExistingTransaction
+            ? null : await context.Database.BeginTransactionAsync(token).ConfigureAwait(false);
+        var transaction = ownedTransaction ?? context.Database.CurrentTransaction
+            ?? throw new InvalidOperationException("A caller-owned handoff transaction is required.");
         var connection = (NpgsqlConnection)context.Database.GetDbConnection();
         var sqlTransaction = (NpgsqlTransaction)transaction.GetDbTransaction();
 
@@ -132,6 +142,8 @@ public sealed class CallbackCorrelationStore(
         {
             return SameEvidence(original, fact) ? CallbackWriteStatus.Duplicate : CallbackWriteStatus.Conflict;
         }
+
+        if (replayOnly) return CallbackWriteStatus.Unmatched;
 
         // The existing global source-identity index arbitrates concurrent callbacks, including
         // collisions involving another attempt. Conflict does not rewrite the earlier evidence.
@@ -197,7 +209,8 @@ public sealed class CallbackCorrelationStore(
                 return CallbackWriteStatus.Rejected;
         }
 
-        await transaction.CommitAsync(token).ConfigureAwait(false);
+        if (ownedTransaction is not null)
+            await ownedTransaction.CommitAsync(token).ConfigureAwait(false);
         return resultStatus;
     }
 
