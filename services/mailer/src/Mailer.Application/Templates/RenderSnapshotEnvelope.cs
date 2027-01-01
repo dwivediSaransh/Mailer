@@ -33,6 +33,7 @@ public sealed class RenderSnapshotEnvelope
     {
         MaxDepth = 8,
         AllowTrailingCommas = false,
+        AllowDuplicateProperties = false,
         ReadCommentHandling = JsonCommentHandling.Disallow,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };

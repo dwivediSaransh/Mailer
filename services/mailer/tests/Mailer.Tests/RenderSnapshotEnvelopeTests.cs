@@ -119,6 +119,18 @@ public sealed class RenderSnapshotEnvelopeTests
     }
 
     [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Deserialize_RejectsDuplicateVersion(int duplicateVersion)
+    {
+        string legacyJson = Encoding.UTF8.GetString(SerializeLegacyV1(CreateSnapshot()));
+        string duplicateVersionJson = legacyJson.Insert(1, $"\"version\":{duplicateVersion},");
+
+        Assert.Throws<InvalidDataException>(() =>
+            RenderSnapshotEnvelope.Deserialize(Encoding.UTF8.GetBytes(duplicateVersionJson)));
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(2)]
     [InlineData(-1)]
