@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "gate": "MAILER_LOCAL_RELEASE_PREREQUISITES",
+  "recordedAtUtc": "2027-01-01T04:31:50.858657+00:00",
+  "authorization": "Owner request to unblock the existing Gemini scheduler under standing local coding authorization.",
+  "scope": "Use the existing checkout and isolated fixtures. No provider calls, DNS changes, live delivery, shared database changes, service installation, publication or deployment. The linked story retains its full approval and actual release evidence requirements.",
+  "stories": {
+    "MLR-0325": {
+      "parent": "MLR-0209",
+      "title": "Make the local Mailer portal build and test preflight fail closed",
+      "deps": [
+        "MLR-0208",
+        "MLR-0324"
+      ],
+      "files": [
+        "services/mailer/scripts/verify-portal.ps1"
+      ],
+      "work": "Add a local PowerShell verifier for the existing Angular portal. Resolve apps/mailer relative to the repository, enforce the engines.node range from package.json before launching Angular, use the lockfile and existing build and test tooling, and require evidence of a fresh build and a fresh machine-readable test result with tests passing and zero failures. Return nonzero for skipped or zero-test runs even when the tool exits successfully. Do not change application source, lockfiles, hosted CI, release settings or the machine-wide Node default.",
+      "checks": "Demonstrate nonzero with installed Node v24.14.0 and with a zero-exit command emitting no results. Run the real locked portal build and suite with a supported Node binary and capture the version, artifact and test counts."
+    },
+    "MLR-0326": {
+      "parent": "MLR-0121",
+      "title": "Add an offline configuration preflight for the SES feedback worker",
+      "deps": [
+        "MLR-0267",
+        "MLR-0268",
+        "MLR-0321"
+      ],
+      "files": [
+        "services/mailer/src/Mailer.Feedback.Worker/FeedbackWorkerHost.cs",
+        "services/mailer/tests/Mailer.Tests/SesFeedbackWorkerTests.cs"
+      ],
+      "work": "Add an explicit --validate-config-only argument to the feedback worker. Reuse the actual startup parser and operational mode constraints, including Remote when the live route is enabled. Return after validation but before constructing any SQS, database or Generic Host instance even for an enabled Remote route. Reject repeated or value forms of the new flag. Preserve the normal console and Windows Service behavior and default-off safeguards. Output no secrets. Successful validation does not imply live connectivity.",
+      "checks": "With SDK 11.0.101 run SesFeedbackWorkerTests and cover enabled Remote, invalid input, live-enabled Local, duplicate flags and proof of no client creation or host startup."
+    },
+    "MLR-0327": {
+      "parent": "MLR-0302",
+      "title": "Validate dedicated load reports against the Mailer acceptance criteria",
+      "deps": [
+        "MLR-0171",
+        "MLR-0172"
+      ],
+      "files": [
+        "services/mailer/scripts/verify-load-qualification-report.ps1",
+        "services/mailer/tests/Mailer.Tests/LoadQualificationReportTests.cs"
+      ],
+      "work": "Add an offline validator for a local-load.ps1 JSON result and original process exit code. Independently check the 1800-second 10/s sustained phase, the existing 10-second 50/s burst, p95 at most 300 ms in both phases, all offered requests sent and accepted, zero misses, interruption or failures, and all four persistence counters equal accepted plus the three warmups. Reject missing, malformed and inconsistent results. No new load test or change to the generator. State in command help that valid metrics alone cannot qualify a host or artifact.",
+      "checks": "Run focused SDK 11.0.101 tests invoking the actual validator against sample evidence with threshold boundaries, short smoke, interrupted or absent burst, bad exit status and persistence mismatch. Sample reports are never release evidence."
+    }
+  }
+}
