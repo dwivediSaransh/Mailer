@@ -92,6 +92,8 @@ public enum DispatchWorkerStatus
 /// was handed off and zero on every refusal. <see cref="Transition"/> is the typed transition the
 /// outcome service decided, and <see cref="Retry"/> is present only when that decision authorized
 /// a next attempt (never produced by this worker, which never grants resend authorization).
+/// <see cref="NewlyRecordedTransportReceiptId"/> is populated only when the current submission
+/// produced a new matching durable Accepted outcome.
 /// </summary>
 public sealed record DispatchWorkerResult(
     DispatchWorkerStatus Status,
@@ -102,7 +104,8 @@ public sealed record DispatchWorkerResult(
     int TransportCalls,
     AttemptTransitionKind? Transition = null,
     RetrySchedulePlan? Retry = null,
-    PersistedAttemptEvidence? Evidence = null)
+    PersistedAttemptEvidence? Evidence = null,
+    string? NewlyRecordedTransportReceiptId = null)
 {
     /// <summary>True when the transport was invoked at all.</summary>
     public bool TransportAttempted => TransportCalls > 0;
@@ -323,7 +326,8 @@ public sealed class DispatchWorker
                 transition.Reason,
                 calls,
                 AttemptTransitionKind.PersistAccepted,
-                Evidence: transition.Evidence),
+                Evidence: transition.Evidence,
+                NewlyRecordedTransportReceiptId: ResolveNewlyRecordedTransportReceiptId(transition, attemptId, lease)),
 
             AttemptTransitionKind.PersistUnknown => new DispatchWorkerResult(
                 DispatchWorkerStatus.Unknown,
@@ -372,6 +376,27 @@ public sealed class DispatchWorker
                 calls,
                 AttemptTransitionKind.Rejected),
         };
+    }
+
+    private static string? ResolveNewlyRecordedTransportReceiptId(
+        AttemptOutcomeTransition transition,
+        Guid attemptId,
+        AttemptLeaseSnapshot lease)
+    {
+        if (string.IsNullOrWhiteSpace(transition.NewlyRecordedTransportReceiptId)
+            || transition.AttemptId != attemptId
+            || transition.Fence != lease.Fence
+            || transition.Evidence is null
+            || transition.Evidence.Outcome != PersistedAttemptOutcome.AcceptedByTransport
+            || transition.Evidence.AttemptId != attemptId
+            || transition.Evidence.Fence != lease.Fence
+            || transition.Result.Outcome != SubmissionOutcome.AcceptedByTransport
+            || !string.Equals(transition.Result.TransportReceiptId, transition.NewlyRecordedTransportReceiptId, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        return transition.NewlyRecordedTransportReceiptId;
     }
 
     private static DispatchWorkerResult Rejected(DispatchWorkItem item, string reason) =>

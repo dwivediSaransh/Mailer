@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text.Json;
 using Mailer.Application.Intake;
 using Mailer.Application.Templates;
 using Mailer.Domain.Tenancy;
@@ -14,7 +13,6 @@ internal sealed class PostgresIntakeSnapshotWriter(MailerDbContext context, IDat
 {
     private const string ProviderKey = "mailer-render-snapshots";
     private const string ProtectionVersion = "mailer/render-snapshot/v1";
-    private const int MaxEnvelopeBytes = 6 * IntakeLimits.DefaultMaxComposedMessageBytes + 4096;
 
     private readonly RetentionStore _retention = new(context);
 
@@ -43,29 +41,11 @@ internal sealed class PostgresIntakeSnapshotWriter(MailerDbContext context, IDat
         rendered.Verify();
         var protector = provider.CreateProtector(ProtectionVersion, scope.Tenant.Value, scope.App.Value, scope.Stream.Value,
             messageId.ToString("N"));
-        byte[] plaintext = JsonSerializer.SerializeToUtf8Bytes(new
-        {
-            version = 1,
-            templateId = rendered.Template.Template.TemplateId,
-            templateVersion = rendered.Template.Version,
-            templateContentHash = rendered.Template.ContentHash,
-            schemaFingerprint = rendered.SchemaFingerprint,
-            variablesHash = rendered.VariablesHash,
-            plainText = rendered.PlainText,
-            html = rendered.HtmlText,
-            plainSha256 = rendered.PlainSha256,
-            htmlSha256 = rendered.HtmlSha256,
-            frozenAt = rendered.FrozenAt
-        });
+        byte[] plaintext = RenderSnapshotEnvelope.Serialize(rendered);
 
         byte[] ciphertext;
         try
         {
-            if (plaintext.Length > MaxEnvelopeBytes)
-            {
-                throw new InvalidOperationException("The serialized snapshot exceeds the local protection limit.");
-            }
-
             ciphertext = protector.Protect(plaintext);
         }
         finally

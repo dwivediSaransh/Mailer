@@ -55,6 +55,8 @@ public sealed record AttemptOutcomeObservation(
 /// that the bounded schedule actually scheduled; every terminal transition is false. The
 /// <see cref="Evidence"/> is populated by <see cref="ApplyAsync"/> when the store confirms the
 /// durable row, so the caller can persist the transition without re-reading it.
+/// <see cref="NewlyRecordedTransportReceiptId"/> is populated only when the current observation
+/// actually produced a new matching durable Accepted outcome.
 /// </summary>
 public sealed record AttemptOutcomeTransition(
     AttemptTransitionKind Kind,
@@ -63,7 +65,8 @@ public sealed record AttemptOutcomeTransition(
     string Reason,
     SubmissionResult Result,
     RetrySchedulePlan? Retry = null,
-    PersistedAttemptEvidence? Evidence = null)
+    PersistedAttemptEvidence? Evidence = null,
+    string? NewlyRecordedTransportReceiptId = null)
 {
     /// <summary>True only when a concrete next attempt was scheduled under the cap and expiry window.</summary>
     public bool ReauthorizationAllowed => Kind == AttemptTransitionKind.Retry && Retry is not null && Retry.IsRetry;
@@ -314,7 +317,10 @@ public static class AttemptOutcomeService
                     Reason = write.Status == AttemptOutcomeWriteStatus.AlreadyRecorded
                         ? $"The attempt was already terminal as {write.Evidence.Outcome}; the new outcome was discarded and the durable row is unchanged."
                         : transition.Reason,
-                    Evidence = write.Evidence
+                    Evidence = write.Evidence,
+                    NewlyRecordedTransportReceiptId = transition.Kind == AttemptTransitionKind.PersistAccepted
+                        ? ResolveNewlyRecordedTransportReceiptId(observation, write)
+                        : null
                 },
 
             _ => transition with
@@ -323,9 +329,52 @@ public static class AttemptOutcomeService
                 Reason = write.Status == AttemptOutcomeWriteStatus.LeaseLost
                     ? $"The lease was fenced off ({write.Reason}); nothing was written and no reauthorization is allowed."
                     : $"The outcome was not persisted ({write.Reason}); nothing was written and no reauthorization is allowed.",
-                Evidence = null
+                Evidence = null,
+                NewlyRecordedTransportReceiptId = null
             }
         };
+    }
+
+    /// <summary>
+    /// Returns the opaque accepted transport receipt only when the current observation produced
+    /// a new matching durable Accepted outcome; replays, fence loss, Unknown, contradictory
+    /// evidence and failed writes return <see langword="null"/>.
+    /// </summary>
+    public static string? ResolveNewlyRecordedTransportReceiptId(
+        AttemptOutcomeObservation observation,
+        AttemptOutcomeWriteResult write)
+    {
+        ArgumentNullException.ThrowIfNull(observation);
+        ArgumentNullException.ThrowIfNull(write);
+
+        if (observation.AttemptId == Guid.Empty
+            || observation.Fence <= 0
+            || observation.ResendAuthorized)
+        {
+            return null;
+        }
+
+        if (observation.Result is null
+            || observation.Result.Outcome != SubmissionOutcome.AcceptedByTransport
+            || string.IsNullOrWhiteSpace(observation.Result.TransportReceiptId))
+        {
+            return null;
+        }
+
+        if (write.Status != AttemptOutcomeWriteStatus.Recorded || write.Evidence is null)
+        {
+            return null;
+        }
+
+        if (write.AttemptId != observation.AttemptId
+            || write.Evidence.AttemptId != observation.AttemptId
+            || write.Evidence.Fence != observation.Fence
+            || write.Evidence.Outcome != PersistedAttemptOutcome.AcceptedByTransport)
+        {
+            return null;
+        }
+
+        return observation.Result.TransportReceiptId;
     }
 
     private static AttemptOutcomeTransition PlanRetry(
