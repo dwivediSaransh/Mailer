@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Threading;
@@ -14,6 +15,7 @@ using Mailer.Domain.Tenancy;
 using Mailer.Infrastructure;
 using Mailer.Persistence.PostgreSql;
 using Mailer.Ports;
+using Mailer.Transport.Fake;
 using Mailer.Worker;
 using Mailer.Worker.Hosting;
 using Microsoft.AspNetCore.DataProtection;
@@ -65,6 +67,12 @@ public sealed class ScopedOutboxRelayTests(IntakeMigrationFixture fixture)
             """))
         {
             await fixture.ExecuteAsync(fixture.ReadMigration("026_attempt_submit_fence.sql"));
+        }
+
+        if (!await fixture.ScalarAsync<bool>("SELECT to_regclass('mailer_suppressions') IS NOT NULL"))
+        {
+            await fixture.ExecuteAsync(fixture.ReadMigration("008_suppression.sql"));
+            await fixture.ExecuteAsync(fixture.ReadMigration("017_suppression_mutations.sql"));
         }
 
         await fixture.ResetAsync();
@@ -787,6 +795,420 @@ public sealed class ScopedOutboxRelayTests(IntakeMigrationFixture fixture)
     }
 
     [Fact]
+    public async Task ScopedOutboundDispatchExecutesOneAdmittedPassAndSettlesTransactionally()
+    {
+        var setup = await SeedSnapshotAsync();
+        Guid id = Guid.ParseExact(setup.Lease.AttemptId, "N");
+        await using var routeCtx = fixture.CreateContext();
+        var route = Assert.IsType<RouteVersion>(await new RouteVersionStore(routeCtx).FindUsableAsync(Scope, SenderId, Route));
+
+        var clock = new DispatchClock(Now);
+        var transport = new CallbackTransport(_ => Task.FromResult(CreateTransportResult(SubmissionOutcome.AcceptedByTransport)));
+        var dispatch = new ScopedOutboundDispatch(
+            setup.Contexts,
+            setup.DataProtection,
+            Scope,
+            route,
+            transport,
+            new RoutePauseService(clock),
+            new RouteHealthService(clock),
+            "fixture-handoff",
+            "fixture-feedback",
+            clock);
+
+        var result = await dispatch.RunOnceAsync(
+            setup.Lease,
+            setup.Headers,
+            "outbound-worker-1",
+            Lease,
+            attemptNumber: 1,
+            retryExpiresAt: Now.AddMinutes(30));
+
+        Assert.Equal(DispatchWorkerStatus.Accepted, result.Status);
+        Assert.Equal(1, result.TransportCalls);
+        Assert.Equal("fixture-receipt", result.NewlyRecordedTransportReceiptId);
+        Assert.Equal(1, transport.Calls);
+        Assert.Equal((int)OutboxState.Sent, await StateAsync(id));
+        Assert.Equal(1L, await fixture.ScalarAsync<long>($"SELECT count(*) FROM mailer_delivery_events WHERE event_type = {(int)DeliveryEventType.AcceptedByTransport}"));
+        Assert.Single(setup.Queue.Requests);
+
+        await using var checkCtx = fixture.CreateContext();
+        var finalLease = Assert.IsType<AttemptLease>(await new AttemptLeaseStore(checkCtx).GetLeaseAsync(id));
+        Assert.True(finalLease.IsTerminal);
+        Assert.True(finalLease.IsSubmitFenced);
+
+        var second = await dispatch.RunOnceAsync(
+            setup.Lease,
+            setup.Headers,
+            "outbound-worker-2",
+            Lease,
+            attemptNumber: 1,
+            retryExpiresAt: Now.AddMinutes(30));
+
+        Assert.Equal(DispatchWorkerStatus.NotLeased, second.Status);
+        Assert.Equal(0, second.TransportCalls);
+        Assert.Equal(1, transport.Calls);
+    }
+
+    [Theory]
+    [InlineData("global", null, null, null, true)]
+    [InlineData("stream", "acme", "billing", "transactional", true)]
+    [InlineData("stream", "acme", "marketing", "transactional", false)]
+    [InlineData("stream", "acme", "billing", "alerts", false)]
+    [InlineData("stream", "globex", "billing", "transactional", false)]
+    public async Task ScopedOutboundDispatchEnforcesExactAndGlobalSuppressionBoundaries(
+        string scopeKind, string? tenant, string? app, string? stream, bool shouldBlock)
+    {
+        var setup = await SeedSnapshotAsync();
+        Guid id = Guid.ParseExact(setup.Lease.AttemptId, "N");
+        await using var routeCtx = fixture.CreateContext();
+        var route = Assert.IsType<RouteVersion>(await new RouteVersionStore(routeCtx).FindUsableAsync(Scope, SenderId, Route));
+
+        await SeedSuppressionAsync(scopeKind, tenant, app, stream, "recipient@fixture.invalid");
+
+        var clock = new DispatchClock(Now);
+        var transport = new CallbackTransport(_ => Task.FromResult(CreateTransportResult(SubmissionOutcome.AcceptedByTransport)));
+        var dispatch = new ScopedOutboundDispatch(
+            setup.Contexts,
+            setup.DataProtection,
+            Scope,
+            route,
+            transport,
+            new RoutePauseService(clock),
+            new RouteHealthService(clock),
+            "fixture-handoff",
+            "fixture-feedback",
+            clock);
+
+        var result = await dispatch.RunOnceAsync(
+            setup.Lease,
+            setup.Headers,
+            "outbound-worker",
+            Lease,
+            attemptNumber: 1,
+            retryExpiresAt: Now.AddMinutes(30));
+
+        if (shouldBlock)
+        {
+            Assert.Equal(DispatchWorkerStatus.Denied, result.Status);
+            Assert.Equal(0, result.TransportCalls);
+            Assert.Equal(0, transport.Calls);
+            await using var checkCtx = fixture.CreateContext();
+            var leaseRow = Assert.IsType<AttemptLease>(await new AttemptLeaseStore(checkCtx).GetLeaseAsync(id));
+            Assert.False(leaseRow.IsSubmitFenced);
+            Assert.False(leaseRow.IsTerminal);
+        }
+        else
+        {
+            Assert.Equal(DispatchWorkerStatus.Accepted, result.Status);
+            Assert.Equal(1, result.TransportCalls);
+            Assert.Equal(1, transport.Calls);
+        }
+    }
+
+    [Fact]
+    public async Task ScopedOutboundDispatchRejectsMalformedExpiredWrongAttemptAndMismatchedRoute()
+    {
+        var setup = await SeedSnapshotAsync();
+        Guid id = Guid.ParseExact(setup.Lease.AttemptId, "N");
+        await using var routeCtx = fixture.CreateContext();
+        var route = Assert.IsType<RouteVersion>(await new RouteVersionStore(routeCtx).FindUsableAsync(Scope, SenderId, Route));
+
+        var clock = new DispatchClock(Now);
+        var transport = new CallbackTransport(_ => Task.FromResult(CreateTransportResult(SubmissionOutcome.AcceptedByTransport)));
+        var dispatch = new ScopedOutboundDispatch(
+            setup.Contexts,
+            setup.DataProtection,
+            Scope,
+            route,
+            transport,
+            new RoutePauseService(clock),
+            new RouteHealthService(clock),
+            "fixture-handoff",
+            "fixture-feedback",
+            clock);
+
+        DispatchLease[] malformed =
+        [
+            setup.Lease with { DispatchId = " " },
+            setup.Lease with { LeaseId = "" },
+            setup.Lease with { FencingToken = 0 },
+            setup.Lease with { AttemptId = id.ToString("D") },
+            setup.Lease with { AttemptId = Guid.Empty.ToString("N") },
+            setup.Lease with { ExpiresAt = default },
+            setup.Lease with { RouteVersionId = "other-route" }
+        ];
+
+        foreach (var badLease in malformed)
+        {
+            var r = await dispatch.RunOnceAsync(badLease, setup.Headers, "outbound-worker", Lease, 1, Now.AddMinutes(30));
+            Assert.Equal(DispatchWorkerStatus.Rejected, r.Status);
+            Assert.Equal(0, r.TransportCalls);
+        }
+
+        var expiredResult = await dispatch.RunOnceAsync(
+            setup.Lease with { ExpiresAt = Now },
+            setup.Headers,
+            "outbound-worker",
+            Lease,
+            1,
+            Now.AddMinutes(30));
+        Assert.Equal(DispatchWorkerStatus.NotLeased, expiredResult.Status);
+        Assert.Equal(0, expiredResult.TransportCalls);
+
+        var wrongAttemptResult = await dispatch.RunOnceAsync(
+            setup.Lease with { AttemptId = Guid.NewGuid().ToString("N") },
+            setup.Headers,
+            "outbound-worker",
+            Lease,
+            1,
+            Now.AddMinutes(30));
+        Assert.Equal(DispatchWorkerStatus.SnapshotUnavailable, wrongAttemptResult.Status);
+        Assert.Equal(0, wrongAttemptResult.TransportCalls);
+
+        var wrongHeaderOptions = await dispatch.RunOnceAsync(
+            setup.Lease,
+            setup.Headers with { RouteOptionsRef = "fixture/other-options" },
+            "outbound-worker",
+            Lease,
+            1,
+            Now.AddMinutes(30));
+        Assert.Equal(DispatchWorkerStatus.Rejected, wrongHeaderOptions.Status);
+        Assert.Equal(0, wrongHeaderOptions.TransportCalls);
+
+        var sender = SenderIdentity.Create(Scope, SenderVerificationStatus.Verified, "dkim");
+        var mismatchedInstanceRoute = RouteVersion.Create(
+            Route, Scope, sender, "fake", "other-instance", "fixture/ref", "fixture/options",
+            RouteLimits.Create(1, 8192), RouteVerificationState.Verified, true);
+        var mismatchedInstanceDispatch = new ScopedOutboundDispatch(
+            setup.Contexts,
+            setup.DataProtection,
+            Scope,
+            mismatchedInstanceRoute,
+            transport,
+            new RoutePauseService(clock),
+            new RouteHealthService(clock),
+            "fixture-handoff",
+            "fixture-feedback",
+            clock);
+
+        var instanceMismatchResult = await mismatchedInstanceDispatch.RunOnceAsync(
+            setup.Lease,
+            setup.Headers,
+            "outbound-worker",
+            Lease,
+            1,
+            Now.AddMinutes(30));
+        Assert.Equal(DispatchWorkerStatus.SnapshotUnavailable, instanceMismatchResult.Status);
+        Assert.Equal(0, instanceMismatchResult.TransportCalls);
+
+        var setupOptions = await SeedSnapshotAsync(seedRoute: false);
+        var mismatchedOptionsRoute = RouteVersion.Create(
+            Route, Scope, sender, "fake", "loopback", "fixture/ref", "fixture/other-options",
+            RouteLimits.Create(1, 8192), RouteVerificationState.Verified, true);
+        var mismatchedOptionsDispatch = new ScopedOutboundDispatch(
+            setupOptions.Contexts,
+            setupOptions.DataProtection,
+            Scope,
+            mismatchedOptionsRoute,
+            transport,
+            new RoutePauseService(clock),
+            new RouteHealthService(clock),
+            "fixture-handoff",
+            "fixture-feedback",
+            clock);
+
+        var optionsMismatchResult = await mismatchedOptionsDispatch.RunOnceAsync(
+            setupOptions.Lease,
+            setupOptions.Headers with { RouteOptionsRef = "fixture/other-options" },
+            "outbound-worker",
+            Lease,
+            1,
+            Now.AddMinutes(30));
+        Assert.Equal(DispatchWorkerStatus.SnapshotUnavailable, optionsMismatchResult.Status);
+        Assert.Equal(0, optionsMismatchResult.TransportCalls);
+        Assert.Equal(0, transport.Calls);
+    }
+
+    [Fact]
+    public async Task ScopedOutboundDispatchBoundsPostgresClaimToBrokerDeadlineAcrossElapsedTime()
+    {
+        var setup = await SeedSnapshotAsync();
+        Guid id = Guid.ParseExact(setup.Lease.AttemptId, "N");
+        await using var routeCtx = fixture.CreateContext();
+        var route = Assert.IsType<RouteVersion>(await new RouteVersionStore(routeCtx).FindUsableAsync(Scope, SenderId, Route));
+
+        DateTimeOffset currentNow = Now;
+        var clock = new DelegateClock(() => currentNow);
+        var transport = new CallbackTransport(_ => Task.FromResult(CreateTransportResult(SubmissionOutcome.AcceptedByTransport)));
+        var dispatch = new ScopedOutboundDispatch(
+            setup.Contexts,
+            setup.DataProtection,
+            Scope,
+            route,
+            transport,
+            new RoutePauseService(clock),
+            new RouteHealthService(clock),
+            "fixture-handoff",
+            "fixture-feedback",
+            clock);
+
+        DateTimeOffset brokerDeadline = Now.AddSeconds(10);
+        currentNow = Now.AddSeconds(4);
+
+        var result = await dispatch.RunOnceAsync(
+            setup.Lease with { ExpiresAt = brokerDeadline },
+            setup.Headers,
+            "bounded-worker",
+            TimeSpan.FromSeconds(30),
+            1,
+            Now.AddMinutes(30));
+
+        Assert.Equal(DispatchWorkerStatus.Accepted, result.Status);
+        Assert.Equal(1, result.TransportCalls);
+        await using var checkCtx = fixture.CreateContext();
+        var leaseRow = Assert.IsType<AttemptLease>(await new AttemptLeaseStore(checkCtx).GetLeaseAsync(id));
+        Assert.Equal(brokerDeadline, leaseRow.LeaseExpiresAt);
+    }
+
+    [Fact]
+    public async Task ScopedOutboundDispatchHonorsRetryExpiryBeforeAndDuringReservationWithoutSending()
+    {
+        // Case 1: retry cutoff expires before ReserveForSubmitAsync while lease remains open.
+        var setup1 = await SeedSnapshotAsync();
+        Guid id1 = Guid.ParseExact(setup1.Lease.AttemptId, "N");
+        await using var routeCtx1 = fixture.CreateContext();
+        var route1 = Assert.IsType<RouteVersion>(await new RouteVersionStore(routeCtx1).FindUsableAsync(Scope, SenderId, Route));
+
+        DateTimeOffset retryCutoff1 = Now.AddSeconds(5);
+        int reads1 = 0;
+        var clock1 = new DelegateClock(() =>
+        {
+            int r = reads1++;
+            return r >= 4 ? retryCutoff1 : Now;
+        });
+        var transport1 = new CallbackTransport(_ => Task.FromResult(CreateTransportResult(SubmissionOutcome.AcceptedByTransport)));
+        var dispatch1 = new ScopedOutboundDispatch(
+            setup1.Contexts, setup1.DataProtection, Scope, route1, transport1,
+            new RoutePauseService(new DispatchClock(Now)), new RouteHealthService(new DispatchClock(Now)),
+            "fixture-handoff", "fixture-feedback", clock1);
+
+        var result1 = await dispatch1.RunOnceAsync(
+            setup1.Lease, setup1.Headers, "worker-before", Lease, 1, retryCutoff1);
+
+        Assert.Equal(DispatchWorkerStatus.Denied, result1.Status);
+        Assert.Equal(0, result1.TransportCalls);
+        Assert.Equal(0, transport1.Calls);
+        await using (var check1 = fixture.CreateContext())
+        {
+            var lease1 = Assert.IsType<AttemptLease>(await new AttemptLeaseStore(check1).GetLeaseAsync(id1));
+            Assert.False(lease1.IsSubmitFenced);
+            Assert.False(lease1.IsTerminal);
+        }
+
+        // Case 2: retry cutoff expires during ReserveForSubmitAsync acknowledgement while lease remains open;
+        // durable submit marker is preserved and transport is never invoked.
+        var setup2 = await SeedSnapshotAsync(seedRoute: false);
+        Guid id2 = Guid.ParseExact(setup2.Lease.AttemptId, "N");
+        DateTimeOffset retryCutoff2 = Now.AddSeconds(5);
+        int reads2 = 0;
+        var clock2 = new DelegateClock(() =>
+        {
+            int r = reads2++;
+            return r >= 5 ? retryCutoff2 : Now;
+        });
+        var transport2 = new CallbackTransport(_ => Task.FromResult(CreateTransportResult(SubmissionOutcome.AcceptedByTransport)));
+        var dispatch2 = new ScopedOutboundDispatch(
+            setup2.Contexts, setup2.DataProtection, Scope, route1, transport2,
+            new RoutePauseService(new DispatchClock(Now)), new RouteHealthService(new DispatchClock(Now)),
+            "fixture-handoff", "fixture-feedback", clock2);
+
+        var result2 = await dispatch2.RunOnceAsync(
+            setup2.Lease, setup2.Headers, "worker-during", Lease, 1, retryCutoff2);
+
+        Assert.Equal(DispatchWorkerStatus.Denied, result2.Status);
+        Assert.Equal(0, result2.TransportCalls);
+        Assert.Equal(0, transport2.Calls);
+        Assert.Single(setup2.Queue.Requests);
+        await using (var check2 = fixture.CreateContext())
+        {
+            var lease2 = Assert.IsType<AttemptLease>(await new AttemptLeaseStore(check2).GetLeaseAsync(id2));
+            Assert.True(lease2.IsSubmitFenced);
+            Assert.False(lease2.IsTerminal);
+        }
+    }
+
+    [Fact]
+    public async Task ScopedOutboundDispatchPreservesCancellationAndFailsClosedOnPersistenceFailure()
+    {
+        var setup = await SeedSnapshotAsync();
+        Guid id = Guid.ParseExact(setup.Lease.AttemptId, "N");
+        await using var routeCtx = fixture.CreateContext();
+        var route = Assert.IsType<RouteVersion>(await new RouteVersionStore(routeCtx).FindUsableAsync(Scope, SenderId, Route));
+
+        var clock = new DispatchClock(Now);
+        var transport = new CallbackTransport(_ => Task.FromResult(CreateTransportResult(SubmissionOutcome.AcceptedByTransport)));
+        var dispatch = new ScopedOutboundDispatch(
+            setup.Contexts, setup.DataProtection, Scope, route, transport,
+            new RoutePauseService(clock), new RouteHealthService(clock),
+            "fixture-handoff", "fixture-feedback", clock);
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            dispatch.RunOnceAsync(setup.Lease, setup.Headers, "cancel-worker", Lease, 1, Now.AddMinutes(30), cts.Token));
+        Assert.Equal(0, transport.Calls);
+
+        // Fail closed when admission persistence read fails (5th DbContext creation).
+        int ctxCalls = 0;
+        var failingOnAdmission = new FailingNthContextFactory(setup.Contexts, () => ++ctxCalls == 5);
+        var failingDispatch = new ScopedOutboundDispatch(
+            failingOnAdmission, setup.DataProtection, Scope, route, transport,
+            new RoutePauseService(clock), new RouteHealthService(clock),
+            "fixture-handoff", "fixture-feedback", clock);
+
+        var failedResult = await failingDispatch.RunOnceAsync(
+            setup.Lease, setup.Headers, "fail-closed-worker", Lease, 1, Now.AddMinutes(30));
+
+        Assert.Equal(DispatchWorkerStatus.Denied, failedResult.Status);
+        Assert.Equal(0, failedResult.TransportCalls);
+        Assert.Equal(0, transport.Calls);
+        await using var checkCtx = fixture.CreateContext();
+        var leaseRow = Assert.IsType<AttemptLease>(await new AttemptLeaseStore(checkCtx).GetLeaseAsync(id));
+        Assert.False(leaseRow.IsSubmitFenced);
+    }
+
+    private async Task SeedSuppressionAsync(string scopeKind, string? tenant, string? app, string? stream, string recipient)
+    {
+        await using var context = fixture.CreateContext();
+        var connection = (Npgsql.NpgsqlConnection)context.Database.GetDbConnection();
+        if (connection.State != System.Data.ConnectionState.Open)
+        {
+            await connection.OpenAsync();
+        }
+
+        await using var cmd = new Npgsql.NpgsqlCommand(
+            """
+            INSERT INTO mailer_suppressions (
+                id, scope_kind, tenant_id, app_id, stream_id, recipient, reason,
+                source_namespace, source_event_id, created_at)
+            VALUES (
+                @id, @scope_kind, @tenant_id, @app_id, @stream_id, @recipient, 'complaint',
+                'fixture.feedback', @source_event_id, @created_at);
+            """,
+            connection);
+        cmd.Parameters.AddWithValue("@id", Guid.NewGuid());
+        cmd.Parameters.AddWithValue("@scope_kind", scopeKind);
+        cmd.Parameters.AddWithValue("@tenant_id", (object?)tenant ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@app_id", (object?)app ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@stream_id", (object?)stream ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@recipient", recipient);
+        cmd.Parameters.AddWithValue("@source_event_id", $"supp-{Guid.NewGuid():N}");
+        cmd.Parameters.AddWithValue("@created_at", Now);
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    [Fact]
     public async Task SettlementFailurePreservesMarkerAndRecoveryRecordsUnknownWithoutSecondSend()
     {
         var setup = await SeedSnapshotAsync();
@@ -861,6 +1283,488 @@ public sealed class ScopedOutboxRelayTests(IntakeMigrationFixture fixture)
         Assert.Equal(1L, await fixture.ScalarAsync<long>($"SELECT count(*) FROM mailer_delivery_events WHERE event_type = {(int)DeliveryEventType.Unknown}"));
     }
 
+    [Fact]
+    public async Task AttemptHandoffProofRequiresConsistentCommittedRowsAndIgnoresLaterRemoteFeedback()
+    {
+        var setup = await SeedSnapshotAsync();
+        Guid id = Guid.ParseExact(setup.Lease.AttemptId, "N");
+        await using var routeCtx = fixture.CreateContext();
+        var route = Assert.IsType<RouteVersion>(await new RouteVersionStore(routeCtx).FindUsableAsync(Scope, SenderId, Route));
+
+        var currentNow = Now;
+        var clock = new DelegateClock(() => currentNow);
+
+        // Before terminal commit, proof is Unsettled.
+        await using (var preCtx = fixture.CreateContext())
+        {
+            var preProof = await HandoffStore(preCtx, route, clock).ProveCommittedHandoffAsync(id);
+            Assert.Equal(AttemptHandoffProofStatus.Unsettled, preProof.Status);
+            Assert.False(preProof.IsProven);
+        }
+
+        // Ambient TransactionScope and pre-existing EF transaction are rejected.
+        using (var txScope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            await using var ambientCtx = fixture.CreateContext();
+            var ambientProof = await HandoffStore(ambientCtx, route, clock).ProveCommittedHandoffAsync(id);
+            Assert.Equal(AttemptHandoffProofStatus.Rejected, ambientProof.Status);
+            txScope.Complete();
+        }
+
+        await using (var efCtx = fixture.CreateContext())
+        await using (var efTx = await efCtx.Database.BeginTransactionAsync())
+        {
+            var efProof = await HandoffStore(efCtx, route, clock).ProveCommittedHandoffAsync(id);
+            Assert.Equal(AttemptHandoffProofStatus.Rejected, efProof.Status);
+            await efTx.RollbackAsync();
+        }
+
+        // Claim and write terminal AcceptedByTransport.
+        await using (var claimCtx = fixture.CreateContext())
+        {
+            var claim = await new AttemptLeaseStore(claimCtx).ClaimAsync(id, "fixture-worker", Lease, currentNow);
+            Assert.True(claim.IsClaimed);
+        }
+
+        await using (var writeCtx = fixture.CreateContext())
+        {
+            var write = await HandoffStore(writeCtx, route, clock)
+                .RecordOutcomeAsync(OutcomeRequest(id, CreateTransportResult(SubmissionOutcome.AcceptedByTransport)));
+            Assert.Equal(Dispatch.AttemptOutcomeWriteStatus.Recorded, write.Status);
+        }
+
+        // Advance clock and record legitimate later remote feedback; proof must still match and ignore remote feedback.
+        currentNow = Now.AddMinutes(5);
+        await using (var feedbackCtx = fixture.CreateContext())
+        {
+            var feedback = await new CallbackCorrelationStore(feedbackCtx, route, "fixture-handoff", "fixture-feedback", clock)
+                .RecordCallbackAsync(new DeliveryEvent
+                {
+                    EventId = "remote-1",
+                    TenantId = Scope.Tenant.Value,
+                    MessageId = (await fixture.ScalarAsync<Guid>($"SELECT message_id FROM mailer_outbox WHERE id = '{id}'")).ToString("D"),
+                    RecipientId = (await fixture.ScalarAsync<Guid>($"SELECT recipient_id FROM mailer_outbox WHERE id = '{id}'")).ToString("D"),
+                    AttemptId = id.ToString("D"),
+                    RouteVersionId = Route.Value,
+                    Type = DeliveryEventType.RemoteAccepted,
+                    ProvenanceClass = DeliveryProvenanceClass.TransportRemote,
+                    SourceNamespace = "fixture-feedback",
+                    SourceEventId = "remote-evt-1",
+                    OccurredAt = currentNow,
+                    ObservedAt = currentNow,
+                    Quarantined = false
+                });
+            Assert.Equal(CallbackWriteStatus.Recorded, feedback);
+        }
+
+        // Fresh context proves committed handoff without exposing recipient address or raw receipt.
+        await using (var proofCtx = fixture.CreateContext())
+        {
+            var proof = await HandoffStore(proofCtx, route, clock).ProveCommittedHandoffAsync(id);
+            Assert.Equal(AttemptHandoffProofStatus.Proven, proof.Status);
+            Assert.True(proof.IsProven);
+            Assert.Equal(SubmissionOutcome.AcceptedByTransport, proof.Outcome);
+            Assert.Equal(1L, proof.Fence);
+            Assert.Equal("fixture-worker", proof.LeaseOwner);
+            Assert.Equal(Now, proof.CompletedAt);
+        }
+
+        // Wrong route instance or wrong scope must not prove.
+        var wrongInstanceRoute = RouteVersion.Create(
+            Route, Scope, SenderIdentity.Create(Scope, SenderVerificationStatus.Verified, "dkim"),
+            "fake", "other-instance", "fixture/ref", "fixture/options", RouteLimits.Create(1, 8192), RouteVerificationState.Verified, true);
+        await using (var wrongCtx = fixture.CreateContext())
+        {
+            var wrongProof = await HandoffStore(wrongCtx, wrongInstanceRoute, clock).ProveCommittedHandoffAsync(id);
+            Assert.Equal(AttemptHandoffProofStatus.Unsettled, wrongProof.Status);
+        }
+
+        var otherScope = Scope.Create(TenantId.Create("globex"), Scope.App, Scope.Stream);
+        var wrongScopeRoute = RouteVersion.Create(
+            Route, otherScope, SenderIdentity.Create(otherScope, SenderVerificationStatus.Verified, "dkim"),
+            "fake", "loopback", "fixture/ref", "fixture/options", RouteLimits.Create(1, 8192), RouteVerificationState.Verified, true);
+        await using (var wrongScopeCtx = fixture.CreateContext())
+        {
+            var wrongScopeProof = await HandoffStore(wrongScopeCtx, wrongScopeRoute, clock).ProveCommittedHandoffAsync(id);
+            Assert.Equal(AttemptHandoffProofStatus.Unsettled, wrongScopeProof.Status);
+        }
+    }
+
+    [Fact]
+    public async Task AttemptHandoffProofRejectsLegacyTerminalRowsAndConflictingServerObservations()
+    {
+        // 1. Legacy terminal row without authoritative delivery event is rejected as Contradictory.
+        var legacySetup = await SeedSnapshotAsync();
+        Guid legacyId = Guid.ParseExact(legacySetup.Lease.AttemptId, "N");
+        await using var routeCtx = fixture.CreateContext();
+        var route = Assert.IsType<RouteVersion>(await new RouteVersionStore(routeCtx).FindUsableAsync(Scope, SenderId, Route));
+        var clock = new DispatchClock(Now);
+
+        await using (var leaseCtx = fixture.CreateContext())
+        {
+            var leases = new AttemptLeaseStore(leaseCtx);
+            Assert.True((await leases.ClaimAsync(legacyId, "legacy-worker", Lease, Now)).IsClaimed);
+            var completed = await leases.CompleteAsync(
+                new AttemptCompletionRequest(legacyId, AttemptCompletion.AcceptedByTransport, 1), Now);
+            Assert.Equal(AttemptCompletionStatus.Recorded, completed.Status);
+        }
+
+        await using (var proofCtx = fixture.CreateContext())
+        {
+            var legacyProof = await HandoffStore(proofCtx, route, clock).ProveCommittedHandoffAsync(legacyId);
+            Assert.Equal(AttemptHandoffProofStatus.Contradictory, legacyProof.Status);
+            Assert.False(legacyProof.IsProven);
+        }
+
+        // 2. Conflicting server observation from a second namespace is rejected as Contradictory.
+        var conflictSetup = await SeedSnapshotAsync(seedRoute: false);
+        Guid conflictId = Guid.ParseExact(conflictSetup.Lease.AttemptId, "N");
+        await using (var leaseCtx = fixture.CreateContext())
+        {
+            Assert.True((await new AttemptLeaseStore(leaseCtx).ClaimAsync(conflictId, "fixture-worker", Lease, Now)).IsClaimed);
+        }
+
+        await using (var writeCtx = fixture.CreateContext())
+        {
+            var write = await HandoffStore(writeCtx, route, clock)
+                .RecordOutcomeAsync(OutcomeRequest(conflictId, CreateTransportResult(SubmissionOutcome.Unknown)));
+            Assert.Equal(Dispatch.AttemptOutcomeWriteStatus.Recorded, write.Status);
+        }
+
+        var messageId = await fixture.ScalarAsync<Guid>($"SELECT message_id FROM mailer_outbox WHERE id = '{conflictId}'");
+        var recipientId = await fixture.ScalarAsync<Guid>($"SELECT recipient_id FROM mailer_outbox WHERE id = '{conflictId}'");
+        await fixture.ExecuteAsync(
+            $"""
+            INSERT INTO mailer_delivery_events (
+                id, event_id, schema_version, tenant_id, message_id, recipient_id, attempt_id,
+                route_version_id, event_type, occurred_at, observed_at, provenance_class,
+                source_namespace, source_event_id, quarantined, created_at)
+            VALUES (
+                '{Guid.NewGuid()}', 'evt-second-ns', '1', '{Scope.Tenant.Value}', '{messageId}', '{recipientId}', '{conflictId}',
+                '{Route.Value}', {(int)DeliveryEventType.Unknown}, '{Now:O}', '{Now:O}', {(int)DeliveryProvenanceClass.ServerObserved},
+                'second-handoff', '{conflictId:N}/unknown', false, '{Now:O}');
+            """);
+
+        await using (var conflictProofCtx = fixture.CreateContext())
+        {
+            var conflictProof = await HandoffStore(conflictProofCtx, route, clock).ProveCommittedHandoffAsync(conflictId);
+            Assert.Equal(AttemptHandoffProofStatus.Contradictory, conflictProof.Status);
+            Assert.False(conflictProof.IsProven);
+        }
+    }
+
+    [Fact]
+    public async Task ScopedOutboundLeaseConsumerAcknowledgesAfterCommittedProofAndResumesWithoutSecondSend()
+    {
+        var setup = await SeedSnapshotAsync(pin: false);
+        Guid attemptId = Guid.ParseExact(setup.Lease.AttemptId, "N");
+        await using var routeCtx = fixture.CreateContext();
+        var route = Assert.IsType<RouteVersion>(await new RouteVersionStore(routeCtx).FindUsableAsync(Scope, SenderId, Route));
+
+        DateTimeOffset currentNow = Now;
+        var clock = new DelegateClock(() => currentNow);
+        var localQueue = new LocalDispatchQueue(() => currentNow);
+        var spyQueue = new SpyDispatchQueue(localQueue);
+        var countingProtection = new CountingDataProtectionProvider(setup.DataProtection);
+        var transport = new CallbackTransport(_ => Task.FromResult(CreateTransportResult(SubmissionOutcome.AcceptedByTransport)));
+
+        // Real relay publishes the pinned dispatch to the broker queue.
+        var relay = new ScopedOutboxRelay(setup.Contexts, spyQueue, Scope, Route, "relay-owner", Lease, clock);
+        Assert.True((await relay.RunOnceAsync(currentNow)).Completed);
+
+        // First consumer pass dispatches, commits, proves, but broker completion is unavailable.
+        spyQueue.CompleteOverride = _ => Task.FromResult(new DispatchCompletionResult
+        {
+            Status = DispatchCompletionStatus.QueueUnavailable,
+            DispatchId = "ignored",
+            Reason = "Simulated broker outage."
+        });
+
+        var consumer1 = new ScopedOutboundLeaseConsumer(
+            setup.Contexts, countingProtection, spyQueue, Scope, route, transport,
+            new RoutePauseService(clock), new RouteHealthService(clock),
+            "fixture-handoff", "fixture-feedback", "broker-consumer-1", TimeSpan.FromSeconds(30), clock);
+
+        var pass1 = await consumer1.RunOnceAsync(setup.Headers, "pg-worker-1", Lease, 1, Now.AddMinutes(30));
+        Assert.Equal(OutboundLeaseConsumerStatus.BrokerUnavailable, pass1.Status);
+        Assert.False(pass1.BrokerAcknowledged);
+        Assert.Equal(1, transport.Calls);
+        Assert.Equal(1, countingProtection.UnprotectCalls);
+        Assert.Equal(attemptId, pass1.AttemptId);
+        Assert.Equal(1L, pass1.BrokerFencingToken);
+        Assert.Equal(1L, pass1.PostgresFence);
+        Assert.Equal("pg-worker-1", pass1.PostgresLeaseOwner);
+        Assert.NotEqual(attemptId.ToString("N"), pass1.BrokerDispatchId);
+        Assert.NotEqual(pass1.PostgresLeaseOwner, pass1.BrokerLeaseId);
+
+        // Advance past broker lease expiry so the broker redelivers with a NEW handle and FencingToken = 2.
+        currentNow = Now.AddSeconds(31);
+        spyQueue.CompleteOverride = null;
+
+        // Fresh consumer instance (simulating restart) resumes acknowledgement from committed proof
+        // without loading payload, invoking transport, or fabricating a provider receipt.
+        var consumer2 = new ScopedOutboundLeaseConsumer(
+            setup.Contexts, countingProtection, spyQueue, Scope, route, transport,
+            new RoutePauseService(clock), new RouteHealthService(clock),
+            "fixture-handoff", "fixture-feedback", "broker-consumer-2", TimeSpan.FromSeconds(30), clock);
+
+        var pass2 = await consumer2.RunOnceAsync(setup.Headers, "pg-worker-2", Lease, 1, Now.AddMinutes(30));
+        Assert.Equal(OutboundLeaseConsumerStatus.AcknowledgedFromCommittedProof, pass2.Status);
+        Assert.True(pass2.BrokerAcknowledged);
+        Assert.Equal(SubmissionOutcome.AcceptedByTransport, pass2.AcknowledgedOutcome);
+        Assert.Equal(2L, pass2.BrokerFencingToken);
+        Assert.Equal(1L, pass2.PostgresFence);
+        Assert.Equal("pg-worker-1", pass2.PostgresLeaseOwner);
+        Assert.NotEqual(pass1.BrokerLeaseId, pass2.BrokerLeaseId);
+        Assert.Equal(1, transport.Calls);
+        Assert.Equal(1, countingProtection.UnprotectCalls);
+        Assert.Null(Assert.Single(spyQueue.CompletedRequests, r => r.FencingToken == 2).TransportReceiptId);
+
+        // Duplicate completion on an already-completed broker lease is handled cleanly.
+        var dupResult = await spyQueue.CompleteAsync(new DispatchCompletionRequest
+        {
+            DispatchId = pass2.BrokerDispatchId!,
+            LeaseId = pass2.BrokerLeaseId!,
+            FencingToken = pass2.BrokerFencingToken!.Value,
+            Outcome = SubmissionOutcome.AcceptedByTransport
+        }, CancellationToken.None);
+        Assert.Equal(DispatchCompletionStatus.AlreadyCompleted, dupResult.Status);
+    }
+
+    [Fact]
+    public async Task ScopedOutboundLeaseConsumerRecoversExpiredMarkedAttemptWithoutSnapshotAndProtectsForeignAttempts()
+    {
+        // 1. Expired marked attempt settles Unknown without snapshot input and acknowledges broker lease.
+        var setup = await SeedSnapshotAsync(pin: false);
+        Guid attemptId = Guid.ParseExact(setup.Lease.AttemptId, "N");
+        await using var routeCtx = fixture.CreateContext();
+        var route = Assert.IsType<RouteVersion>(await new RouteVersionStore(routeCtx).FindUsableAsync(Scope, SenderId, Route));
+
+        DateTimeOffset currentNow = Now;
+        var clock = new DelegateClock(() => currentNow);
+        var localQueue = new LocalDispatchQueue(() => currentNow);
+        var spyQueue = new SpyDispatchQueue(localQueue);
+        var transport = new CallbackTransport(_ => Task.FromResult(CreateTransportResult(SubmissionOutcome.AcceptedByTransport)));
+
+        var relay = new ScopedOutboxRelay(setup.Contexts, spyQueue, Scope, Route, "relay-owner", Lease, clock);
+        Assert.True((await relay.RunOnceAsync(currentNow)).Completed);
+
+        // Mark attempt submit-fenced at T0 and let its Postgres lease expire at T0 + Lease.
+        await using (var leaseCtx = fixture.CreateContext())
+        {
+            var leases = new AttemptLeaseStore(leaseCtx);
+            Assert.True((await leases.ClaimAsync(attemptId, "crashed-pg-worker", Lease, currentNow)).IsClaimed);
+            Assert.True((await leases.ReserveForSubmitAsync(attemptId, "crashed-pg-worker", 1, currentNow.AddSeconds(1))).IsReserved);
+        }
+
+        // Delete rendered payloads to prove recovery settles Unknown without snapshot input.
+        await fixture.ExecuteAsync("DELETE FROM mailer_rendered_payloads;");
+        currentNow = Now + Lease + TimeSpan.FromSeconds(5);
+
+        var consumer = new ScopedOutboundLeaseConsumer(
+            setup.Contexts, setup.DataProtection, spyQueue, Scope, route, transport,
+            new RoutePauseService(clock), new RouteHealthService(clock),
+            "fixture-handoff", "fixture-feedback", "broker-recovery-consumer", TimeSpan.FromSeconds(30), clock);
+
+        var recovered = await consumer.RunOnceAsync(setup.Headers, "pg-recovery-worker", Lease, 1, Now.AddMinutes(30));
+        Assert.Equal(OutboundLeaseConsumerStatus.AcknowledgedFromRecovery, recovered.Status);
+        Assert.True(recovered.RecoveryAttempted);
+        Assert.True(recovered.BrokerAcknowledged);
+        Assert.Equal(SubmissionOutcome.Unknown, recovered.AcknowledgedOutcome);
+        Assert.Equal(2L, recovered.PostgresFence);
+        Assert.Equal("pg-recovery-worker", recovered.PostgresLeaseOwner);
+        Assert.Equal(0, transport.Calls);
+
+        // Redelivery of an already-committed Unknown attempt also acknowledges from committed proof without transport.
+        var replayed = await spyQueue.EnqueueAsync(new DispatchEnqueueRequest
+        {
+            DispatchKey = $"unknown-replay-{attemptId:N}",
+            TenantId = Scope.Tenant.Value,
+            MessageId = Guid.NewGuid().ToString("N"),
+            AttemptId = attemptId.ToString("N"),
+            RouteVersionId = Route.Value,
+            RecipientId = Guid.NewGuid().ToString("N"),
+            ContentHash = "hash",
+            NotBefore = currentNow
+        }, CancellationToken.None);
+        Assert.Equal(DispatchEnqueueStatus.Enqueued, replayed.Status);
+
+        var replayResult = await consumer.RunOnceAsync(setup.Headers, "pg-recovery-worker-2", Lease, 1, Now.AddMinutes(30));
+        Assert.Equal(OutboundLeaseConsumerStatus.AcknowledgedFromCommittedProof, replayResult.Status);
+        Assert.True(replayResult.BrokerAcknowledged);
+        Assert.Equal(SubmissionOutcome.Unknown, replayResult.AcknowledgedOutcome);
+        Assert.Equal(0, transport.Calls);
+
+        // 2. A broker that incorrectly labels a foreign attempt must never change that attempt's database fence.
+        var foreignScope = Scope.Create(TenantId.Create("globex"), Scope.App, Scope.Stream);
+        var foreignEntry = await SeedDispatchAsync(foreignScope, currentNow, bindSender: false);
+        await using (var foreignCtx = fixture.CreateContext())
+        {
+            var foreignLeases = new AttemptLeaseStore(foreignCtx);
+            Assert.True((await foreignLeases.ClaimAsync(foreignEntry.DispatchId, "foreign-worker", Lease, currentNow)).IsClaimed);
+            Assert.True((await foreignLeases.ReserveForSubmitAsync(foreignEntry.DispatchId, "foreign-worker", 1, currentNow.AddSeconds(1))).IsReserved);
+        }
+
+        currentNow = currentNow + Lease + TimeSpan.FromSeconds(5);
+        spyQueue.ClaimOverride = () => Task.FromResult(new DispatchClaimResult
+        {
+            Status = DispatchClaimStatus.Claimed,
+            Lease = new DispatchLease
+            {
+                DispatchId = "forged-broker-dispatch",
+                LeaseId = "forged-broker-lease",
+                FencingToken = 77,
+                AttemptId = foreignEntry.DispatchId.ToString("N"),
+                RouteVersionId = Route.Value,
+                ExpiresAt = currentNow.AddSeconds(30)
+            }
+        });
+
+        var forgedResult = await consumer.RunOnceAsync(setup.Headers, "pg-recovery-worker-3", Lease, 1, currentNow.AddMinutes(30));
+        Assert.Equal(OutboundLeaseConsumerStatus.NotAcknowledged, forgedResult.Status);
+        Assert.False(forgedResult.BrokerAcknowledged);
+        Assert.False(forgedResult.RecoveryAttempted);
+        Assert.DoesNotContain(spyQueue.CompletedRequests, r => r.DispatchId == "forged-broker-dispatch");
+
+        await using (var verifyForeignCtx = fixture.CreateContext())
+        {
+            var foreignLease = Assert.IsType<AttemptLease>(await new AttemptLeaseStore(verifyForeignCtx).GetLeaseAsync(foreignEntry.DispatchId));
+            Assert.Equal(1L, foreignLease.Fence);
+            Assert.Equal("foreign-worker", foreignLease.LeaseOwner);
+        }
+    }
+
+    [Fact]
+    public async Task ScopedOutboundLeaseConsumerNeverAcknowledgesUnsettledConcurrentUncommittedFailureOrCancellation()
+    {
+        var setup = await SeedSnapshotAsync(pin: false);
+        Guid attemptId = Guid.ParseExact(setup.Lease.AttemptId, "N");
+        await using var routeCtx = fixture.CreateContext();
+        var route = Assert.IsType<RouteVersion>(await new RouteVersionStore(routeCtx).FindUsableAsync(Scope, SenderId, Route));
+
+        DateTimeOffset currentNow = Now;
+        var clock = new DelegateClock(() => currentNow);
+        var localQueue = new LocalDispatchQueue(() => currentNow);
+        var spyQueue = new SpyDispatchQueue(localQueue);
+        var relay = new ScopedOutboxRelay(setup.Contexts, spyQueue, Scope, Route, "relay-owner", Lease, clock);
+        Assert.True((await relay.RunOnceAsync(currentNow)).Completed);
+
+        // 1. Transient failure keeps broker message visible without acknowledging.
+        var failingTransport = new CallbackTransport(_ => Task.FromResult(CreateTransportResult(SubmissionOutcome.NotAcceptedTransient)));
+        var consumer = new ScopedOutboundLeaseConsumer(
+            setup.Contexts, setup.DataProtection, spyQueue, Scope, route, failingTransport,
+            new RoutePauseService(clock), new RouteHealthService(clock),
+            "fixture-handoff", "fixture-feedback", "broker-fail-consumer", TimeSpan.FromSeconds(30), clock);
+
+        var transientResult = await consumer.RunOnceAsync(setup.Headers, "pg-fail-worker", Lease, 1, Now.AddMinutes(30));
+        Assert.Equal(OutboundLeaseConsumerStatus.NotAcknowledged, transientResult.Status);
+        Assert.False(transientResult.BrokerAcknowledged);
+        Assert.Empty(spyQueue.CompletedRequests);
+
+        // 2. Concurrent uncommitted outcome on another connection must not acknowledge until committed.
+        currentNow = Now.AddSeconds(31);
+        var setup2 = await SeedSnapshotAsync(pin: false, seedRoute: false);
+        Guid concurrentId = Guid.ParseExact(setup2.Lease.AttemptId, "N");
+        var concurrentQueue = new SpyDispatchQueue(new LocalDispatchQueue(() => currentNow));
+        var concurrentRelay = new ScopedOutboxRelay(setup2.Contexts, concurrentQueue, Scope, Route, "relay-owner-2", Lease, clock);
+        Assert.True((await concurrentRelay.RunOnceAsync(currentNow)).Completed);
+
+        await using (var claimCtx = fixture.CreateContext())
+        {
+            Assert.True((await new AttemptLeaseStore(claimCtx).ClaimAsync(concurrentId, "concurrent-worker", Lease, currentNow)).IsClaimed);
+        }
+
+        // Open an independent uncommitted transaction that marks mailer_attempt_leases terminal and inserts the event.
+        await using (var uncommittedCtx = fixture.CreateContext())
+        {
+            await using var tx = await uncommittedCtx.Database.BeginTransactionAsync();
+            var msgId = await fixture.ScalarAsync<Guid>($"SELECT message_id FROM mailer_outbox WHERE id = '{concurrentId}'");
+            var recId = await fixture.ScalarAsync<Guid>($"SELECT recipient_id FROM mailer_outbox WHERE id = '{concurrentId}'");
+            await uncommittedCtx.Database.ExecuteSqlRawAsync(
+                """
+                UPDATE mailer_attempt_leases
+                SET state = 1, completed_at = {0}, terminal_outcome = 2
+                WHERE attempt_id = {1};
+                """,
+                currentNow.UtcDateTime, concurrentId);
+            await uncommittedCtx.Database.ExecuteSqlRawAsync(
+                """
+                INSERT INTO mailer_delivery_events (
+                    id, event_id, schema_version, tenant_id, message_id, recipient_id, attempt_id,
+                    route_version_id, event_type, occurred_at, observed_at, provenance_class,
+                    source_namespace, source_event_id, quarantined, created_at)
+                VALUES (
+                    {0}, 'evt-concurrent', '1', {1}, {2}, {3}, {4},
+                    {5}, 6, {6}, {6}, 0,
+                    'fixture-handoff', {7}, false, {6});
+                """,
+                Guid.NewGuid(), Scope.Tenant.Value, msgId, recId, concurrentId,
+                Route.Value, currentNow.UtcDateTime, $"{concurrentId:N}/unknown");
+
+            // While uncommitted, fresh non-enlisted proof sees Unsettled and consumer does NOT acknowledge.
+            await using var checkCtx = fixture.CreateContext();
+            var uncommittedProof = await HandoffStore(checkCtx, route, clock).ProveCommittedHandoffAsync(concurrentId);
+            Assert.Equal(AttemptHandoffProofStatus.Unsettled, uncommittedProof.Status);
+
+            var noOpTransport = new CallbackTransport(_ => Task.FromResult(CreateTransportResult(SubmissionOutcome.NotAcceptedTransient)));
+            var uncommittedConsumer = new ScopedOutboundLeaseConsumer(
+                setup2.Contexts, setup2.DataProtection, concurrentQueue, Scope, route, noOpTransport,
+                new RoutePauseService(clock), new RouteHealthService(clock),
+                "fixture-handoff", "fixture-feedback", "broker-concurrent-1", TimeSpan.FromSeconds(30), clock);
+
+            var uncommittedResult = await uncommittedConsumer.RunOnceAsync(setup2.Headers, "pg-concurrent-1", Lease, 1, currentNow.AddMinutes(30));
+            Assert.Equal(OutboundLeaseConsumerStatus.NotAcknowledged, uncommittedResult.Status);
+            Assert.False(uncommittedResult.BrokerAcknowledged);
+            Assert.Equal(0, noOpTransport.Calls);
+
+            await tx.CommitAsync();
+        }
+
+        // Now that the independent commit is visible, redelivery proves and acknowledges without invoking transport.
+        currentNow = currentNow.AddSeconds(31);
+        var committedTransport = new CallbackTransport(_ => Task.FromResult(CreateTransportResult(SubmissionOutcome.AcceptedByTransport)));
+        var committedConsumer = new ScopedOutboundLeaseConsumer(
+            setup2.Contexts, setup2.DataProtection, concurrentQueue, Scope, route, committedTransport,
+            new RoutePauseService(clock), new RouteHealthService(clock),
+            "fixture-handoff", "fixture-feedback", "broker-concurrent-2", TimeSpan.FromSeconds(30), clock);
+
+        var committedResult = await committedConsumer.RunOnceAsync(setup2.Headers, "pg-concurrent-2", Lease, 1, currentNow.AddMinutes(30));
+        Assert.Equal(OutboundLeaseConsumerStatus.AcknowledgedFromCommittedProof, committedResult.Status);
+        Assert.True(committedResult.BrokerAcknowledged);
+        Assert.Equal(SubmissionOutcome.Unknown, committedResult.AcknowledgedOutcome);
+        Assert.Equal(0, committedTransport.Calls);
+
+        // 3. Database failure and cancellation never acknowledge.
+        var failingFactory = new FailingNthContextFactory(setup2.Contexts, () => true);
+        var dbFailConsumer = new ScopedOutboundLeaseConsumer(
+            failingFactory, setup2.DataProtection, concurrentQueue, Scope, route, committedTransport,
+            new RoutePauseService(clock), new RouteHealthService(clock),
+            "fixture-handoff", "fixture-feedback", "broker-dbfail", TimeSpan.FromSeconds(30), clock);
+
+        currentNow = currentNow.AddSeconds(31);
+        var reQueued = await concurrentQueue.EnqueueAsync(new DispatchEnqueueRequest
+        {
+            DispatchKey = $"dbfail-{concurrentId:N}",
+            TenantId = Scope.Tenant.Value,
+            MessageId = Guid.NewGuid().ToString("N"),
+            AttemptId = concurrentId.ToString("N"),
+            RouteVersionId = Route.Value,
+            RecipientId = Guid.NewGuid().ToString("N"),
+            ContentHash = "hash",
+            NotBefore = currentNow
+        }, CancellationToken.None);
+        Assert.Equal(DispatchEnqueueStatus.Enqueued, reQueued.Status);
+
+        var dbFailResult = await dbFailConsumer.RunOnceAsync(setup2.Headers, "pg-dbfail", Lease, 1, currentNow.AddMinutes(30));
+        Assert.Equal(OutboundLeaseConsumerStatus.NotAcknowledged, dbFailResult.Status);
+        Assert.False(dbFailResult.BrokerAcknowledged);
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            committedConsumer.RunOnceAsync(setup2.Headers, "pg-cancel", Lease, 1, currentNow.AddMinutes(30), cts.Token));
+    }
+
     private static AttemptHandoffStore HandoffStore(MailerDbContext context, RouteVersion route, TimeProvider clock) =>
         new(context, route, "fixture-handoff", "fixture-feedback", clock);
 
@@ -922,7 +1826,7 @@ public sealed class ScopedOutboxRelayTests(IntakeMigrationFixture fixture)
             MessageIdDomain = "fixture.invalid",
         };
         var contexts = new ContextFactory(fixture);
-        return new SnapshotFixture(lease, headers, rendered, contexts, CreatePayloadReader(contexts, provider), queue);
+        return new SnapshotFixture(lease, headers, rendered, contexts, CreatePayloadReader(contexts, provider), queue, provider);
     }
 
     private static PinnedAttemptSnapshotStore MakeSnapshotStore(
@@ -935,7 +1839,8 @@ public sealed class ScopedOutboxRelayTests(IntakeMigrationFixture fixture)
 
     private sealed record SnapshotFixture(
         DispatchLease Lease, PinnedTransactionalHeaders Headers, RenderedContent Rendered,
-        ContextFactory Contexts, PinnedDispatchPayloadReader Payloads, RecordingQueue Queue);
+        ContextFactory Contexts, PinnedDispatchPayloadReader Payloads, RecordingQueue Queue,
+        IDataProtectionProvider DataProtection);
 
     private sealed class DispatchClock(DateTimeOffset current, DateTimeOffset? later = null, Action? onSecondRead = null) : TimeProvider
     {
@@ -1112,6 +2017,20 @@ public sealed class ScopedOutboxRelayTests(IntakeMigrationFixture fixture)
         public MailerDbContext CreateDbContext() => source.CreateContext();
     }
 
+    private sealed class FailingNthContextFactory(IDbContextFactory<MailerDbContext> inner, Func<bool> shouldFail)
+        : IDbContextFactory<MailerDbContext>
+    {
+        public MailerDbContext CreateDbContext()
+        {
+            if (shouldFail())
+            {
+                throw new InvalidOperationException("Simulated persistence failure.");
+            }
+
+            return inner.CreateDbContext();
+        }
+    }
+
     private sealed class ManualClock : TimeProvider
     {
         private long _ticks;
@@ -1212,5 +2131,368 @@ public sealed class ScopedOutboxRelayTests(IntakeMigrationFixture fixture)
 
             return result;
         }
+    }
+
+    private sealed class SpyDispatchQueue(IDispatchQueue inner) : IDispatchQueue
+    {
+        public Func<Task<DispatchClaimResult>>? ClaimOverride { get; set; }
+        public Func<DispatchCompletionRequest, Task<DispatchCompletionResult>>? CompleteOverride { get; set; }
+        public List<DispatchCompletionRequest> CompletedRequests { get; } = [];
+
+        public Task<DispatchEnqueueResult> EnqueueAsync(DispatchEnqueueRequest request, CancellationToken cancellationToken) =>
+            inner.EnqueueAsync(request, cancellationToken);
+
+        public Task<DispatchClaimResult> ClaimAsync(string tenantId, string leaseOwner, TimeSpan leaseDuration, CancellationToken cancellationToken) =>
+            ClaimOverride is not null ? ClaimOverride() : inner.ClaimAsync(tenantId, leaseOwner, leaseDuration, cancellationToken);
+
+        public async Task<DispatchCompletionResult> CompleteAsync(DispatchCompletionRequest request, CancellationToken cancellationToken)
+        {
+            CompletedRequests.Add(request);
+            return CompleteOverride is not null
+                ? await CompleteOverride(request).ConfigureAwait(false)
+                : await inner.CompleteAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    // --- MLR-0338: LocalOutboundWorkerHost executable & fixture integration tests ---
+
+    [Fact]
+    public async Task LocalOutboundWorkerHost_RunOnce_Through_Program_Delivers_Fake_And_Records_Atomic_Handoff()
+    {
+        DateTimeOffset seededAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+        string appName = "mailer-local-fixture-test";
+        string keyRingDir = CreateTempKeyRingDirectory(appName);
+
+        try
+        {
+            IDataProtectionProvider provider = DataProtectionProvider.Create(
+                new DirectoryInfo(keyRingDir),
+                builder => builder.SetApplicationName(appName));
+
+            await SeedFakeRouteAsync("fake", FakeEmailTransport.DefaultTransportInstanceId, enabled: true);
+            var seeded = await SeedDispatchWithRecipientAsync(Scope, "recipient@fixture.invalid", seededAt, bindSender: true);
+            var rendered = CreateRenderedSnapshot(Scope);
+            await SeedProtectedPayloadAsync(Scope, seeded.MessageId, rendered, provider, Scope, seededAt);
+
+            Dictionary<string, string?> envSettings = BuildWorkerEnvSettings(keyRingDir, appName, runOnce: true);
+            (int exitCode, string stdout, string stderr) = await RunWorkerProcessAsync(envSettings);
+
+            Assert.Equal(0, exitCode);
+            Assert.Equal(string.Empty, stderr);
+            Assert.Contains("Local fixture worker active", stdout);
+            Assert.Contains("Local fixture dispatch acknowledged: status=AcknowledgedFromDispatch, outcome=AcceptedByTransport.", stdout);
+            Assert.DoesNotContain("recipient@fixture.invalid", stdout, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("fake-receipt-", stdout, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(fixture.ConnectionString, stdout, StringComparison.Ordinal);
+
+            Assert.Equal((int)OutboxState.Sent, await StateAsync(seeded.DispatchId));
+            Assert.True(await fixture.ScalarAsync<bool>(
+                $"SELECT submit_fenced_at IS NOT NULL AND state = 1 AND terminal_outcome IS NOT NULL FROM mailer_attempt_leases WHERE attempt_id = '{seeded.DispatchId}';"));
+            Assert.Equal(1L, await fixture.ScalarAsync<long>(
+                $"SELECT count(*) FROM mailer_delivery_events WHERE attempt_id = '{seeded.DispatchId}';"));
+        }
+        finally
+        {
+            Directory.Delete(keyRingDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task LocalOutboundWorkerHost_Refuses_Persisted_Ses_Route_Before_Constructing_Transport()
+    {
+        string appName = "mailer-local-fixture-test";
+        string keyRingDir = CreateTempKeyRingDirectory(appName);
+
+        try
+        {
+            CreateTempKeyRingFile(keyRingDir, appName);
+            await SeedFakeRouteAsync("ses-v2", FakeEmailTransport.DefaultTransportInstanceId, enabled: true);
+
+            Dictionary<string, string?> envSettings = BuildWorkerEnvSettings(keyRingDir, appName, runOnce: true);
+            (int exitCode, string stdout, string stderr) = await RunWorkerProcessAsync(envSettings);
+
+            Assert.Equal(2, exitCode);
+            Assert.Contains("uses transport key 'ses-v2', not 'fake'", stderr);
+            Assert.DoesNotContain("Local fixture worker active", stdout);
+        }
+        finally
+        {
+            Directory.Delete(keyRingDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task LocalOutboundWorkerHost_Refuses_Real_Persisted_Recipient_Before_Reservation()
+    {
+        DateTimeOffset seededAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+        string appName = "mailer-local-fixture-test";
+        string keyRingDir = CreateTempKeyRingDirectory(appName);
+
+        try
+        {
+            IDataProtectionProvider provider = DataProtectionProvider.Create(
+                new DirectoryInfo(keyRingDir),
+                builder => builder.SetApplicationName(appName));
+
+            await SeedFakeRouteAsync("fake", FakeEmailTransport.DefaultTransportInstanceId, enabled: true);
+            var seeded = await SeedDispatchWithRecipientAsync(Scope, "ceo@gmail.com", seededAt, bindSender: true);
+            var rendered = CreateRenderedSnapshot(Scope);
+            await SeedProtectedPayloadAsync(Scope, seeded.MessageId, rendered, provider, Scope, seededAt);
+
+            Dictionary<string, string?> settings = BuildWorkerConfigSettings(keyRingDir, appName, runOnce: true);
+            using var output = new StringWriter();
+            IReadOnlyList<LocalFixturePassSummary> passes = await LocalOutboundWorkerHost.RunAsync(
+                settings,
+                output: output);
+
+            LocalFixturePassSummary pass = Assert.Single(passes);
+            Assert.False(pass.BrokerAcknowledged);
+            Assert.Equal(OutboundLeaseConsumerStatus.NotAcknowledged, pass.ConsumerStatus);
+            Assert.True(await fixture.ScalarAsync<bool>(
+                $"SELECT submit_fenced_at IS NULL AND state = 0 AND terminal_outcome IS NULL FROM mailer_attempt_leases WHERE attempt_id = '{seeded.DispatchId}';"));
+            Assert.Equal(0L, await fixture.ScalarAsync<long>(
+                $"SELECT count(*) FROM mailer_delivery_events WHERE attempt_id = '{seeded.DispatchId}';"));
+        }
+        finally
+        {
+            Directory.Delete(keyRingDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task LocalOutboundWorkerHost_Refuses_Route_Disabled_Between_Startup_And_Final_Admission()
+    {
+        DateTimeOffset seededAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+        string appName = "mailer-local-fixture-test";
+        string keyRingDir = CreateTempKeyRingDirectory(appName);
+
+        try
+        {
+            IDataProtectionProvider provider = DataProtectionProvider.Create(
+                new DirectoryInfo(keyRingDir),
+                builder => builder.SetApplicationName(appName));
+
+            RouteVersion trustedRoute = await SeedFakeRouteAsync("fake", FakeEmailTransport.DefaultTransportInstanceId, enabled: true);
+            var seeded = await SeedDispatchWithRecipientAsync(Scope, "recipient@fixture.invalid", seededAt, bindSender: true);
+            var rendered = CreateRenderedSnapshot(Scope);
+            await SeedProtectedPayloadAsync(Scope, seeded.MessageId, rendered, provider, Scope, seededAt);
+
+            var queue = new LocalDispatchQueue(() => DateTimeOffset.UtcNow);
+            var relay = new ScopedOutboxRelay(
+                new ContextFactory(fixture),
+                queue,
+                Scope,
+                Route,
+                "local-fixture-worker",
+                TimeSpan.FromSeconds(30));
+            OutboxRelayResult relayResult = await relay.RunOnceAsync(DateTimeOffset.UtcNow);
+            Assert.True(relayResult.Published);
+            DispatchClaimResult claimed = await queue.ClaimAsync(Scope.Tenant.Value, "local-fixture-worker", TimeSpan.FromSeconds(30), CancellationToken.None);
+            Assert.Equal(DispatchClaimStatus.Claimed, claimed.Status);
+
+            var fakeTransport = new FakeEmailTransport(FakeEmailTransport.DefaultTransportInstanceId, allowNonFixtureAddresses: false);
+            var pauses = new RoutePauseService(TimeProvider.System);
+            var dispatch = new ScopedOutboundDispatch(
+                new ContextFactory(fixture),
+                provider,
+                Scope,
+                trustedRoute,
+                fakeTransport,
+                pauses,
+                new RouteHealthService(TimeProvider.System),
+                "handoff/fixture",
+                "callback/fixture");
+
+            pauses.PauseRoute(trustedRoute, "operator", "fixture-pause");
+
+            DispatchWorkerResult result = await dispatch.RunOnceAsync(
+                claimed.Lease!,
+                new PinnedTransactionalHeaders
+                {
+                    Scope = Scope,
+                    SenderId = SenderId,
+                    RouteVersion = Route,
+                    RouteOptionsRef = "fixture/options",
+                    TemplateId = rendered.Template.Template.TemplateId,
+                    TemplateVersion = rendered.Template.Version,
+                    TemplateContentHash = rendered.Template.ContentHash,
+                    MailClass = UnsubscribeMailClass.Transactional,
+                    From = "sender@fixture.test",
+                    EnvelopeFrom = "bounce@fixture.test",
+                    ReplyTo = "reply@fixture.test",
+                    Subject = "Fixture subject",
+                    MessageIdDomain = "fixture.test"
+                },
+                "local-fixture-worker",
+                TimeSpan.FromSeconds(30),
+                attemptNumber: 1,
+                retryExpiresAt: DateTimeOffset.UtcNow.AddMinutes(5));
+
+            Assert.Equal(DispatchWorkerStatus.Denied, result.Status);
+            Assert.Empty(fakeTransport.ReceivedRequests);
+            Assert.True(await fixture.ScalarAsync<bool>(
+                $"SELECT submit_fenced_at IS NULL FROM mailer_attempt_leases WHERE attempt_id = '{seeded.DispatchId}';"));
+        }
+        finally
+        {
+            Directory.Delete(keyRingDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task LocalOutboundWorkerHost_Stops_Cleanly_On_Cancellation_With_Bounded_Polling()
+    {
+        string appName = "mailer-local-fixture-test";
+        string keyRingDir = CreateTempKeyRingDirectory(appName);
+
+        try
+        {
+            CreateTempKeyRingFile(keyRingDir, appName);
+            await SeedFakeRouteAsync("fake", FakeEmailTransport.DefaultTransportInstanceId, enabled: true);
+
+            Dictionary<string, string?> settings = BuildWorkerConfigSettings(keyRingDir, appName, runOnce: false);
+            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
+            using var output = new StringWriter();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => LocalOutboundWorkerHost.RunAsync(settings, output: output, cancellationToken: cts.Token));
+        }
+        finally
+        {
+            Directory.Delete(keyRingDir, recursive: true);
+        }
+    }
+
+    private static string CreateTempKeyRingDirectory(string appName)
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "mailer-relay-keyring-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        CreateTempKeyRingFile(dir, appName);
+        return dir;
+    }
+
+    private static void CreateTempKeyRingFile(string dir, string appName)
+    {
+        IDataProtectionProvider provider = DataProtectionProvider.Create(
+            new DirectoryInfo(dir),
+            builder => builder.SetApplicationName(appName));
+        provider.CreateProtector("mailer/test-init").Protect([1, 2, 3]);
+    }
+
+    private async Task<RouteVersion> SeedFakeRouteAsync(string transportKey, string instanceId, bool enabled)
+    {
+        await using var context = fixture.CreateContext();
+        var sender = SenderIdentity.Create(Scope, SenderVerificationStatus.Verified, "dkim");
+        var version = RouteVersion.Create(
+            Route,
+            Scope,
+            sender,
+            transportKey,
+            instanceId,
+            "fixture/ref",
+            "fixture/options",
+            RouteLimits.Create(1, 8192),
+            RouteVerificationState.Verified,
+            enabled);
+        Assert.True(await new RouteVersionStore(context).TryInsertAsync(version, SenderId));
+        return version;
+    }
+
+    private async Task<(Guid MessageId, Guid RecipientId, Guid DispatchId)> SeedDispatchWithRecipientAsync(
+        Scope scope, string recipientAddress, DateTimeOffset createdAt, bool bindSender)
+    {
+        var recipient = Recipient.Create(recipientAddress, 0, createdAt);
+        var sender = SenderIdentity.Create(scope, SenderVerificationStatus.Verified, "dkim");
+        var message = Message.Create(
+            scope,
+            sender,
+            "template",
+            1,
+            new Dictionary<string, string>(),
+            [recipient],
+            createdAt.AddHours(1),
+            createdAt);
+        await using var context = fixture.CreateContext();
+        var store = new IntakeStore(context);
+        string idempotencyKey = $"relay-fixture-{message.Id:N}";
+        var result = bindSender
+            ? await store.SubmitWithVerifiedSenderAsync(message, SenderId, idempotencyKey, createdAt.AddDays(1), createdAt)
+            : await store.SubmitAsync(message, idempotencyKey, createdAt.AddDays(1), createdAt);
+        Assert.True(result.IsNew);
+        var dispatchId = await fixture.ScalarAsync<Guid>($"SELECT id FROM mailer_outbox WHERE message_id = '{message.Id}';");
+        Assert.NotEqual(Guid.Empty, dispatchId);
+        return (message.Id, recipient.Id, dispatchId);
+    }
+
+    private Dictionary<string, string?> BuildWorkerConfigSettings(string keyRingDir, string appName, bool runOnce) => new(StringComparer.Ordinal)
+    {
+        ["Mailer:Transport:RuntimeMode"] = "Local",
+        ["Mailer:Transport:SmtpHost"] = "127.0.0.1",
+        ["Mailer:Transport:SenderAddress"] = "sender@fixture.test",
+        ["Mailer:Transport:Recipients"] = "recipient@fixture.invalid",
+        ["Mailer:Transport:InstanceId"] = FakeEmailTransport.DefaultTransportInstanceId,
+        [LocalOutboundWorkerHost.KeyEnabled] = "true",
+        [LocalOutboundWorkerHost.KeyRunOnce] = runOnce ? "true" : "false",
+        [LocalOutboundWorkerHost.KeyConnectionString] = fixture.ConnectionString,
+        [LocalOutboundWorkerHost.KeyKeyRingDirectory] = keyRingDir,
+        [LocalOutboundWorkerHost.KeyApplicationName] = appName,
+        [LocalOutboundWorkerHost.KeyTenantId] = Scope.Tenant.Value,
+        [LocalOutboundWorkerHost.KeyAppId] = Scope.App.Value,
+        [LocalOutboundWorkerHost.KeyStreamId] = Scope.Stream.Value,
+        [LocalOutboundWorkerHost.KeySenderId] = SenderId.ToString("D"),
+        [LocalOutboundWorkerHost.KeyRouteVersionId] = Route.Value,
+        [LocalOutboundWorkerHost.KeyRouteOptionsRef] = "fixture/options",
+        [LocalOutboundWorkerHost.KeyFrom] = "sender@fixture.test",
+        [LocalOutboundWorkerHost.KeyEnvelopeFrom] = "bounce@fixture.test",
+        [LocalOutboundWorkerHost.KeyReplyTo] = "reply@fixture.test",
+        [LocalOutboundWorkerHost.KeySubject] = "Fixture subject",
+        [LocalOutboundWorkerHost.KeyMessageIdDomain] = "fixture.test",
+        [LocalOutboundWorkerHost.KeyTemplateId] = CreateRenderedSnapshot(Scope).Template.Template.TemplateId,
+        [LocalOutboundWorkerHost.KeyTemplateVersion] = CreateRenderedSnapshot(Scope).Template.Version.ToString(),
+        [LocalOutboundWorkerHost.KeyTemplateContentHash] = CreateRenderedSnapshot(Scope).Template.ContentHash,
+        [LocalOutboundWorkerHost.KeyHandoffNamespace] = "handoff/fixture",
+        [LocalOutboundWorkerHost.KeyCallbackNamespace] = "callback/fixture",
+        [LocalOutboundWorkerHost.KeyPollIntervalMs] = "50",
+        [LocalOutboundWorkerHost.KeyLeaseDurationSeconds] = "30",
+        [LocalOutboundWorkerHost.KeyRetryExpirySeconds] = "300"
+    };
+
+    private Dictionary<string, string?> BuildWorkerEnvSettings(string keyRingDir, string appName, bool runOnce)
+    {
+        var env = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (KeyValuePair<string, string?> pair in BuildWorkerConfigSettings(keyRingDir, appName, runOnce))
+        {
+            env[pair.Key.Replace(":", "__", StringComparison.Ordinal)] = pair.Value;
+        }
+
+        return env;
+    }
+
+    private static async Task<(int ExitCode, string StdOut, string StdErr)> RunWorkerProcessAsync(
+        IReadOnlyDictionary<string, string?> envSettings)
+    {
+        string dll = Path.Combine(AppContext.BaseDirectory, "Mailer.Worker.dll");
+        Assert.True(File.Exists(dll), $"Missing built host assembly: {dll}");
+
+        var startInfo = new ProcessStartInfo("dotnet", $"\"{dll}\"")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            WorkingDirectory = AppContext.BaseDirectory
+        };
+        startInfo.Environment["ASPNETCORE_ENVIRONMENT"] = "Development";
+        foreach (KeyValuePair<string, string?> pair in envSettings)
+        {
+            startInfo.Environment[pair.Key] = pair.Value ?? string.Empty;
+        }
+
+        using Process process = Process.Start(startInfo) ?? throw new InvalidOperationException("Could not start Mailer.Worker process.");
+        Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
+        Task<string> stderrTask = process.StandardError.ReadToEndAsync();
+        bool exited = process.WaitForExit(30_000);
+        string stdout = await stdoutTask.ConfigureAwait(false);
+        string stderr = await stderrTask.ConfigureAwait(false);
+        return (exited ? process.ExitCode : -1, stdout, stderr);
     }
 }
