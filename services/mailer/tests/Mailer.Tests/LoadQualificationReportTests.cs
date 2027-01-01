@@ -261,7 +261,7 @@ public sealed class LoadQualificationReportTests : IDisposable
     {
         var startInfo = new ProcessStartInfo
         {
-            FileName = "powershell.exe",
+            FileName = OperatingSystem.IsWindows() ? "powershell.exe" : "pwsh",
             WorkingDirectory = serviceRoot,
             UseShellExecute = false,
             RedirectStandardOutput = true,
