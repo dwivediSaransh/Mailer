@@ -45,11 +45,47 @@ catch (InvalidOperationException exception)
 Console.WriteLine(
     "Dispatch handoff ready: claim lease -> immutable snapshot -> single admission -> one transport submission -> typed outcome (Accepted/Unknown terminal; no auto retry).");
 
-// No lease, snapshot, outcome or transport implementation is bound in this shell, so halt safely
-// after local validation instead of attempting transport, database or network work.
-Console.WriteLine(
-    "No lease, snapshot, outcome or transport implementation is bound; halting safely after local validation before any dispatch.");
-return 0;
+// No lease, snapshot, outcome or transport implementation is bound in this shell unless
+// Mailer:LocalFixture:Enabled is explicitly true.
+try
+{
+    if (!LocalOutboundWorkerHost.IsEnabled(settings))
+    {
+        Console.WriteLine(
+            "No lease, snapshot, outcome or transport implementation is bound; halting safely after local validation before any dispatch.");
+        return 0;
+    }
+
+    using var shutdown = new CancellationTokenSource();
+    ConsoleCancelEventHandler onCancel = (_, args) =>
+    {
+        args.Cancel = true;
+        shutdown.Cancel();
+    };
+    EventHandler onProcessExit = (_, _) => shutdown.Cancel();
+    Console.CancelKeyPress += onCancel;
+    AppDomain.CurrentDomain.ProcessExit += onProcessExit;
+    try
+    {
+        await LocalOutboundWorkerHost.RunAsync(settings, cancellationToken: shutdown.Token).ConfigureAwait(false);
+        return 0;
+    }
+    finally
+    {
+        Console.CancelKeyPress -= onCancel;
+        AppDomain.CurrentDomain.ProcessExit -= onProcessExit;
+    }
+}
+catch (OperationCanceledException)
+{
+    Console.WriteLine("Local fixture worker stopped cleanly.");
+    return 0;
+}
+catch (InvalidOperationException exception)
+{
+    Console.Error.WriteLine(exception.Message);
+    return 2;
+}
 
 static Dictionary<string, string?> LoadConfiguration()
 {

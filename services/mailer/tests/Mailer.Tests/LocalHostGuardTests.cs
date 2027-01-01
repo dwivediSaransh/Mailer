@@ -10,7 +10,9 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Mailer.Api.Hosting;
+using Mailer.Transport.Fake;
 using Mailer.Worker.Hosting;
+using Microsoft.AspNetCore.DataProtection;
 using Xunit;
 
 using ApiGate = Mailer.Api.Hosting.LocalHostStartupGate;
@@ -423,5 +425,197 @@ public sealed class LocalHostGuardTests
         }
 
         throw new TimeoutException($"API /health did not respond within {timeout}.", lastError);
+    }
+
+    // --- Local fixture worker host: pre-construction guardrails ------------------
+
+    private static string CreateTempKeyRingDirectory(string applicationName)
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "mailer-keyring-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        IDataProtectionProvider provider = DataProtectionProvider.Create(
+            new DirectoryInfo(dir),
+            builder => builder.SetApplicationName(applicationName));
+        IDataProtector protector = provider.CreateProtector("mailer/test-init");
+        protector.Protect([1, 2, 3]);
+        return dir;
+    }
+
+    private static Dictionary<string, string?> ValidLocalFixtureSettings(string keyRingDir) => new(StringComparer.Ordinal)
+    {
+        ["Mailer:Transport:RuntimeMode"] = "Local",
+        ["Mailer:Transport:SmtpHost"] = "127.0.0.1",
+        ["Mailer:Transport:SenderAddress"] = "news@example.com",
+        ["Mailer:Transport:Recipients"] = "alice@example.com",
+        ["Mailer:Transport:InstanceId"] = FakeEmailTransport.DefaultTransportInstanceId,
+        [LocalOutboundWorkerHost.KeyEnabled] = "true",
+        [LocalOutboundWorkerHost.KeyRunOnce] = "true",
+        [LocalOutboundWorkerHost.KeyConnectionString] = "Host=127.0.0.1;Port=5432;Database=mailer_intake_fixture1;Username=postgres;Password=postgres",
+        [LocalOutboundWorkerHost.KeyKeyRingDirectory] = keyRingDir,
+        [LocalOutboundWorkerHost.KeyApplicationName] = "mailer-fixture-app",
+        [LocalOutboundWorkerHost.KeyTenantId] = "acme",
+        [LocalOutboundWorkerHost.KeyAppId] = "billing",
+        [LocalOutboundWorkerHost.KeyStreamId] = "transactional",
+        [LocalOutboundWorkerHost.KeySenderId] = "11111111-1111-1111-1111-111111111111",
+        [LocalOutboundWorkerHost.KeyRouteVersionId] = "scoped-v1",
+        [LocalOutboundWorkerHost.KeyRouteOptionsRef] = "fixture/options",
+        [LocalOutboundWorkerHost.KeyFrom] = "sender@fixture.test",
+        [LocalOutboundWorkerHost.KeyEnvelopeFrom] = "bounce@fixture.test",
+        [LocalOutboundWorkerHost.KeyReplyTo] = "reply@fixture.test",
+        [LocalOutboundWorkerHost.KeySubject] = "Fixture subject",
+        [LocalOutboundWorkerHost.KeyMessageIdDomain] = "fixture.test",
+        [LocalOutboundWorkerHost.KeyTemplateId] = "template",
+        [LocalOutboundWorkerHost.KeyTemplateVersion] = "1",
+        [LocalOutboundWorkerHost.KeyTemplateContentHash] = "hash-v1",
+        [LocalOutboundWorkerHost.KeyHandoffNamespace] = "handoff/fixture",
+        [LocalOutboundWorkerHost.KeyCallbackNamespace] = "callback/fixture",
+        [LocalOutboundWorkerHost.KeyPollIntervalMs] = "100",
+        [LocalOutboundWorkerHost.KeyLeaseDurationSeconds] = "30",
+        [LocalOutboundWorkerHost.KeyRetryExpirySeconds] = "300"
+    };
+
+    [Fact]
+    public void Local_fixture_worker_is_disabled_by_default_and_rejects_invalid_toggle()
+    {
+        Assert.False(LocalOutboundWorkerHost.IsEnabled(new Dictionary<string, string?>()));
+        Assert.False(LocalOutboundWorkerHost.IsEnabled(new Dictionary<string, string?>
+        {
+            [LocalOutboundWorkerHost.KeyEnabled] = "false"
+        }));
+        Assert.Throws<InvalidOperationException>(() => LocalOutboundWorkerHost.IsEnabled(new Dictionary<string, string?>
+        {
+            [LocalOutboundWorkerHost.KeyEnabled] = "maybe"
+        }));
+    }
+
+    [Theory]
+    [InlineData("localhost")]
+    [InlineData("10.0.0.5")]
+    [InlineData("8.8.8.8")]
+    [InlineData("127.0.0.1,10.0.0.5")]
+    public void Local_fixture_worker_rejects_non_literal_or_non_loopback_postgres_hosts(string host)
+    {
+        string keyRingDir = CreateTempKeyRingDirectory("mailer-fixture-app");
+        try
+        {
+            Dictionary<string, string?> settings = ValidLocalFixtureSettings(keyRingDir);
+            settings[LocalOutboundWorkerHost.KeyConnectionString] =
+                $"Host={host};Port=5432;Database=mailer_intake_fixture1;Username=postgres;Password=postgres";
+
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(
+                () => LocalOutboundWorkerHost.ValidateConfiguration(settings));
+            Assert.Contains("loopback", ex.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            Directory.Delete(keyRingDir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("postgres")]
+    [InlineData("mailer")]
+    [InlineData("mailer_prod")]
+    [InlineData("mailer_shared_dev")]
+    [InlineData("custom_db")]
+    public void Local_fixture_worker_rejects_shared_or_non_disposable_databases(string database)
+    {
+        string keyRingDir = CreateTempKeyRingDirectory("mailer-fixture-app");
+        try
+        {
+            Dictionary<string, string?> settings = ValidLocalFixtureSettings(keyRingDir);
+            settings[LocalOutboundWorkerHost.KeyConnectionString] =
+                $"Host=127.0.0.1;Port=5432;Database={database};Username=postgres;Password=postgres";
+
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(
+                () => LocalOutboundWorkerHost.ValidateConfiguration(settings));
+            Assert.Contains("disposable fixture database", ex.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            Directory.Delete(keyRingDir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("Mailer:Ses:Mock", "true")]
+    [InlineData("Mailer:Ses:Region", "us-east-1")]
+    [InlineData("Mailer:Transport:RuntimeMode", "Remote")]
+    [InlineData("Mailer:Transport:NonlocalApproved", "true")]
+    [InlineData("Mailer:Transport:InstanceId", "ses_prod_1")]
+    public void Local_fixture_worker_rejects_real_mock_or_remote_transport_settings(string key, string value)
+    {
+        string keyRingDir = CreateTempKeyRingDirectory("mailer-fixture-app");
+        try
+        {
+            Dictionary<string, string?> settings = ValidLocalFixtureSettings(keyRingDir);
+            settings[key] = value;
+
+            Assert.Throws<InvalidOperationException>(() => LocalOutboundWorkerHost.ValidateConfiguration(settings));
+        }
+        finally
+        {
+            Directory.Delete(keyRingDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Local_fixture_worker_rejects_missing_keyring_and_unbounded_timings()
+    {
+        string missingDir = Path.Combine(Path.GetTempPath(), "mailer-missing-keyring-" + Guid.NewGuid().ToString("N"));
+        Dictionary<string, string?> missingKeyRing = ValidLocalFixtureSettings(missingDir);
+        Assert.Throws<InvalidOperationException>(() => LocalOutboundWorkerHost.ValidateConfiguration(missingKeyRing));
+
+        string keyRingDir = CreateTempKeyRingDirectory("mailer-fixture-app");
+        try
+        {
+            Dictionary<string, string?> busyPoll = ValidLocalFixtureSettings(keyRingDir);
+            busyPoll[LocalOutboundWorkerHost.KeyPollIntervalMs] = "10";
+            Assert.Throws<InvalidOperationException>(() => LocalOutboundWorkerHost.ValidateConfiguration(busyPoll));
+
+            Dictionary<string, string?> badExpiry = ValidLocalFixtureSettings(keyRingDir);
+            badExpiry[LocalOutboundWorkerHost.KeyLeaseDurationSeconds] = "60";
+            badExpiry[LocalOutboundWorkerHost.KeyRetryExpirySeconds] = "30";
+            Assert.Throws<InvalidOperationException>(() => LocalOutboundWorkerHost.ValidateConfiguration(badExpiry));
+        }
+        finally
+        {
+            Directory.Delete(keyRingDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Worker_process_disabled_local_fixture_mode_preserves_validation_only_behavior()
+    {
+        var settings = new Dictionary<string, string?>(SafeSettings())
+        {
+            ["Mailer__LocalFixture__Enabled"] = "false",
+            ["Mailer__LocalFixture__ConnectionString"] = "Host=8.8.8.8;Database=prod"
+        };
+
+        using Process process = StartHost(WorkerAssembly, settings);
+        (int exitCode, string stdout, string stderr) = RunToExit(process);
+
+        Assert.Equal(0, exitCode);
+        Assert.Contains("halting safely after local validation", stdout);
+        Assert.DoesNotContain("Local fixture worker active", stdout);
+        Assert.Equal(string.Empty, stderr);
+    }
+
+    [Fact]
+    public void Worker_process_invalid_local_fixture_mode_fails_closed_before_db_or_broker()
+    {
+        var settings = new Dictionary<string, string?>(SafeSettings())
+        {
+            ["Mailer__LocalFixture__Enabled"] = "true",
+            ["Mailer__LocalFixture__ConnectionString"] = "Host=10.0.0.8;Port=5432;Database=mailer_prod;Username=postgres;Password=postgres"
+        };
+
+        using Process process = StartHost(WorkerAssembly, settings);
+        (int exitCode, string stdout, string stderr) = RunToExit(process);
+
+        Assert.Equal(2, exitCode);
+        Assert.Contains("loopback", stderr, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Local fixture worker active", stdout);
     }
 }

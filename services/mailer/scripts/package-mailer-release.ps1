@@ -28,7 +28,7 @@ function Assert-PackagePath([string]$Name) {
         $relative.Split('/') -contains '..' -or $relative.Split('/') -contains '.') {
         throw "Unsafe package entry: $Name"
     }
-    if ($relative -match '(?i)(^|/)([.]env(?:[.][^/]+)?|appsettings[.](development|production|local)[.]json|[^/]+[.](pfx|p12|pem|key))$') {
+    if ($relative -match '(?i)(^|/)([.]env(?:[.][^/]+)?|[.]npmrc|appsettings(?:[.][^/]+)?[.]json|[^/]+[.](pfx|p12|pem|key))$') {
         throw "Machine configuration or private key file is not portable: $Name"
     }
 }

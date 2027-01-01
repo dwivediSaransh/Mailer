@@ -65,6 +65,20 @@ try {
     Remove-Item -LiteralPath $suspicious
     $checks++
 
+    $baseSettings = Join-Path $inputs.OutboundPath 'appsettings.json'
+    Set-Content -LiteralPath $baseSettings -Value '{}'
+    Assert-Fails { & $PackageScript @separate @inputs } 'Machine configuration or private key file is not portable'
+    if (Test-Path -LiteralPath $separate.OutputPath) { throw 'Machine settings created package output.' }
+    Remove-Item -LiteralPath $baseSettings
+    $checks++
+
+    $npmSettings = Join-Path $inputs.PortalPath '.npmrc'
+    Set-Content -LiteralPath $npmSettings -Value '# fixture'
+    Assert-Fails { & $PackageScript @separate @inputs } 'Machine configuration or private key file is not portable'
+    if (Test-Path -LiteralPath $separate.OutputPath) { throw 'Registry settings created package output.' }
+    Remove-Item -LiteralPath $npmSettings
+    $checks++
+
     Remove-Item -LiteralPath (Join-Path $inputs.PortalPath $samples.PortalPath)
     Assert-Fails { & $PackageScript @separate @inputs } 'Missing component entry point: index.html'
     if (Test-Path -LiteralPath $separate.OutputPath) { throw 'Missing input created package output.' }
