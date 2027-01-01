@@ -6767,5 +6767,26 @@
     "testCommand": "Exercise the adapter in the existing scoped relay PostgreSQL fixture with the protected reader, persisted verified route and a fake IEmailTransport through DispatchWorker.RunOnceAsync. Assert one fake submission only after final admission, with the exact pinned recipient, rendered content, approved MIME From header, pinned SenderIdentityId, message identity and route; verify MIME bytes and SHA-256 are stable for identical immutable inputs. Cover wrong attempt, scope, sender, route/options reference, template/version/hash, missing or expired pin or render, unusable route, invalid header, oversized MIME and cancellation. Prove invalid binding never reaches the transport and leave queue acknowledgement untouched. Run ScopedOutboxRelayTests, ProtectedRenderSnapshotReaderTests, OutboxRouteStoreTests with the reviewed disposable PostgreSQL fixture, focused MimeComposer and DispatchWorker tests, ArchitectureDependencyTests, and Mailer.sln build on SDK 11.0.101. Run scoped diff check, redacted staged secret scan and native independent exact-revision review.",
     "lastParentUnit": false,
     "operatorOnly": false
+  },
+  "MLR-0334": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Persistence.PostgreSql/AttemptHandoffStore.cs",
+      "services/mailer/src/Mailer.Persistence.PostgreSql/CallbackCorrelationStore.cs",
+      "services/mailer/tests/Mailer.Tests/ScopedOutboxRelayTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W2",
+    "roleId": "A03",
+    "estimatedMinutes": 90,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0334.md",
+    "testCommand": "Exercise DispatchWorker with the existing pinned snapshot and fake transport, real PostgreSQL terminal outcome and handoff, restart replay, callback acceptance, accepted versus unknown, missing or wrong pin, wrong owner and fence, conflicting prior event or receipt, rollback and cancellation. Cover no resend and no broker ack in this component. Run the existing isolated scoped relay PostgreSQL, outcome and feedback integration tests, scoped diff check, staged secret scan and SDK 11.0.101 solution build. Obtain matching independent review.",
+    "lastParentUnit": false,
+    "operatorOnly": false
   }
 }
