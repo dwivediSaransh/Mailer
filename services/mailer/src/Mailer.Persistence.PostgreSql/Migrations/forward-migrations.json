@@ -105,6 +105,10 @@
     {
       "file": "025_outbox_route_assignments.sql",
       "sha256": "def7ae10bcc32ecc0136e1ec04a2f1ca2927fd47f305c804339d0ddae97893f2"
+    },
+    {
+      "file": "026_attempt_submit_fence.sql",
+      "sha256": "972f087d6e0091f9fb99e1d419578780dd18e67c3f645e290a3b6e678fa5205e"
     }
   ],
   "rollbackOnly": [

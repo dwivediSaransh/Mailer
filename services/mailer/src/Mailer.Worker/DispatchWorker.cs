@@ -33,6 +33,23 @@ public sealed record AttemptSnapshot(
     int AttemptNumber,
     DateTimeOffset RetryExpiresAt);
 
+/// <summary>Result of durably reserving an open lease immediately before transport submission.</summary>
+public sealed record AttemptSubmitFenceResult(bool IsReserved, string? Reason = null);
+
+/// <summary>
+/// Durable pre-transport fence port. Reserving must commit outside any settlement transaction
+/// before the transport boundary is crossed.
+/// </summary>
+public interface IAttemptSubmitFence
+{
+    Task<AttemptSubmitFenceResult> ReserveForSubmitAsync(
+        Guid attemptId,
+        string leaseOwner,
+        long fence,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default);
+}
+
 /// <summary>
 /// The immutable snapshot port. The composition root adapts the durable attempt row to it; the
 /// worker never reads the database directly and never re-reads the snapshot after a handoff.
@@ -155,6 +172,7 @@ public sealed class DispatchWorker
     private readonly RoutePauseService _pauses;
     private readonly RouteHealthService _health;
     private readonly TimeProvider _clock;
+    private readonly IAttemptSubmitFence? _submitFence;
 
     /// <summary>
     /// Creates a worker for one composition root.
@@ -168,7 +186,8 @@ public sealed class DispatchWorker
         IAttemptOutcomeStore outcomes,
         RoutePauseService pauses,
         RouteHealthService health,
-        TimeProvider clock)
+        TimeProvider clock,
+        IAttemptSubmitFence? submitFence = null)
     {
         _leases = leases ?? throw new ArgumentNullException(nameof(leases));
         _snapshots = snapshots ?? throw new ArgumentNullException(nameof(snapshots));
@@ -178,6 +197,7 @@ public sealed class DispatchWorker
         _pauses = pauses ?? throw new ArgumentNullException(nameof(pauses));
         _health = health ?? throw new ArgumentNullException(nameof(health));
         _clock = clock ?? throw new ArgumentNullException(nameof(clock));
+        _submitFence = submitFence;
     }
 
     /// <summary>
@@ -266,6 +286,52 @@ public sealed class DispatchWorker
                 lease.LeaseOwner,
                 admission.AuditReason,
                 0);
+        }
+
+        if (_submitFence is not null)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            DateTimeOffset beforeReserveNow = _clock.GetUtcNow();
+            if (beforeReserveNow >= lease.LeaseExpiresAt)
+            {
+                return new DispatchWorkerResult(
+                    DispatchWorkerStatus.Denied,
+                    item.AttemptId,
+                    lease.Fence,
+                    lease.LeaseOwner,
+                    "The attempt lease expired before the durable submit fence could be reserved; nothing was sent.",
+                    0);
+            }
+
+            AttemptSubmitFenceResult reservation = await _submitFence
+                .ReserveForSubmitAsync(item.AttemptId, lease.LeaseOwner, lease.Fence, beforeReserveNow, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (!reservation.IsReserved)
+            {
+                return new DispatchWorkerResult(
+                    DispatchWorkerStatus.Denied,
+                    item.AttemptId,
+                    lease.Fence,
+                    lease.LeaseOwner,
+                    reservation.Reason ?? "The durable submit fence could not be reserved; nothing was sent.",
+                    0);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            DateTimeOffset afterReserveNow = _clock.GetUtcNow();
+            if (afterReserveNow >= lease.LeaseExpiresAt)
+            {
+                return new DispatchWorkerResult(
+                    DispatchWorkerStatus.Denied,
+                    item.AttemptId,
+                    lease.Fence,
+                    lease.LeaseOwner,
+                    "The attempt lease expired during submit-fence acknowledgement; transport was not started.",
+                    0);
+            }
         }
 
         TransportSubmission submission = BuildSubmission(snapshot, item.AttemptId);
