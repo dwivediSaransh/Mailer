@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Mailer.Domain.Messages;
 using Mailer.Domain.Routing;
@@ -190,6 +191,91 @@ public sealed class OutboxRouteStoreTests(IntakeMigrationFixture fixture) : ICla
         await fixture.ExecuteAsync($"DELETE FROM mailer_messages WHERE id = '{claim.MessageId}';");
         Assert.Null(await store.FindPinnedAsync(Owner, claim.DispatchId));
         Assert.Equal(0, await CountAsync());
+    }
+
+    [Fact]
+    public async Task ReadPinnedDispatchReturnsExactPersistedInputsWithoutMutatingStateOrLeakingAddress()
+    {
+        await using var context = fixture.CreateContext();
+        await SeedRouteAsync(context, Route, Owner, SenderId);
+        await SeedRouteAsync(context, Replacement, Owner, SenderId);
+        var created = Now.AddMinutes(-2);
+        var expiresAt = Now.AddHours(1);
+        var sender = SenderIdentity.Create(Owner, SenderVerificationStatus.Verified, "dkim");
+        var message = Message.Create(Owner, sender, "welcome", 1, new Dictionary<string, string> { ["name"] = "Ada" },
+            [Recipient.Create("pinned-recipient@fixture.invalid", 0, created)], expiresAt, created);
+        var intake = new IntakeStore(context);
+        var intakeResult = await intake.SubmitWithVerifiedSenderAsync(message, SenderId, "read-pinned", Now.AddDays(1), created);
+        Assert.True(intakeResult.IsNew);
+
+        var outbox = new OutboxStore(context);
+        var lease = await outbox.ClaimAsync(Owner.Tenant.Value, "worker-read", LeaseDuration, Now);
+        var claim = Assert.IsType<OutboxClaim>(lease.Claim);
+
+        var store = new OutboxRouteStore(context);
+        Assert.True(await store.TryPinAsync(Owner, claim, Route, Now));
+
+        var projection = await store.ReadPinnedDispatchAsync(Owner, claim.DispatchId, Route, Now);
+        Assert.NotNull(projection);
+        Assert.Equal(claim.DispatchId, projection.DispatchId);
+        Assert.Equal(message.Id, projection.MessageId);
+        Assert.Equal(claim.RecipientId, projection.RecipientId);
+        Assert.Equal(SenderId, projection.SenderId);
+        Assert.Equal(Route, projection.RouteVersion);
+        Assert.Equal("pinned-recipient@fixture.invalid", projection.RecipientAddress);
+        Assert.Equal(message.ContentHash, projection.ContentHash);
+        Assert.Equal(created, projection.CreatedAt);
+        Assert.Equal(expiresAt, projection.ExpiresAt);
+        Assert.DoesNotContain("pinned-recipient@fixture.invalid", projection.ToString(), StringComparison.Ordinal);
+
+        Assert.Equal(Route, await store.FindPinnedAsync(Owner, claim.DispatchId));
+        Assert.Equal(1, await CountAsync());
+        Assert.Equal((int)OutboxState.InProgress, await fixture.ScalarAsync<int>(
+            $"SELECT state FROM mailer_outbox WHERE id = '{claim.DispatchId}';"));
+        Assert.Equal(claim.LeaseId, await fixture.ScalarAsync<Guid>(
+            $"SELECT lease_id FROM mailer_outbox WHERE id = '{claim.DispatchId}';"));
+    }
+
+    [Fact]
+    public async Task ReadPinnedDispatchRejectsInvalidInputAndReturnsNullForMismatchAbsenceOrExpiry()
+    {
+        await using var context = fixture.CreateContext();
+        await SeedRouteAsync(context, Route, Owner, SenderId);
+        await SeedRouteAsync(context, Replacement, Owner, SenderId);
+        var expiresAt = Now.AddSeconds(10);
+        var claim = await SeedAndClaimAsync(context, expiresAt: expiresAt);
+        var store = new OutboxRouteStore(context);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => store.ReadPinnedDispatchAsync(default, claim.DispatchId, Route, Now));
+        await Assert.ThrowsAsync<ArgumentException>(() => store.ReadPinnedDispatchAsync(Owner, Guid.Empty, Route, Now));
+        await Assert.ThrowsAsync<ArgumentException>(() => store.ReadPinnedDispatchAsync(Owner, claim.DispatchId, default, Now));
+        await Assert.ThrowsAsync<ArgumentException>(() => store.ReadPinnedDispatchAsync(Owner, claim.DispatchId, Route, default));
+
+        Assert.Null(await store.ReadPinnedDispatchAsync(Owner, claim.DispatchId, Route, Now));
+
+        Assert.True(await store.TryPinAsync(Owner, claim, Route, Now));
+
+        var foreignApp = Scope.Create(Owner.Tenant, AppId.Create("other-app"), Owner.Stream);
+        var foreignStream = Scope.Create(Owner.Tenant, Owner.App, StreamId.Create("other-stream"));
+        Assert.Null(await store.ReadPinnedDispatchAsync(Owner, Guid.NewGuid(), Route, Now));
+        Assert.Null(await store.ReadPinnedDispatchAsync(Foreign, claim.DispatchId, Route, Now));
+        Assert.Null(await store.ReadPinnedDispatchAsync(foreignApp, claim.DispatchId, Route, Now));
+        Assert.Null(await store.ReadPinnedDispatchAsync(foreignStream, claim.DispatchId, Route, Now));
+        Assert.Null(await store.ReadPinnedDispatchAsync(Owner, claim.DispatchId, Replacement, Now));
+        Assert.Null(await store.ReadPinnedDispatchAsync(Owner, claim.DispatchId, Route, expiresAt));
+        Assert.Null(await store.ReadPinnedDispatchAsync(Owner, claim.DispatchId, Route, expiresAt.AddSeconds(1)));
+    }
+
+    [Fact]
+    public async Task ReadPinnedDispatchPropagatesCancellation()
+    {
+        await using var context = fixture.CreateContext();
+        var store = new OutboxRouteStore(context);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            store.ReadPinnedDispatchAsync(Owner, Guid.NewGuid(), Route, Now, cts.Token));
     }
 
     private static async Task<OutboxClaim> SeedAndClaimAsync(

@@ -1,4 +1,5 @@
 using System;
+using System.Data;
 using System.Threading;
 using System.Threading.Tasks;
 using Mailer.Domain.Messages;
@@ -47,6 +48,22 @@ public sealed class OutboxRouteStore(MailerDbContext context)
     private const string FindPinnedSql = """
         SELECT route_version_id FROM mailer_outbox_route_assignments
         WHERE dispatch_id = @dispatch AND tenant_id = @tenant AND app_id = @app AND stream_id = @stream;
+        """;
+
+    private const string ReadPinnedDispatchSql = """
+        SELECT a.dispatch_id, a.message_id, a.recipient_id, a.sender_id, a.route_version_id,
+               r.address, m.content_hash, m.created_at, m.expires_at
+        FROM mailer_outbox_route_assignments a
+        JOIN mailer_messages m
+          ON (m.id, m.tenant_id, m.app_id, m.stream_id) = (a.message_id, a.tenant_id, a.app_id, a.stream_id)
+        JOIN mailer_recipients r
+          ON (r.id, r.message_id) = (a.recipient_id, a.message_id)
+        WHERE a.dispatch_id = @dispatch
+          AND a.tenant_id = @tenant
+          AND a.app_id = @app
+          AND a.stream_id = @stream
+          AND a.route_version_id = @route
+          AND m.expires_at > @now;
         """;
 
     private readonly MailerDbContext _context = context ?? throw new ArgumentNullException(nameof(context));
@@ -115,6 +132,67 @@ public sealed class OutboxRouteStore(MailerDbContext context)
         }
     }
 
+    /// <summary>
+    /// Reads the persisted message and recipient inputs for a pinned outbox dispatch in the exact
+    /// scope and expected route version, without mutating rows or inferring send eligibility.
+    /// </summary>
+    public async Task<PinnedOutboxDispatch?> ReadPinnedDispatchAsync(
+        Scope scope,
+        Guid dispatchId,
+        RouteVersionId expectedRouteId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        if (scope == default)
+        {
+            throw new ArgumentException("A scoped dispatch read requires a tenant, application and stream.", nameof(scope));
+        }
+
+        if (dispatchId == Guid.Empty)
+        {
+            throw new ArgumentException("A dispatch id is required.", nameof(dispatchId));
+        }
+
+        if (expectedRouteId == default)
+        {
+            throw new ArgumentException("An expected route version is required.", nameof(expectedRouteId));
+        }
+
+        if (now == default)
+        {
+            throw new ArgumentException("An explicit evaluation timestamp is required.", nameof(now));
+        }
+
+        await _context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await using var command = CreateScopeCommand(ReadPinnedDispatchSql, scope, dispatchId);
+            command.Parameters.AddWithValue("route", expectedRouteId.Value);
+            command.Parameters.AddWithValue("now", now.UtcDateTime);
+            await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SingleRow, cancellationToken)
+                .ConfigureAwait(false);
+            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                return null;
+            }
+
+            return new PinnedOutboxDispatch(
+                DispatchId: reader.GetGuid(0),
+                MessageId: reader.GetGuid(1),
+                RecipientId: reader.GetGuid(2),
+                SenderId: reader.GetGuid(3),
+                RouteVersion: RouteVersionId.Create(reader.GetString(4)),
+                RecipientAddress: reader.GetString(5),
+                ContentHash: reader.GetString(6),
+                CreatedAt: reader.GetFieldValue<DateTimeOffset>(7).ToUniversalTime(),
+                ExpiresAt: reader.GetFieldValue<DateTimeOffset>(8).ToUniversalTime());
+        }
+        finally
+        {
+            await _context.Database.CloseConnectionAsync().ConfigureAwait(false);
+        }
+    }
+
     private NpgsqlCommand CreateScopeCommand(string sql, Scope scope, Guid dispatchId)
     {
         var command = new NpgsqlCommand(sql, (NpgsqlConnection)_context.Database.GetDbConnection());
@@ -124,4 +202,21 @@ public sealed class OutboxRouteStore(MailerDbContext context)
         command.Parameters.AddWithValue("stream", scope.Stream.Value);
         return command;
     }
+}
+
+/// <summary>Read-only projection of a pinned outbox dispatch and its persisted message and recipient inputs.</summary>
+public sealed record PinnedOutboxDispatch(
+    Guid DispatchId,
+    Guid MessageId,
+    Guid RecipientId,
+    Guid SenderId,
+    RouteVersionId RouteVersion,
+    string RecipientAddress,
+    string ContentHash,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset ExpiresAt)
+{
+    /// <summary>Formats non-PII identifiers without exposing the recipient address in diagnostics.</summary>
+    public override string ToString() =>
+        $"PinnedOutboxDispatch {{ DispatchId = {DispatchId}, MessageId = {MessageId}, RecipientId = {RecipientId}, SenderId = {SenderId}, RouteVersion = {RouteVersion} }}";
 }
