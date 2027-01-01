@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "app": "mailer",
+  "gate": "MAILER_LOCAL_SNAPSHOT_READER_BASELINE",
+  "recordedAtUtc": "2027-01-01T09:13:47.259604+00:00",
+  "authorization": "Owner instruction to prepare the smallest scoped dispatch snapshot reader prerequisite for Gemini under existing local coding authority.",
+  "scope": "Use the existing checkout and isolated fixtures. No provider calls, DNS changes, live delivery, shared database changes, service installation, publication or deployment. The linked story retains its full approval and actual release evidence requirements. Use focused tests only. No stress, benchmark or sustained load run.",
+  "releaseCondition": "PR #43 must be merged into protected Mailer main with its independently reviewed correction. Verify matching corrected decoder, writer, and codec test blobs on the existing Gemini checkout before approving this gate. Preserve the MLR-0121 AWS gate.",
+  "canonicalCandidate": "2f98b357c47b64031d6dd18732646ffc7fbd213a",
+  "stories": {
+    "MLR-0330": {
+      "parent": "MLR-0121",
+      "title": "Read protected intake snapshots for a scoped dispatch",
+      "deps": [
+        "MLR-0311",
+        "MLR-0328"
+      ],
+      "files": [
+        "services/mailer/src/Mailer.Worker/Mailer.Worker.csproj",
+        "services/mailer/src/Mailer.Worker/Hosting/ProtectedRenderSnapshotReader.cs",
+        "services/mailer/tests/Mailer.Tests/ProtectedRenderSnapshotReaderTests.cs"
+      ],
+      "work": "Add a worker-side reader for a single message and full tenant, application and stream scope. Reuse RetentionStore.ReadEncryptedPayloadAsync, the explicitly injected dedicated ASP.NET Core IDataProtectionProvider, the existing v1 protection reference/purpose, and RenderSnapshotEnvelope.Deserialize from the corrected canonical MLR-0328 revision. Match the intake protector purpose exactly, including the message UUID in N form. Refuse empty IDs, missing or unknown references, implausibly large ciphertext, mismatched purpose, wrong key and malformed decrypted data. Clear the temporary plaintext buffer even when decoding fails. Preserve cancellation and actual store failures; never fall back to plaintext, a default provider, a different scope or re-rendering. Return the decoded frozen snapshot only to the trusted worker caller. Use only the existing ASP.NET Core shared framework if an explicit reference is needed. No API writer, schema, Program, key provisioning, queue or transport changes.",
+      "checks": "Use SDK 11.0.101, the existing isolated fixtures and an ephemeral dedicated protector. Prove matching writer-format bytes from the existing scoped store can be read and that foreign tenant, app, stream and message, wrong provider/reference, tampered or oversized payloads, missing or retention-removed rows, malformed protected JSON and cancellation are handled. Run ProtectedRenderSnapshotReaderTests and RenderSnapshotEnvelopeTests and build Mailer.sln."
+    }
+  }
+}
