@@ -6833,5 +6833,50 @@
     "testCommand": "Exercise the real scoped outbox, frozen render, persisted route, PostgreSQL admission, durable submit fence and outcome/handoff under one isolated fixture with an injected fake transport. Assert exactly one admitted submission and transactional settlement. Prove global and exact stream suppression prevent transport without consuming the submit marker, and neighboring scope suppression cannot cross the tenant/app/stream boundary. Prove malformed or expired broker leases, wrong logical attempt or pinned route, and same-route-ID instance/options mismatch cannot send. Prove elapsed composition time cannot extend the database claim beyond the broker deadline. Prove payload or retry expiry before or during database reservation prevents the call even while the lease remains open. Leave ack, receipt handles and actual broker state unchanged. Prove cancellation, fail-closed behavior on unrelated persistence failure, focused worker/recovery/architecture tests, and matching independent review.",
     "lastParentUnit": false,
     "operatorOnly": false
+  },
+  "MLR-0337": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Persistence.PostgreSql/AttemptHandoffStore.cs",
+      "services/mailer/src/Mailer.Worker/Hosting/ScopedOutboundLeaseConsumer.cs",
+      "services/mailer/tests/Mailer.Tests/ScopedOutboxRelayTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W2",
+    "roleId": "A03",
+    "estimatedMinutes": 90,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0337.md",
+    "testCommand": "Use the existing isolated PostgreSQL fixture, scoped relay and fake transport/queue. Prove acknowledgement sees both committed rows in another database context, handles duplicate completion and broker unavailability, resumes Accepted and Unknown acknowledgements after restart or new receipt, and makes no second send. Assert an expired marked lease settles Unknown without snapshot input. Verify matching proof with an advancing clock and later provider feedback. Prove wrong route or scope, conflicting server observations from a second namespace, competing/expired broker lease, missing or contradictory handoff, database failure, and cancellation never acknowledge. Prove all broker and PostgreSQL tokens remain distinct, and provider receipt replay needs no raw receipt. Run focused relay, dispatch, feedback and architecture checks, solution build, exact diff and redacted scan. Require distinct independent review.",
+    "lastParentUnit": false,
+    "operatorOnly": false
+  },
+  "MLR-0338": {
+    "Issue Type": "Story",
+    "kind": "Story",
+    "Entry Gate": "MAILER_STANDING_LOCAL_CODING",
+    "requiresScopeSplit": false,
+    "plannedFiles": [
+      "services/mailer/src/Mailer.Worker/Program.cs",
+      "services/mailer/src/Mailer.Worker/Hosting/LocalOutboundWorkerHost.cs",
+      "services/mailer/src/Mailer.Worker/Hosting/ScopedOutboundDispatch.cs",
+      "services/mailer/src/Mailer.Worker/Mailer.Worker.csproj",
+      "services/mailer/tests/Mailer.Tests/LocalHostGuardTests.cs",
+      "services/mailer/tests/Mailer.Tests/ScopedOutboxRelayTests.cs"
+    ],
+    "executionQueue": "backend",
+    "executionApproved": true,
+    "parentV3": "",
+    "wave": "W2",
+    "roleId": "A03",
+    "estimatedMinutes": 90,
+    "brief": "autopilot/projects/mailer/agent-packages/backend/mlr-0338.md",
+    "testCommand": "Run existing LocalHostGuardTests and a real executable integration test using the disposable PostgreSQL fixture, matching scoped outbox row seeded relative to executable UTC, a protected render key ring, synthetic addresses and the in-process fake transport. Validate a single literal loopback address and the disposable fixture database identity before mutation. Check disabled and invalid modes do not access database, key ring or broker; non-loopback or shared database, mock/real provider settings and persisted SES routes fail closed. Prove a real persisted recipient fails before reservation despite a synthetic configuration and the actual effective sender/return/reply headers are synthetic. In valid mode verify the outbox, attempt marker, atomic terminal/handoff record and broker acknowledgement. A bounded single-pass option may exercise the real host path and exit normally, with a safe minimal acknowledgement result after CompleteAsync and no log of handles or receipts. Verify controlled shutdown and bounded polling. No negative route may submit even if its constraints change between startup validation and final admission. Verify solution build, focused architecture and worker tests, diff, redacted scan and matching independent review.",
+    "lastParentUnit": false,
+    "operatorOnly": false
   }
 }
