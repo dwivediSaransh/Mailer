@@ -13,6 +13,9 @@
       - Warmup count equals 3, and all four persistence counters (messages, recipients,
         outbox, reservations) equal accepted + 3 warmups (18503), with persisted = true
         and passed = true.
+      - Checks elapsed time against the last offered slot, sender concurrency against the
+        generator's 32-request capacity, scheduling-gap plausibility, and the exact
+        reported Sent/Seconds rate.
       - Rejects missing, malformed, and internally inconsistent reports.
 
     IMPORTANT: Valid metrics alone cannot qualify a host or artifact. Sample reports are
@@ -182,6 +185,22 @@ function Validate-Phase {
     }
 
     $expectedOffered = $ExpectedSeconds * $ExpectedRate
+    # local-load.ps1 measures a fixed slot schedule, slot 0 through Offered - 1,
+    # and drains all submitted requests before reading the phase stopwatch.
+    # For a fully accepted phase, the last slot cannot have been sent early.
+    $slotIntervalMilliseconds = 1000.0 / [double]$ExpectedRate
+    $lastSlotMilliseconds = ($expectedOffered - 1) * $slotIntervalMilliseconds
+    $minimumElapsedSeconds = $lastSlotMilliseconds / 1000.0
+    $maximumElapsedSeconds = $ExpectedSeconds + 35
+    # The generator accounts for each slot gap (including time to the first slot).
+    # The largest of Offered gaps cannot be less than their minimum possible average.
+    $minimumSchedulingGapMilliseconds = $lastSlotMilliseconds / [double]$expectedOffered
+    # Zero scheduler misses also prove each elapsed slot time e_i is in
+    # [i*interval, (i+1)*interval). Consecutive gaps must be strictly less
+    # than 2*interval (the first is less than one interval). The generator
+    # reports the unrounded maximum gap, so equality is not a passing case.
+    $exclusiveMaximumSchedulingGapMilliseconds = 2 * $slotIntervalMilliseconds
+    $maximumInFlight = 32 # MeasurePhaseAsync's maxInFlight in local-load.ps1
     [long]$offered = 0
     if (-not (Try-GetExactInt64 -Value (Get-ObjectProperty -Object $Phase -Name 'Offered').Value -Result ([ref]$offered))) {
         $MalformedErrors.Add("Phase '$ExpectedName' Offered must be an integer.")
@@ -218,8 +237,8 @@ function Validate-Phase {
     [long]$peakInFlight = 0
     if (-not (Try-GetExactInt64 -Value (Get-ObjectProperty -Object $Phase -Name 'PeakInFlight').Value -Result ([ref]$peakInFlight))) {
         $MalformedErrors.Add("Phase '$ExpectedName' PeakInFlight must be an integer.")
-    } elseif ($peakInFlight -lt 0 -or $peakInFlight -gt $expectedOffered) {
-        $ValidationErrors.Add("Phase '$ExpectedName' PeakInFlight is out of range: $peakInFlight.")
+    } elseif ($peakInFlight -lt 1 -or $peakInFlight -gt [Math]::Min([long]$maximumInFlight, [Math]::Min($sent, $expectedOffered))) {
+        $ValidationErrors.Add("Phase '$ExpectedName' PeakInFlight must be positive and at most $maximumInFlight and Sent, got $peakInFlight.")
     }
 
     $stopReason = (Get-ObjectProperty -Object $Phase -Name 'StopReason').Value
@@ -254,15 +273,15 @@ function Validate-Phase {
     [double]$maxGap = 0
     if (-not (Try-GetFiniteDouble -Value (Get-ObjectProperty -Object $Phase -Name 'LongestSchedulingGapMilliseconds').Value -Result ([ref]$maxGap))) {
         $MalformedErrors.Add("Phase '$ExpectedName' LongestSchedulingGapMilliseconds must be a finite number.")
-    } elseif ($maxGap -lt 0 -or $maxGap -gt 5000.0) {
-        $ValidationErrors.Add("Phase '$ExpectedName' LongestSchedulingGapMilliseconds must be in [0, 5000], got $maxGap.")
+    } elseif ($maxGap -lt $minimumSchedulingGapMilliseconds -or $maxGap -ge $exclusiveMaximumSchedulingGapMilliseconds -or $maxGap -gt 5000.0) {
+        $ValidationErrors.Add("Phase '$ExpectedName' LongestSchedulingGapMilliseconds must be in [$minimumSchedulingGapMilliseconds, $exclusiveMaximumSchedulingGapMilliseconds) and at most 5000, got $maxGap.")
     }
 
     [double]$elapsed = 0
     if (-not (Try-GetFiniteDouble -Value (Get-ObjectProperty -Object $Phase -Name 'ElapsedSeconds').Value -Result ([ref]$elapsed))) {
         $MalformedErrors.Add("Phase '$ExpectedName' ElapsedSeconds must be a finite number.")
-    } elseif ($elapsed -le 0 -or $elapsed -gt ($ExpectedSeconds + 35)) {
-        $ValidationErrors.Add("Phase '$ExpectedName' ElapsedSeconds must be in (0, $($ExpectedSeconds + 35)], got $elapsed.")
+    } elseif ($elapsed -lt $minimumElapsedSeconds -or $elapsed -gt $maximumElapsedSeconds) {
+        $ValidationErrors.Add("Phase '$ExpectedName' ElapsedSeconds must be in [$minimumElapsedSeconds, $maximumElapsedSeconds], got $elapsed.")
     }
 
     [double]$observedRate = 0
@@ -270,7 +289,9 @@ function Validate-Phase {
         $MalformedErrors.Add("Phase '$ExpectedName' ObservedPerSecond must be a finite number.")
     } elseif ($seconds -gt 0) {
         $expectedObserved = [Math]::Round($sent / [double]$seconds, 2)
-        if ([Math]::Abs($observedRate - $expectedObserved) -gt 0.01) {
+        # The generator emits exactly Math.Round(Sent / Seconds, 2); do not
+        # accept an arbitrary tolerance as if it were the reported value.
+        if ($observedRate -ne $expectedObserved) {
             $ValidationErrors.Add("Phase '$ExpectedName' ObservedPerSecond ($observedRate) is inconsistent with Sent/Seconds ($expectedObserved).")
         }
     }

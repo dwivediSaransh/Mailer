@@ -26,7 +26,8 @@
 
 .PARAMETER TestResultPath
     Path where the machine-readable Vitest JSON report is written and read.
-    Defaults to a timestamped file under %TEMP%.
+    Defaults to a timestamped file under the OS temporary directory. The path
+    must be unused; an existing file is never deleted or overwritten.
 
 .PARAMETER LogPath
     Log file to append the verification transcript to. Defaults to a
@@ -69,10 +70,35 @@ if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
     $RepoRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
 }
 if ([string]::IsNullOrWhiteSpace($LogPath)) {
-    $LogPath = Join-Path $env:TEMP ('mailer-portal-verify-{0}.log' -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+    $LogPath = Join-Path ([IO.Path]::GetTempPath()) ('mailer-portal-verify-{0}.log' -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 }
 if ([string]::IsNullOrWhiteSpace($TestResultPath)) {
-    $TestResultPath = Join-Path $env:TEMP ('mailer-portal-test-results-{0}.json' -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+    $TestResultPath = Join-Path ([IO.Path]::GetTempPath()) ('mailer-portal-test-results-{0}.json' -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+}
+
+# Resolve all caller-visible paths in the invocation's filesystem location
+# before Invoke-PortalCommand temporarily changes into apps/mailer. Using
+# PowerShell's provider resolver (rather than .NET's process cwd) also handles
+# a caller's relative path consistently in Windows PowerShell and pwsh.
+function Resolve-AbsoluteFileSystemPath {
+    param([string]$InputPath)
+    $provider = $null
+    $drive = $null
+    $resolved = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
+        $InputPath, [ref]$provider, [ref]$drive)
+    if ($null -eq $provider -or $provider.Name -ne 'FileSystem') {
+        throw 'Expected a filesystem path.'
+    }
+    return [IO.Path]::GetFullPath($resolved)
+}
+
+try {
+    $RepoRoot = Resolve-AbsoluteFileSystemPath $RepoRoot
+    $LogPath = Resolve-AbsoluteFileSystemPath $LogPath
+    $TestResultPath = Resolve-AbsoluteFileSystemPath $TestResultPath
+} catch {
+    [Console]::Error.WriteLine('Invalid portal verifier path: ' + $_.Exception.Message)
+    exit 1
 }
 
 function Write-Log {
@@ -199,7 +225,7 @@ function Invoke-PortalCommand {
     Write-Log ("== {0} ==" -f $StepName)
     Write-Log ('COMMAND: ' + ($CommandLine -join ' '))
     $exe = $CommandLine[0]
-    $argsList = if ($CommandLine.Length -gt 1) { @($CommandLine[1..($CommandLine.Length - 1)]) } else { @() }
+    [string[]]$argsList = if ($CommandLine.Length -gt 1) { @($CommandLine[1..($CommandLine.Length - 1)]) } else { @() }
 
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
@@ -220,6 +246,51 @@ function Invoke-PortalCommand {
     }
     Write-Log ('EXIT: {0}' -f $exitCode)
     return $exitCode
+}
+
+# The Node helper validates exact Angular configuration, npm lock metadata and
+# physical package versions. The Windows filesystem attribute gate below also
+# rejects reparse points that are not exposed as symbolic links by Node.
+function Assert-SafeOutputTree {
+    param([string]$PortalRoot, [string]$DistPath)
+    $portal = [IO.Path]::GetFullPath($PortalRoot)
+    $expected = [IO.Path]::GetFullPath((Join-Path (Join-Path $portal 'dist') 'mailer-portal'))
+    $actual = [IO.Path]::GetFullPath($DistPath)
+    if (-not [string]::Equals($expected, $actual, [StringComparison]::Ordinal)) {
+        throw 'Unsafe build output path: expected only dist/mailer-portal.'
+    }
+
+    # Check the whole existing ancestor chain, including the portal and its
+    # parents, before looking at the output tree. Missing output is allowed.
+    $candidate = $actual
+    while (-not [string]::IsNullOrWhiteSpace($candidate)) {
+        $item = $null
+        try {
+            $item = Get-Item -LiteralPath $candidate -Force -ErrorAction Stop
+        } catch [System.Management.Automation.ItemNotFoundException] {
+            # Either dist or its fixed child may not exist before the build.
+        }
+        if ($null -ne $item -and (-not $item.PSIsContainer -or
+            ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+            throw ('Unsafe build path (not a real directory or reparse point): ' + $candidate)
+        }
+        $parent = [IO.Path]::GetDirectoryName($candidate)
+        if ($null -eq $parent -or $parent -eq $candidate) { break }
+        $candidate = $parent
+    }
+
+    if (Test-Path -LiteralPath $actual) {
+        $pending = New-Object 'System.Collections.Generic.Stack[string]'
+        $pending.Push($actual)
+        while ($pending.Count -gt 0) {
+            foreach ($item in @(Get-ChildItem -LiteralPath ($pending.Pop()) -Force -ErrorAction Stop)) {
+                if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                    throw ('Unsafe reparse point inside build output: ' + $item.FullName)
+                }
+                if ($item.PSIsContainer) { $pending.Push($item.FullName) }
+            }
+        }
+    }
 }
 
 $originalPath = $env:PATH
@@ -289,12 +360,27 @@ try {
         Stop-Gate 'npm CLI not found alongside selected Node binary.' 1
     }
 
-    $angularJson = Get-Content -LiteralPath $angularJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    $outputPathRel = [string]$angularJson.projects.'mailer-portal'.architect.build.options.outputPath
-    if ([string]::IsNullOrWhiteSpace($outputPathRel)) {
-        $outputPathRel = 'dist/mailer-portal'
+    $evidenceVerifier = Join-Path $PSScriptRoot 'verify-portal-evidence.cjs'
+    if (-not (Test-Path -LiteralPath $evidenceVerifier -PathType Leaf)) {
+        Stop-Gate 'Portal evidence verifier is missing.' 1
     }
-    $distPath = Join-Path $portalRoot $outputPathRel
+    $evidenceExit = Invoke-PortalCommand -StepName 'validate locked portal configuration and install' -CommandLine @($resolvedNodeExe, $evidenceVerifier, 'preflight', $portalRoot) -WorkingDirectory $portalRoot
+    if ($evidenceExit -ne 0) {
+        Stop-Gate 'Portal configuration or installed lock validation failed.' 1
+    }
+
+    # Never derive a deletion path from repository-controlled configuration.
+    # The helper rejects all noncanonical outputPath values and overrides.
+    $distPath = [IO.Path]::GetFullPath((Join-Path (Join-Path $portalRoot 'dist') 'mailer-portal'))
+    try {
+        Assert-SafeOutputTree -PortalRoot $portalRoot -DistPath $distPath
+    } catch {
+        Stop-Gate ('Build output safety check failed: ' + $_.Exception.Message) 1
+    }
+    $unusedExit = Invoke-PortalCommand -StepName 'validate unused report path' -CommandLine @($resolvedNodeExe, $evidenceVerifier, 'unused-report', $TestResultPath) -WorkingDirectory $portalRoot
+    if ($unusedExit -ne 0) {
+        Stop-Gate 'Use a new safe report path; the verifier never deletes a caller-supplied file.' 1
+    }
 
     if ($BuildCommand.Count -eq 0) {
         $BuildCommand = @('npm', 'run', 'build')
@@ -303,9 +389,14 @@ try {
         $TestCommand = @('npm', 'test', '--', '--reporters=json', "--output-file=$TestResultPath")
     }
 
-    # Clear prior build output so stale artifacts cannot satisfy the freshness check.
-    if (Test-Path -LiteralPath $distPath) {
-        Remove-Item -LiteralPath $distPath -Recurse -Force
+    # Recheck immediately before removing only the fixed, verified dist child.
+    try {
+        Assert-SafeOutputTree -PortalRoot $portalRoot -DistPath $distPath
+        if (Test-Path -LiteralPath $distPath) {
+            Remove-Item -LiteralPath $distPath -Recurse -Force -ErrorAction Stop
+        }
+    } catch {
+        Stop-Gate ('Safe build output cleanup failed: ' + $_.Exception.Message) 1
     }
     $buildStartUtc = [DateTime]::UtcNow.AddSeconds(-1)
 
@@ -316,6 +407,11 @@ try {
 
     if (-not (Test-Path -LiteralPath $distPath -PathType Container)) {
         Stop-Gate ('Portal build exited 0 but output directory is missing: ' + $distPath) 2
+    }
+    try {
+        Assert-SafeOutputTree -PortalRoot $portalRoot -DistPath $distPath
+    } catch {
+        Stop-Gate ('Built output safety check failed: ' + $_.Exception.Message) 2
     }
     $freshArtifacts = @(Get-ChildItem -LiteralPath $distPath -Recurse -File | Where-Object {
         $_.Length -gt 0 -and $_.LastWriteTimeUtc -ge $buildStartUtc
@@ -328,9 +424,11 @@ try {
     $totalBytes = ($freshArtifacts | Measure-Object -Property Length -Sum).Sum
     Write-Log ('build artifacts verified: {0} fresh file(s), {1} bytes under {2}' -f $freshArtifacts.Count, $totalBytes, $distPath)
 
-    # Clear prior test report so stale results cannot satisfy the freshness check.
-    if (Test-Path -LiteralPath $TestResultPath) {
-        Remove-Item -LiteralPath $TestResultPath -Force
+    # Fail closed if the selected report name was populated during the build.
+    # Never delete a caller-supplied path.
+    $unusedExit = Invoke-PortalCommand -StepName 'recheck unused report path' -CommandLine @($resolvedNodeExe, $evidenceVerifier, 'unused-report', $TestResultPath) -WorkingDirectory $portalRoot
+    if ($unusedExit -ne 0) {
+        Stop-Gate 'Test result path is no longer unused or safe.' 3
     }
     $testStartUtc = [DateTime]::UtcNow.AddSeconds(-1)
 
@@ -353,50 +451,18 @@ try {
         Stop-Gate ('Test result file is not valid JSON: ' + $_.Exception.Message) 3
     }
 
-    if ($null -eq $report.numTotalTests -or $null -eq $report.numPassedTests -or $null -eq $report.numFailedTests) {
-        Stop-Gate 'Test result JSON is missing required test count fields.' 3
+    $reportExit = Invoke-PortalCommand -StepName 'validate test report evidence' -CommandLine @($resolvedNodeExe, $evidenceVerifier, 'report', $TestResultPath) -WorkingDirectory $portalRoot
+    if ($reportExit -ne 0) {
+        Stop-Gate 'Test report evidence validation failed.' 3
     }
 
-    $totalTests = [int]$report.numTotalTests
-    $passedTests = [int]$report.numPassedTests
-    $failedTests = [int]$report.numFailedTests
-    $pendingTests = if ($null -ne $report.numPendingTests) { [int]$report.numPendingTests } else { 0 }
-    $todoTests = if ($null -ne $report.numTodoTests) { [int]$report.numTodoTests } else { 0 }
-    $totalSuites = if ($null -ne $report.numTotalTestSuites) { [int]$report.numTotalTestSuites } else { 0 }
-    $passedSuites = if ($null -ne $report.numPassedTestSuites) { [int]$report.numPassedTestSuites } else { 0 }
-    $failedSuites = if ($null -ne $report.numFailedTestSuites) { [int]$report.numFailedTestSuites } else { 0 }
-    $pendingSuites = if ($null -ne $report.numPendingTestSuites) { [int]$report.numPendingTestSuites } else { 0 }
-
-    if ($null -ne $report.success -and -not [bool]$report.success) {
-        Stop-Gate 'Test result JSON reported success=false.' 3
-    }
-    if ($totalTests -le 0 -or $passedTests -le 0) {
-        Stop-Gate ('Zero-test run rejected: total={0}, passed={1}.' -f $totalTests, $passedTests) 3
-    }
-    if ($failedTests -ne 0 -or $failedSuites -ne 0) {
-        Stop-Gate ('Test failures detected: failedTests={0}, failedSuites={1}.' -f $failedTests, $failedSuites) 3
-    }
-    if ($pendingTests -ne 0 -or $todoTests -ne 0 -or $pendingSuites -ne 0) {
-        Stop-Gate ('Skipped or todo tests are not allowed: pendingTests={0}, todoTests={1}, pendingSuites={2}.' -f $pendingTests, $todoTests, $pendingSuites) 3
-    }
-    if ($passedTests -ne $totalTests) {
-        Stop-Gate ('Passed test count ({0}) does not equal total test count ({1}).' -f $passedTests, $totalTests) 3
-    }
-
-    $suiteResults = @($report.testResults)
-    if ($suiteResults.Count -eq 0) {
-        Stop-Gate 'Test result JSON contains no testResults suite entries.' 3
-    }
-    foreach ($suite in $suiteResults) {
-        if ([string]$suite.status -ne 'passed') {
-            Stop-Gate ('Test suite did not pass ({0}): {1}' -f $suite.status, $suite.name) 3
-        }
-        foreach ($assertion in @($suite.assertionResults)) {
-            if ([string]$assertion.status -ne 'passed') {
-                Stop-Gate ('Test assertion did not pass ({0}): {1}' -f $assertion.status, $assertion.fullName) 3
-            }
-        }
-    }
+    $totalTests = $report.numTotalTests
+    $passedTests = $report.numPassedTests
+    $failedTests = $report.numFailedTests
+    $pendingTests = $report.numPendingTests
+    $todoTests = $report.numTodoTests
+    $totalSuites = $report.numTotalTestSuites
+    $passedSuites = $report.numPassedTestSuites
 
     Write-Log ('test results verified: suites {0}/{1} passed, tests {2}/{3} passed, failed={4}, skipped={5}, todo={6}' -f $passedSuites, $totalSuites, $passedTests, $totalTests, $failedTests, $pendingTests, $todoTests)
     Write-Log ('test report: ' + $TestResultPath)

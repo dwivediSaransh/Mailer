@@ -342,8 +342,14 @@ public sealed class SesFeedbackWorkerTests : IClassFixture<IntakeMigrationFixtur
     [Fact]
     public async Task WorkerHost_DisabledStartup_Halts_Safely_Without_Aws_Or_Database_Client()
     {
-        string workerDllPath = typeof(SesFeedbackWorkerOptions).Assembly.Location;
-        Assert.True(File.Exists(workerDllPath), $"Expected worker assembly at '{workerDllPath}'.");
+        // The test host can resolve dependencies from ASP.NET Core. Launch the worker
+        // from its own build output so the process uses the worker's dependency graph.
+        var testOutput = new DirectoryInfo(AppContext.BaseDirectory);
+        string configuration = testOutput.Parent!.Name;
+        string workerDllPath = Path.Combine(
+            FindMailerServiceRoot(), "src", "Mailer.Feedback.Worker", "bin",
+            configuration, testOutput.Name, "Mailer.Feedback.Worker.dll");
+        Assert.True(File.Exists(workerDllPath), $"Expected built worker at '{workerDllPath}'.");
 
         string tempWorkDir = Path.Combine(Path.GetTempPath(), $"mailer-disabled-startup-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempWorkDir);
@@ -382,7 +388,7 @@ public sealed class SesFeedbackWorkerTests : IClassFixture<IntakeMigrationFixtur
             string stdout = (await stdoutTask).Trim();
             string stderr = (await stderrTask).Trim();
 
-            Assert.Equal(0, process.ExitCode);
+            Assert.True(process.ExitCode == 0, $"Disabled worker exited with {process.ExitCode}: {stderr}");
             Assert.Equal(string.Empty, stderr);
             Assert.Contains("live provider route is disabled at release. Halting safely before creating AWS clients.", stdout, StringComparison.Ordinal);
         }
@@ -1442,15 +1448,25 @@ public sealed class SesFeedbackWorkerTests_Host
     [Fact]
     public async Task FeedbackWorkerHost_WindowsService_Propagates_Shutdown_Cancellation_Disposes_And_Never_Acknowledges_Uncommitted_Items()
     {
-        var shutdownCts = new CancellationTokenSource();
+        using var shutdownCts = new CancellationTokenSource();
+        var callbackCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var queue = new FakeHostQueue();
         var persistence = new FakeHostPersistence
         {
-            OnRecordCallback = (_, ct) =>
+            OnRecordCallback = async (_, ct) =>
             {
                 shutdownCts.Cancel();
-                ct.ThrowIfCancellationRequested();
-                return Task.FromResult(CallbackWriteStatus.Recorded);
+                try
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, ct).WaitAsync(TimeSpan.FromSeconds(5));
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    callbackCancelled.SetResult();
+                    throw;
+                }
+
+                throw new InvalidOperationException("The uncommitted fixture callback must be cancelled.");
             }
         };
 
@@ -1517,6 +1533,7 @@ public sealed class SesFeedbackWorkerTests_Host
         Assert.True(queue.PolicyVerified);
         Assert.True(queue.Disposed);
         Assert.True(persistence.Disposed);
+        Assert.True(callbackCancelled.Task.IsCompletedSuccessfully);
         Assert.Equal(0, queue.AckAttempts);
     }
 
