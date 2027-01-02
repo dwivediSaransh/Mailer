@@ -372,7 +372,7 @@ public sealed class TransportRegistrationTests
         Assert.Equal("news@example.com", seen.FromEmailAddress);
         Assert.Equal("vision-config-set", seen.ConfigurationSetName);
         Assert.Equal("vision-workload", seen.WorkloadIdentity);
-        Assert.Equal("vision-provider-tenant", seen.SesTenantName);
+        Assert.Equal("vision-provider-tenant", seen.ProviderTenantName);
         Assert.Equal(Route().Id, Assert.IsType<RouteVersion>(seen.VerifiedRoute).Id);
         Assert.IsType<FakeEmailTransport>(transport);
     }

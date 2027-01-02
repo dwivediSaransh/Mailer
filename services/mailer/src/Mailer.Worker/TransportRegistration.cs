@@ -34,7 +34,7 @@ public sealed record AdapterFactoryRequest(
     string? ConfigurationSetName,
     string? WorkloadIdentity)
 {
-    public string? SesTenantName { get; init; }
+    public string? ProviderTenantName { get; init; }
     public RouteVersion? VerifiedRoute { get; init; }
 }
 
@@ -213,7 +213,7 @@ public static class TransportRegistration
             configurationSet.Trim(),
             workloadIdentity.Trim())
         {
-            SesTenantName = tenantName,
+            ProviderTenantName = tenantName,
             VerifiedRoute = route
         };
     }

@@ -1315,7 +1315,7 @@ public sealed class ScopedOutboxRelayTests(IntakeMigrationFixture fixture)
             [routeOptions + "TenantName"] = "fixture-ses-tenant"
         }, route);
         var config = new SesScopedConfig(approved.FromEmailAddress!, approved.ConfigurationSetName!,
-            approved.SesTenantName!, Assert.IsType<RouteVersion>(approved.VerifiedRoute));
+            approved.ProviderTenantName!, Assert.IsType<RouteVersion>(approved.VerifiedRoute));
         var mapped = SesRequestMapper.Map(new TransportSubmission
         {
             TenantId = Scope.Tenant.Value,
