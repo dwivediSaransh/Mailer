@@ -159,8 +159,7 @@ public sealed class AttemptHandoffStore(
 
             try
             {
-                var digest = SHA256.HashData(ReceiptEncoding.GetBytes(request.Result.TransportReceiptId));
-                sourceId = $"{request.AttemptId:N}/{Convert.ToHexStringLower(digest)}";
+                sourceId = AcceptedReceiptSourceId(request.AttemptId, request.Result.TransportReceiptId);
             }
             catch (EncoderFallbackException)
             {
@@ -221,6 +220,12 @@ public sealed class AttemptHandoffStore(
         return new(replay ? Dispatch.AttemptOutcomeWriteStatus.AlreadyRecorded : Dispatch.AttemptOutcomeWriteStatus.Recorded,
             request.AttemptId, write.Reason, new Dispatch.PersistedAttemptEvidence(evidence.AttemptId, request.Outcome,
                 evidence.Fence, evidence.LeaseOwner, evidence.ClaimedAt, evidence.LeaseExpiresAt, evidence.CompletedAt));
+    }
+
+    internal static string AcceptedReceiptSourceId(Guid attemptId, string receiptId)
+    {
+        byte[] digest = SHA256.HashData(ReceiptEncoding.GetBytes(receiptId));
+        return $"{attemptId:N}/{Convert.ToHexStringLower(digest)}";
     }
 
     private async Task<(Guid Message, Guid Recipient)?> ReadBindingAsync(

@@ -189,6 +189,9 @@ public sealed record SesSnsNotificationReadResult
 
     public string? AttemptId { get; init; }
 
+    /// <summary>Validated single destination used only to match trusted recipient evidence. Do not log.</summary>
+    public string? DestinationAddress { get; init; }
+
     public DateTimeOffset? EventTimestamp { get; init; }
 
     public SesBounceClassification? Bounce { get; init; }
@@ -216,6 +219,7 @@ public sealed record SesSnsNotificationReadResult
         DeliveryEventKey replayIdentity,
         string providerMessageId,
         string? attemptId,
+        string destinationAddress,
         DateTimeOffset eventTimestamp,
         SesBounceClassification? bounce,
         SesComplaintClassification? complaint,
@@ -230,6 +234,7 @@ public sealed record SesSnsNotificationReadResult
             ReplayIdentity = replayIdentity,
             ProviderMessageId = providerMessageId,
             AttemptId = attemptId,
+            DestinationAddress = destinationAddress,
             EventTimestamp = eventTimestamp,
             Bounce = bounce,
             Complaint = complaint,
@@ -497,6 +502,7 @@ public sealed class SesSnsNotificationReader
                 new DeliveryEventKey(_options.SourceNamespace, snsMessageId),
                 providerMessageId!,
                 attemptId,
+                expectedRecipient!,
                 occurredAt,
                 bounce,
                 complaint,

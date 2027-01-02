@@ -63,7 +63,8 @@ public sealed class TransportRegistrationTests
         string? region = "us-east-1",
         string? from = "news@example.com",
         string? configurationSet = "vision-config-set",
-        string? workloadIdentity = "vision-workload")
+        string? workloadIdentity = "vision-workload",
+        string? tenantName = "vision-provider-tenant")
     {
         var values = new Dictionary<string, string?>
         {
@@ -87,12 +88,17 @@ public sealed class TransportRegistrationTests
 
         if (from is not null)
         {
-            values["Mailer:Ses:FromEmailAddress"] = from;
+            values["Mailer:Ses:RouteOptions:options-ref:FromEmailAddress"] = from;
         }
 
         if (configurationSet is not null)
         {
-            values["Mailer:Ses:ConfigurationSetName"] = configurationSet;
+            values["Mailer:Ses:RouteOptions:options-ref:ConfigurationSetName"] = configurationSet;
+        }
+
+        if (tenantName is not null)
+        {
+            values["Mailer:Ses:RouteOptions:options-ref:TenantName"] = tenantName;
         }
 
         if (workloadIdentity is not null)
@@ -323,6 +329,31 @@ public sealed class TransportRegistrationTests
     }
 
     [Fact]
+    public void Unpinned_or_malformed_provider_tenant_refuses_before_factory()
+    {
+        var settings = new Dictionary<string, string?>(RemoteSettings(tenantName: null))
+        {
+            ["Mailer:Ses:RouteOptions:other-options:TenantName"] = "other-tenant"
+        };
+        Assert.Throws<InvalidOperationException>(() => TransportRegistration.Create(settings, Route(), Build));
+        Assert.Throws<InvalidOperationException>(() =>
+            TransportRegistration.Create(RemoteSettings(tenantName: "bad tenant"), Route(), Build));
+    }
+
+    [Fact]
+    public void Sender_and_configuration_set_cannot_come_from_another_options_reference()
+    {
+        var settings = new Dictionary<string, string?>(RemoteSettings(from: null, configurationSet: null))
+        {
+            ["Mailer:Ses:RouteOptions:other-options:FromEmailAddress"] = "from@other.invalid",
+            ["Mailer:Ses:RouteOptions:other-options:ConfigurationSetName"] = "other-set",
+            ["Mailer:Ses:FromEmailAddress"] = "from@legacy.invalid",
+            ["Mailer:Ses:ConfigurationSetName"] = "legacy-set"
+        };
+        Assert.Throws<InvalidOperationException>(() => TransportRegistration.Resolve(settings, Route()));
+    }
+
+    [Fact]
     public void Approved_nonlocal_route_reaches_the_factory_with_exact_scoped_request()
     {
         AdapterFactoryRequest? seen = null;
@@ -341,6 +372,8 @@ public sealed class TransportRegistrationTests
         Assert.Equal("news@example.com", seen.FromEmailAddress);
         Assert.Equal("vision-config-set", seen.ConfigurationSetName);
         Assert.Equal("vision-workload", seen.WorkloadIdentity);
+        Assert.Equal("vision-provider-tenant", seen.ProviderTenantName);
+        Assert.Equal(Route().Id, Assert.IsType<RouteVersion>(seen.VerifiedRoute).Id);
         Assert.IsType<FakeEmailTransport>(transport);
     }
 }

@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Mailer.Contracts;
 using Mailer.Domain.Routing;
 using Mailer.Domain.Suppression;
+using Mailer.Infrastructure;
 using Mailer.Persistence.PostgreSql;
 using Mailer.Transport.Ses;
 using Microsoft.EntityFrameworkCore;
@@ -36,6 +37,10 @@ public interface ISesFeedbackPersistence : IAsyncDisposable
         SuppressionReason? suppressionReason,
         CancellationToken cancellationToken) =>
         RecordCallbackAsync(callback, cancellationToken);
+
+    Task<(Guid MessageId, Guid RecipientId)?> ResolveAcceptedReceiptAsync(
+        Guid attemptId, string providerReceiptId, string destinationAddress, CancellationToken cancellationToken) =>
+        Task.FromResult<(Guid, Guid)?>(null);
 
     Task<bool> HasAuthoritativeHandoffAsync(
         string tenantId,
@@ -92,6 +97,10 @@ public sealed class PostgresSesFeedbackPersistence : ISesFeedbackPersistence
         SuppressionReason? suppressionReason,
         CancellationToken cancellationToken) =>
         _store.RecordCallbackAsync(callback, suppressionReason, cancellationToken);
+
+    public Task<(Guid MessageId, Guid RecipientId)?> ResolveAcceptedReceiptAsync(
+        Guid attemptId, string providerReceiptId, string destinationAddress, CancellationToken cancellationToken) =>
+        _store.ResolveAcceptedReceiptAsync(attemptId, providerReceiptId, destinationAddress, cancellationToken);
 
     public async Task<bool> HasAuthoritativeHandoffAsync(
         string tenantId,
@@ -219,7 +228,47 @@ public sealed class SesFeedbackWorker
             return SesFeedbackMessageOutcome.RejectedUnacknowledged;
         }
 
-        if (read.NormalizedEvent is null)
+        if (_options.RuntimeMode == RuntimeMode.Remote
+            && read.RawEvent?.Tags?.ContainsKey(SesRequestMapper.AttemptTagKey) != true)
+        {
+            _log?.Invoke($"Feedback message {read.SnsMessageId} lacks an opaque attempt tag; leaving unacknowledged.");
+            return SesFeedbackMessageOutcome.RejectedUnacknowledged;
+        }
+
+        DeliveryEvent? normalized = read.NormalizedEvent;
+        if (read.RawEvent is { Tags: { } tags } raw && tags.ContainsKey(SesRequestMapper.AttemptTagKey))
+        {
+            if (!Guid.TryParse(read.AttemptId, out Guid opaqueAttemptId) || opaqueAttemptId == Guid.Empty
+                || tags.ContainsKey(SesEventNormalizer.TenantTagKey) || tags.ContainsKey(SesEventNormalizer.RouteVersionTagKey)
+                || tags.ContainsKey(SesEventNormalizer.MessageTagKey) || tags.ContainsKey(SesEventNormalizer.RecipientTagKey))
+            {
+                _log?.Invoke($"Feedback message {read.SnsMessageId} supplied invalid opaque correlation; leaving unacknowledged.");
+                return SesFeedbackMessageOutcome.RejectedUnacknowledged;
+            }
+
+            await using ISesFeedbackPersistence verifier = _persistenceFactory();
+            var binding = await verifier.ResolveAcceptedReceiptAsync(opaqueAttemptId, read.ProviderMessageId!,
+                read.DestinationAddress!, cancellationToken).ConfigureAwait(false);
+            if (binding is null)
+            {
+                // Early callbacks can arrive before the provider response settles. SQS visibility
+                // and redrive own the retry budget; do not acknowledge or persist an unproven fact.
+                _log?.Invoke($"Feedback message {read.SnsMessageId} has no matching committed receipt; leaving unacknowledged.");
+                return SesFeedbackMessageOutcome.UnmatchedUnacknowledged;
+            }
+
+            if (string.Equals(raw.EventType, "Send", StringComparison.OrdinalIgnoreCase))
+            {
+                await AcknowledgeWithRetryAsync(message.ReceiptHandle, cancellationToken).ConfigureAwait(false);
+                return SesFeedbackMessageOutcome.SendIgnoredAcknowledged;
+            }
+
+            normalized = SesEventNormalizer.Normalize(raw, _ => new SesCorrelationContext(
+                _options.TenantId, binding.Value.MessageId.ToString("D"), binding.Value.RecipientId.ToString("D"),
+                opaqueAttemptId.ToString("D"), _options.RouteVersionId));
+        }
+
+        if (normalized is null)
         {
             if (read.RawEvent is not null
                 && string.Equals(read.RawEvent.EventType, "Send", StringComparison.OrdinalIgnoreCase)
@@ -250,7 +299,6 @@ public sealed class SesFeedbackWorker
             return SesFeedbackMessageOutcome.RejectedUnacknowledged;
         }
 
-        DeliveryEvent normalized = read.NormalizedEvent;
         if (normalized.Quarantined)
         {
             _log?.Invoke($"Feedback message {read.SnsMessageId} quarantined ({normalized.QuarantineReason}); leaving unacknowledged.");

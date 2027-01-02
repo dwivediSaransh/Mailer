@@ -397,6 +397,12 @@ public sealed class LocalOutboundWorkerHost
             throw new InvalidOperationException("Local fixture worker refuses nonlocal approval (Mailer:Transport:NonlocalApproved=true).");
         }
 
+        if (settings.Any(setting => setting.Key.StartsWith(TransportRegistration.KeySesRouteOptionsPrefix, StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(setting.Value)))
+        {
+            throw new InvalidOperationException("Local fixture worker refuses SES route options.");
+        }
+
         foreach (string key in new[]
         {
             TransportRegistration.KeySesRegion,

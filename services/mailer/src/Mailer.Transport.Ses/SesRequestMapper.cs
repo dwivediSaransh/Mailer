@@ -4,6 +4,8 @@ using System.IO;
 using System.Linq;
 using Amazon.SimpleEmailV2.Model;
 using Mailer.Ports;
+using Mailer.Domain.Routing;
+using Mailer.Domain.Tenancy;
 
 namespace Mailer.Transport.Ses;
 
@@ -35,6 +37,30 @@ public sealed record SesScopedConfig
         FromEmailAddress = ValidateAddress("FromEmailAddress", fromEmailAddress);
         ConfigurationSetName = ValidateConfigurationSetName(configurationSetName);
     }
+
+    /// <summary>Binds the provider tenant to one approved immutable SES route.</summary>
+    public SesScopedConfig(string fromEmailAddress, string configurationSetName, string tenantName, RouteVersion route)
+        : this(fromEmailAddress, configurationSetName)
+    {
+        ArgumentNullException.ThrowIfNull(route);
+        if (!route.IsEnabled || route.Verification != RouteVerificationState.Verified
+            || route.Identity.Verification != SenderVerificationStatus.Verified || route.TransportKey != "ses-v2")
+        {
+            throw new ArgumentException("A provider tenant requires an enabled, verified SES route.", nameof(route));
+        }
+
+        if (string.IsNullOrEmpty(tenantName) || tenantName.Length > 64
+            || tenantName.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_'))
+        {
+            throw new ArgumentException("An SES tenant must contain 1–64 ASCII letters, digits, hyphens or underscores.", nameof(tenantName));
+        }
+
+        TenantName = tenantName;
+        Route = route;
+    }
+
+    public string? TenantName { get; }
+    internal RouteVersion? Route { get; }
 
     /// <summary>Verified envelope sender written to <c>FromEmailAddress</c>.</summary>
     public string FromEmailAddress { get; }
@@ -196,6 +222,11 @@ public static class SesRequestMapper
         TransportSubmission.Invariants.Validate(request);
         ValidateAttemptTag(request.AttemptId);
         ValidateRecipientAddress(request.Recipient.Address);
+        if (config.Route is { } route
+            && (request.TenantId != route.Scope.Tenant.Value || request.RouteVersionId != route.Id.Value))
+        {
+            throw new ArgumentException("The submission is outside the SES tenant's pinned route.", nameof(request));
+        }
 
         // The exact rendered octets, wrapped read-only so the mapper cannot mutate the canonical
         // content after mapping.
@@ -205,6 +236,7 @@ public static class SesRequestMapper
         {
             FromEmailAddress = config.FromEmailAddress,
             ConfigurationSetName = config.ConfigurationSetName,
+            TenantName = config.TenantName,
             Destination = new Destination
             {
                 ToAddresses = new List<string> { request.Recipient.Address },

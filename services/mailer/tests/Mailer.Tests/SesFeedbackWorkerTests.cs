@@ -1451,8 +1451,12 @@ public sealed class SesFeedbackWorkerTests_Host
         using var shutdownCts = new CancellationTokenSource();
         var callbackCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var queue = new FakeHostQueue();
+        Guid messageId = Guid.NewGuid();
+        Guid recipientId = Guid.NewGuid();
+        Guid attemptId = Guid.NewGuid();
         var persistence = new FakeHostPersistence
         {
+            OnResolveReceipt = candidate => candidate == attemptId ? (messageId, recipientId) : null,
             OnRecordCallback = async (_, ct) =>
             {
                 shutdownCts.Cancel();
@@ -1470,9 +1474,6 @@ public sealed class SesFeedbackWorkerTests_Host
             }
         };
 
-        Guid messageId = Guid.NewGuid();
-        Guid recipientId = Guid.NewGuid();
-        Guid attemptId = Guid.NewGuid();
         string innerJson = JsonSerializer.Serialize(new
         {
             eventType = "Delivery",
@@ -1484,11 +1485,7 @@ public sealed class SesFeedbackWorkerTests_Host
                 tags = new Dictionary<string, string[]>
                 {
                     [SesSnsNotificationReader.ConfigurationSetTagKey] = [ConfigSet],
-                    [SesEventNormalizer.TenantTagKey] = [TenantId],
-                    [SesEventNormalizer.MessageTagKey] = [messageId.ToString("D")],
-                    [SesEventNormalizer.RecipientTagKey] = [recipientId.ToString("D")],
-                    [SesEventNormalizer.AttemptTagKey] = [attemptId.ToString("D")],
-                    [SesEventNormalizer.RouteVersionTagKey] = [RouteVersionId],
+                    [SesRequestMapper.AttemptTagKey] = [attemptId.ToString("D")],
                 }
             },
             delivery = new
@@ -1835,6 +1832,11 @@ public sealed class SesFeedbackWorkerTests_Host
     {
         public bool Disposed { get; private set; }
         public Func<DeliveryEvent, CancellationToken, Task<CallbackWriteStatus>>? OnRecordCallback { get; set; }
+        public Func<Guid, (Guid MessageId, Guid RecipientId)?>? OnResolveReceipt { get; set; }
+
+        public Task<(Guid MessageId, Guid RecipientId)?> ResolveAcceptedReceiptAsync(
+            Guid attemptId, string providerReceiptId, string destinationAddress, CancellationToken cancellationToken) =>
+            Task.FromResult(OnResolveReceipt?.Invoke(attemptId));
 
         public Task<CallbackWriteStatus> RecordCallbackAsync(DeliveryEvent callback, CancellationToken cancellationToken) =>
             OnRecordCallback is not null
