@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Mailer.Domain.Routing;
 using Mailer.Ports;
 
@@ -31,7 +32,11 @@ public sealed record AdapterFactoryRequest(
     string? Region,
     string? FromEmailAddress,
     string? ConfigurationSetName,
-    string? WorkloadIdentity);
+    string? WorkloadIdentity)
+{
+    public string? SesTenantName { get; init; }
+    public RouteVersion? VerifiedRoute { get; init; }
+}
 
 /// <summary>
 /// Builds the transport for an already-guarded request. Supplying the factory keeps the adapter
@@ -63,6 +68,7 @@ public static class TransportRegistration
     public const string KeySesConfigurationSet = "Mailer:Ses:ConfigurationSetName";
     public const string KeySesWorkloadIdentity = "Mailer:Ses:WorkloadIdentity";
     public const string KeySesMock = "Mailer:Ses:Mock";
+    public const string KeySesRouteOptionsPrefix = "Mailer:Ses:RouteOptions:";
 
     /// <summary>Neutral transport key of the routed adapter, matching the routing contract.</summary>
     public const string RoutingTransportKey = "ses-v2";
@@ -156,9 +162,10 @@ public static class TransportRegistration
                 + $"verified route instance '{route.InstanceId}'.");
         }
 
+        string routeOptions = $"{KeySesRouteOptionsPrefix}{route.OptionsRef}:";
         string? region = settings.GetValueOrDefault(KeySesRegion);
-        string? from = settings.GetValueOrDefault(KeySesFromEmailAddress);
-        string? configurationSet = settings.GetValueOrDefault(KeySesConfigurationSet);
+        string? from = settings.GetValueOrDefault(routeOptions + "FromEmailAddress");
+        string? configurationSet = settings.GetValueOrDefault(routeOptions + "ConfigurationSetName");
         string? workloadIdentity = settings.GetValueOrDefault(KeySesWorkloadIdentity);
 
         if (string.IsNullOrWhiteSpace(region))
@@ -176,17 +183,24 @@ public static class TransportRegistration
         if (string.IsNullOrWhiteSpace(from))
         {
             throw new InvalidOperationException(
-                "Nonlocal SES construction refused: Mailer:Ses:FromEmailAddress is required.");
+                "Nonlocal SES construction refused: the pinned route options require a sender address.");
         }
 
         if (string.IsNullOrWhiteSpace(configurationSet))
         {
             throw new InvalidOperationException(
-                "Nonlocal SES construction refused: Mailer:Ses:ConfigurationSetName is required.");
+                "Nonlocal SES construction refused: the pinned route options require a configuration set.");
         }
 
-        RequireBareAddress(from.Trim(), "Mailer:Ses:FromEmailAddress");
-        RequireOpaque(configurationSet.Trim(), "Mailer:Ses:ConfigurationSetName");
+        string? tenantName = settings.GetValueOrDefault(routeOptions + "TenantName");
+        if (string.IsNullOrEmpty(tenantName) || tenantName.Length > 64
+            || tenantName.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_'))
+        {
+            throw new InvalidOperationException("Nonlocal SES construction refused: the pinned route options require a valid SES tenant name.");
+        }
+
+        RequireBareAddress(from.Trim(), "FromEmailAddress");
+        RequireOpaque(configurationSet.Trim(), "ConfigurationSetName");
 
         // The approved factory performs the authoritative scoped-config validation (SesScopedConfig)
         // and client construction; this registration only guarantees the request is explicit and
@@ -197,7 +211,11 @@ public static class TransportRegistration
             region.Trim(),
             from.Trim(),
             configurationSet.Trim(),
-            workloadIdentity.Trim());
+            workloadIdentity.Trim())
+        {
+            SesTenantName = tenantName,
+            VerifiedRoute = route
+        };
     }
 
     /// <summary>

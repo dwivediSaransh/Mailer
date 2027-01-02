@@ -6,6 +6,8 @@ using System.Text;
 using System.IO;
 using Amazon.SimpleEmailV2.Model;
 using Mailer.Ports;
+using Mailer.Domain.Routing;
+using Mailer.Domain.Tenancy;
 using Mailer.Transport.Ses;
 using Xunit;
 
@@ -55,6 +57,24 @@ public sealed class SesRequestMapperTests
             [TransportSubmission.TransportMetadataKeys.Locale] = "en",
         },
     };
+
+    [Fact]
+    public void Tenant_request_uses_only_the_approved_pinned_route()
+    {
+        TransportSubmission submission = CreateRequest();
+        Scope scope = Scope.Create(TenantId.Create(submission.TenantId), AppId.Create("fixture-app"), StreamId.Create("transactional"));
+        var route = RouteVersion.Create(RouteVersionId.Create(submission.RouteVersionId), scope,
+            SenderIdentity.Create(scope, SenderVerificationStatus.Verified, "dkim"), "ses-v2", "fixture-instance",
+            "fixture-secret-ref", "fixture-options-ref", RouteLimits.Create(1, 4096), RouteVerificationState.Verified, true);
+        var config = new SesScopedConfig("no-reply@mail.invalid", "fixture-config", "approved-tenant", route);
+
+        SendEmailRequest request = SesRequestMapper.Map(submission, config);
+        Assert.Equal("approved-tenant", request.TenantName);
+        Assert.Equal(SesRequestMapper.AttemptTagKey, Assert.Single(request.EmailTags).Name);
+        Assert.Throws<ArgumentException>(() => SesRequestMapper.Map(submission with { TenantId = "foreign" }, config));
+        Assert.Throws<ArgumentException>(() => SesRequestMapper.Map(submission with { RouteVersionId = "other-version" }, config));
+        Assert.Throws<ArgumentException>(() => new SesScopedConfig("no-reply@mail.invalid", "fixture-config", "bad tenant", route));
+    }
 
     private static byte[] ReadRaw(RawMessage raw)
     {

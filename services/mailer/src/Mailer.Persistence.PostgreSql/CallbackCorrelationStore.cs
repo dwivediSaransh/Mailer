@@ -44,6 +44,71 @@ public sealed class CallbackCorrelationStore(
         CancellationToken cancellationToken = default) =>
         AppendAsync(callback, isCallback: true, suppressionReason, cancellationToken);
 
+    /// <summary>Resolves an opaque SES attempt only after its exact provider receipt is committed.</summary>
+    public async Task<(Guid MessageId, Guid RecipientId)?> ResolveAcceptedReceiptAsync(
+        Guid attemptId, string providerReceiptId, string destinationAddress, CancellationToken cancellationToken)
+    {
+        if (attemptId == Guid.Empty || string.IsNullOrEmpty(providerReceiptId) || string.IsNullOrEmpty(destinationAddress))
+        {
+            return null;
+        }
+
+        string sourceId;
+        try
+        {
+            sourceId = AttemptHandoffStore.AcceptedReceiptSourceId(attemptId, providerReceiptId);
+        }
+        catch (EncoderFallbackException)
+        {
+            return null;
+        }
+
+        await context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var connection = (NpgsqlConnection)context.Database.GetDbConnection();
+            await using var command = new NpgsqlCommand("""
+                SELECT e.message_id, e.recipient_id, r.address
+                FROM mailer_delivery_events e
+                JOIN mailer_messages m ON m.id = e.message_id AND m.tenant_id = e.tenant_id
+                JOIN mailer_recipients r ON r.message_id = m.id AND r.id = e.recipient_id
+                WHERE e.attempt_id = @attempt
+                  AND e.tenant_id = @tenant AND m.app_id = @app AND m.stream_id = @stream
+                  AND e.route_version_id = @route
+                  AND e.provenance_class = @observed AND e.event_type = @accepted AND NOT e.quarantined
+                  AND e.source_namespace = @handoff AND e.source_event_id = @source
+                  AND NOT EXISTS (
+                      SELECT 1 FROM mailer_delivery_events other
+                      WHERE other.attempt_id = e.attempt_id AND other.id <> e.id
+                        AND other.provenance_class = @observed AND NOT other.quarantined
+                        AND other.event_type IN (@accepted, @unknown)
+                  )
+                """, connection);
+            command.Parameters.AddWithValue("attempt", attemptId);
+            command.Parameters.AddWithValue("tenant", route.Scope.Tenant.Value);
+            command.Parameters.AddWithValue("app", route.Scope.App.Value);
+            command.Parameters.AddWithValue("stream", route.Scope.Stream.Value);
+            command.Parameters.AddWithValue("route", route.Id.Value);
+            command.Parameters.AddWithValue("observed", (int)DeliveryProvenanceClass.ServerObserved);
+            command.Parameters.AddWithValue("accepted", (int)DeliveryEventType.AcceptedByTransport);
+            command.Parameters.AddWithValue("unknown", (int)DeliveryEventType.Unknown);
+            command.Parameters.AddWithValue("handoff", handoffNamespace);
+            command.Parameters.AddWithValue("source", sourceId);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
+                || !string.Equals(reader.GetString(2), destinationAddress, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            return (reader.GetGuid(0), reader.GetGuid(1));
+        }
+        finally
+        {
+            await context.Database.CloseConnectionAsync().ConfigureAwait(false);
+        }
+    }
+
     private async Task<CallbackWriteStatus> AppendAsync(
         DeliveryEvent input,
         bool isCallback,

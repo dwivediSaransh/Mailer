@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
+using System.Text.Json;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,9 +15,11 @@ using Mailer.Domain.Messages;
 using Mailer.Domain.Routing;
 using Mailer.Domain.Tenancy;
 using Mailer.Infrastructure;
+using Mailer.Feedback.Worker;
 using Mailer.Persistence.PostgreSql;
 using Mailer.Ports;
 using Mailer.Transport.Fake;
+using Mailer.Transport.Ses;
 using Mailer.Worker;
 using Mailer.Worker.Hosting;
 using Microsoft.AspNetCore.DataProtection;
@@ -1283,6 +1287,171 @@ public sealed class ScopedOutboxRelayTests(IntakeMigrationFixture fixture)
         Assert.Equal(1L, await fixture.ScalarAsync<long>($"SELECT count(*) FROM mailer_delivery_events WHERE event_type = {(int)DeliveryEventType.Unknown}"));
     }
 
+    [Theory]
+    [InlineData("Bounce")]
+    [InlineData("Complaint")]
+    public async Task OpaqueSesFeedbackRequiresTheActualCommittedScopedReceipt(string eventType)
+    {
+        var setup = await SeedSnapshotAsync(transportKey: "ses-v2");
+        DispatchEnqueueRequest envelope = Assert.Single(setup.Queue.Requests);
+        Guid attemptId = Guid.Parse(envelope.AttemptId);
+        var clock = new DispatchClock(Now);
+        await using var context = fixture.CreateContext();
+        var route = Assert.IsType<RouteVersion>(await new RouteVersionStore(context).FindUsableAsync(Scope, SenderId, Route));
+        const string configurationSet = "fixture-transactional";
+        const string topic = "arn:aws:sns:ap-south-1:123456789012:fixture";
+        const string address = "recipient@fixture.invalid";
+        const string providerReceipt = "fixture-provider-receipt";
+        string routeOptions = $"{TransportRegistration.KeySesRouteOptionsPrefix}{route.OptionsRef}:";
+        AdapterFactoryRequest approved = TransportRegistration.Resolve(new Dictionary<string, string?>
+        {
+            [TransportRegistration.KeyRuntimeMode] = "Remote",
+            [TransportRegistration.KeyNonlocalApproved] = "true",
+            [TransportRegistration.KeyTransportInstanceId] = route.InstanceId,
+            [TransportRegistration.KeySesRegion] = "ap-south-1",
+            [TransportRegistration.KeySesWorkloadIdentity] = "fixture-role",
+            [routeOptions + "FromEmailAddress"] = "sender@fixture.invalid",
+            [routeOptions + "ConfigurationSetName"] = configurationSet,
+            [routeOptions + "TenantName"] = "fixture-ses-tenant"
+        }, route);
+        var config = new SesScopedConfig(approved.FromEmailAddress!, approved.ConfigurationSetName!,
+            approved.SesTenantName!, Assert.IsType<RouteVersion>(approved.VerifiedRoute));
+        var mapped = SesRequestMapper.Map(new TransportSubmission
+        {
+            TenantId = Scope.Tenant.Value,
+            RouteVersionId = route.Id.Value,
+            AttemptId = envelope.AttemptId,
+            MessageId = envelope.MessageId,
+            SenderIdentityId = SenderId.ToString("N"),
+            Recipient = new TransportRecipient { RecipientId = envelope.RecipientId, Address = address },
+            ContentRef = "fixture-content",
+            ContentHash = envelope.ContentHash,
+            RenderedMime = "Subject: fixture\r\n\r\nLocal body"u8.ToArray(),
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+        }, config);
+        Assert.Equal("fixture-ses-tenant", mapped.TenantName);
+        Assert.Equal(SesRequestMapper.AttemptTagKey, Assert.Single(mapped.EmailTags).Name);
+        string destination = Assert.Single(mapped.Destination.ToAddresses);
+
+        var settings = new Dictionary<string, string?>
+        {
+            ["Mailer:Feedback:RuntimeMode"] = "Remote",
+            ["Mailer:Feedback:Region"] = "ap-south-1",
+            ["Mailer:Feedback:QueueUrl"] = "https://sqs.ap-south-1.amazonaws.com/123456789012/fixture",
+            ["Mailer:Feedback:TopicArn"] = topic,
+            ["Mailer:Feedback:ConfigurationSet"] = configurationSet,
+            ["Mailer:Feedback:TenantId"] = Scope.Tenant.Value,
+            ["Mailer:Feedback:AppId"] = Scope.App.Value,
+            ["Mailer:Feedback:StreamId"] = Scope.Stream.Value,
+            ["Mailer:Feedback:RouteVersionId"] = route.Id.Value,
+            ["Mailer:Feedback:HandoffNamespace"] = "fixture-handoff",
+            ["Mailer:Feedback:CallbackNamespace"] = "fixture-feedback",
+            ["Mailer:Feedback:ConnectionString"] =
+                new Npgsql.NpgsqlConnectionStringBuilder(fixture.ConnectionString) { SslMode = Npgsql.SslMode.VerifyFull }.ConnectionString,
+        };
+        var queue = new ReceiptRecordingQueue();
+        // Exercise the remote correlation policy with an injected loopback database and in-memory queue.
+        SesFeedbackWorker Worker(SesFeedbackWorkerOptions options) => new(options, queue, () =>
+            new PostgresSesFeedbackPersistence(fixture.CreateContext(), options.CreateRouteVersion(),
+                options.HandoffNamespace, options.CallbackNamespace, clock), clock);
+        var worker = Worker(SesFeedbackWorkerOptions.Parse(settings));
+
+        SesFeedbackQueueMessage Feedback(string receipt = providerReceipt, string recipient = address,
+            string id = "feedback-event", bool injectScope = false, string? eventOverride = null,
+            bool legacyTagsOnly = false, string? otherAttempt = null)
+        {
+            string type = eventOverride ?? eventType;
+            var tags = mapped.EmailTags.ToDictionary(tag => tag.Name, tag => new[] { tag.Value }, StringComparer.Ordinal);
+            tags[SesSnsNotificationReader.ConfigurationSetTagKey] = [mapped.ConfigurationSetName];
+            if (injectScope)
+            {
+                tags[SesEventNormalizer.TenantTagKey] = ["other-tenant"];
+            }
+            if (otherAttempt is not null)
+            {
+                tags[SesRequestMapper.AttemptTagKey] = [otherAttempt];
+            }
+            if (legacyTagsOnly)
+            {
+                tags.Remove(SesRequestMapper.AttemptTagKey);
+                tags[SesEventNormalizer.TenantTagKey] = [Scope.Tenant.Value];
+                tags[SesEventNormalizer.MessageTagKey] = [envelope.MessageId];
+                tags[SesEventNormalizer.RecipientTagKey] = [envelope.RecipientId];
+                tags[SesEventNormalizer.AttemptTagKey] = [envelope.AttemptId];
+                tags[SesEventNormalizer.RouteVersionTagKey] = [route.Id.Value];
+            }
+
+            var payload = new Dictionary<string, object?>
+            {
+                ["eventType"] = type,
+                ["mail"] = new { messageId = receipt, timestamp = Now, destination = new[] { recipient }, tags },
+            };
+            payload[type.ToLowerInvariant()] = type switch
+            {
+                "Bounce" => new { timestamp = Now, bounceType = "Permanent", bounceSubType = "General", bouncedRecipients = new[] { new { emailAddress = recipient } } },
+                "Complaint" => new { timestamp = Now, complaintFeedbackType = "abuse", complainedRecipients = new[] { new { emailAddress = recipient } } },
+                _ => new object(),
+            };
+            return new(id, id, JsonSerializer.Serialize(new
+            {
+                Type = "Notification", MessageId = id, TopicArn = topic, Timestamp = Now, Message = JsonSerializer.Serialize(payload),
+            }), 1);
+        }
+
+        var incoming = Feedback(recipient: destination);
+        Assert.True((await new AttemptLeaseStore(context).ClaimAsync(attemptId, "fixture-worker", Lease, Now)).IsClaimed);
+        Assert.Equal(SesFeedbackMessageOutcome.UnmatchedUnacknowledged, await worker.ProcessMessageAsync(incoming, default));
+        Assert.Equal(0L, await fixture.ScalarAsync<long>("SELECT count(*) FROM mailer_delivery_events"));
+        Assert.Empty(queue.Acknowledged);
+
+        var result = CreateTransportResult(SubmissionOutcome.AcceptedByTransport) with { TransportReceiptId = providerReceipt };
+        Assert.Equal(Dispatch.AttemptOutcomeWriteStatus.Recorded,
+            (await HandoffStore(context, route, clock).RecordOutcomeAsync(OutcomeRequest(attemptId, result))).Status);
+
+        Assert.Equal(SesFeedbackMessageOutcome.UnmatchedUnacknowledged,
+            await worker.ProcessMessageAsync(Feedback(receipt: "forged-receipt"), default));
+        Assert.Equal(SesFeedbackMessageOutcome.UnmatchedUnacknowledged,
+            await worker.ProcessMessageAsync(Feedback(recipient: "other@fixture.invalid"), default));
+        Assert.Equal(SesFeedbackMessageOutcome.UnmatchedUnacknowledged,
+            await worker.ProcessMessageAsync(Feedback(otherAttempt: Guid.NewGuid().ToString("D")), default));
+        Assert.Equal(SesFeedbackMessageOutcome.RejectedUnacknowledged,
+            await worker.ProcessMessageAsync(Feedback(injectScope: true), default));
+        Assert.Equal(SesFeedbackMessageOutcome.RejectedUnacknowledged,
+            await worker.ProcessMessageAsync(Feedback(receipt: "forged-receipt", legacyTagsOnly: true), default));
+        foreach (string field in new[] { "TenantId", "AppId", "StreamId", "RouteVersionId" })
+        {
+            var wrongScope = new Dictionary<string, string?>(settings) { [$"Mailer:Feedback:{field}"] = "different" };
+            Assert.Equal(SesFeedbackMessageOutcome.UnmatchedUnacknowledged,
+                await Worker(SesFeedbackWorkerOptions.Parse(wrongScope)).ProcessMessageAsync(incoming, default));
+        }
+        Assert.Empty(queue.Acknowledged);
+        Assert.Equal(0L, await fixture.ScalarAsync<long>("SELECT count(*) FROM mailer_suppressions"));
+
+        Assert.Equal(SesFeedbackMessageOutcome.RecordedAcknowledged, await worker.ProcessMessageAsync(incoming, default));
+        Assert.Equal(SesFeedbackMessageOutcome.DuplicateAcknowledged, await worker.ProcessMessageAsync(incoming, default));
+        Assert.Equal(SesFeedbackMessageOutcome.SendIgnoredAcknowledged,
+            await worker.ProcessMessageAsync(Feedback(id: "send-event", eventOverride: "Send"), default));
+        Assert.Equal(new[] { "feedback-event", "feedback-event", "send-event" }, queue.Acknowledged);
+        Assert.Equal(1L, await fixture.ScalarAsync<long>("SELECT count(*) FROM mailer_delivery_events WHERE source_namespace = 'fixture-feedback'"));
+        Assert.Equal(1L, await fixture.ScalarAsync<long>("SELECT count(*) FROM mailer_suppressions"));
+    }
+
+    private sealed class ReceiptRecordingQueue : ISesFeedbackQueue
+    {
+        public List<string> Acknowledged { get; } = [];
+
+        public Task VerifyExclusiveSnsPolicyAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task<IReadOnlyList<SesFeedbackQueueMessage>> ReceiveAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<SesFeedbackQueueMessage>>([]);
+
+        public Task AcknowledgeAsync(string receiptHandle, CancellationToken cancellationToken)
+        {
+            Acknowledged.Add(receiptHandle);
+            return Task.CompletedTask;
+        }
+    }
+
     [Fact]
     public async Task AttemptHandoffProofRequiresConsistentCommittedRowsAndIgnoresLaterRemoteFeedback()
     {
@@ -1781,7 +1950,7 @@ public sealed class ScopedOutboxRelayTests(IntakeMigrationFixture fixture)
         TransportReceiptId = outcome == SubmissionOutcome.AcceptedByTransport ? "fixture-receipt" : null,
     };
 
-    private async Task<SnapshotFixture> SeedSnapshotAsync(bool pin = true, bool protect = true, int maxPayloadBytes = 8192, bool seedRoute = true)
+    private async Task<SnapshotFixture> SeedSnapshotAsync(bool pin = true, bool protect = true, int maxPayloadBytes = 8192, bool seedRoute = true, string transportKey = "fake")
     {
         var provider = new EphemeralDataProtectionProvider();
         var rendered = CreateRenderedSnapshot(Scope);
@@ -1793,7 +1962,7 @@ public sealed class ScopedOutboxRelayTests(IntakeMigrationFixture fixture)
 
         if (seedRoute)
         {
-            await SeedRouteAsync(maxPayloadBytes: maxPayloadBytes);
+            await SeedRouteAsync(maxPayloadBytes: maxPayloadBytes, transportKey: transportKey);
         }
         var queue = new RecordingQueue(_ => Task.FromResult(DispatchEnqueueStatus.Enqueued));
         if (pin)
@@ -1975,11 +2144,11 @@ public sealed class ScopedOutboxRelayTests(IntakeMigrationFixture fixture)
             renderedAt.ToUniversalTime());
     }
 
-    private async Task SeedRouteAsync(bool enabled = true, int maxPayloadBytes = 8192)
+    private async Task SeedRouteAsync(bool enabled = true, int maxPayloadBytes = 8192, string transportKey = "fake")
     {
         await using var context = fixture.CreateContext();
         var sender = SenderIdentity.Create(Scope, SenderVerificationStatus.Verified, "dkim");
-        var version = RouteVersion.Create(Route, Scope, sender, "fake", "loopback", "fixture/ref", "fixture/options",
+        var version = RouteVersion.Create(Route, Scope, sender, transportKey, "loopback", "fixture/ref", "fixture/options",
             RouteLimits.Create(1, maxPayloadBytes), RouteVerificationState.Verified, enabled);
         Assert.True(await new RouteVersionStore(context).TryInsertAsync(version, SenderId));
     }

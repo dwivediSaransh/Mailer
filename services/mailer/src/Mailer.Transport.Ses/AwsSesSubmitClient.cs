@@ -59,6 +59,7 @@ public sealed class AwsSesSubmitClient : ISesSubmitClient
         _client = client ?? throw new ArgumentNullException(nameof(client));
         _scopedConfig = config ?? throw new ArgumentNullException(nameof(config));
         _transportInstanceId = RequireTransportInstanceId(transportInstanceId);
+        RequireMatchingInstance(config, _transportInstanceId);
     }
 
     /// <summary>
@@ -74,10 +75,20 @@ public sealed class AwsSesSubmitClient : ISesSubmitClient
         string transportInstanceId,
         string? serviceUrl = null)
     {
+        ArgumentNullException.ThrowIfNull(config);
+        RequireMatchingInstance(config, transportInstanceId);
         SesClientOptions options = SesClientOptions.Create(mode, region, serviceUrl);
         AmazonSimpleEmailServiceV2Config clientConfig = CreateClientConfig(options);
         var client = new AmazonSimpleEmailServiceV2Client(clientConfig);
         return new AwsSesSubmitClient(mode, client, config, transportInstanceId);
+    }
+
+    private static void RequireMatchingInstance(SesScopedConfig config, string transportInstanceId)
+    {
+        if (config.Route is { } route && route.InstanceId != transportInstanceId)
+        {
+            throw new ArgumentException("The SES client instance differs from the tenant's pinned route.", nameof(transportInstanceId));
+        }
     }
 
     /// <summary>
